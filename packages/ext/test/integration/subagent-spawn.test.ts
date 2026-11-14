@@ -1194,6 +1194,66 @@ test('spawn: the edge is the caller’s own declaration, and roles resolve at th
   }
 });
 
+test('spawn: a chain that reaches a role twice, and a level past the ceiling, are refused before a pane (S5b, S6)', async () => {
+  const held: { ceiling: number | null; self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
+    ceiling: null,
+    self: { role: 'master', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: {} },
+  };
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const rolesDir = join(env.cwd, '.piher', 'roles');
+    mkdirSync(rolesDir, { recursive: true });
+    // An open declaration: nothing in the files forbids any of these names, which is what S5b covers.
+    for (const name of ['coordinator', 'tech-lead']) {
+      writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
+        role: name, version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+      }));
+    }
+    /** This process at some depth: its own role (the caller) and the chain that produced it. */
+    const asLevel = (chain: string[]): void => {
+      held.self = { ...held.self, role: chain.at(-1)! };
+      process.env.PIHER_DELEGATION = JSON.stringify({
+        parentPaneId: 't0', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
+        chain, taskId: 'task-mid', description: 'own a project', role: chain.at(-1), lifecycle: 'persistent',
+      });
+    };
+    const ambient = process.env.PIHER_DELEGATION;
+    try {
+      // S5b: the target already appears in the chain this spawn would join — refused with the chain,
+      // and with NO ceiling set at all, which is the case the rule exists for.
+      asLevel(['coordinator']);
+      const cycle = await runSubagentRejects(env.pi, { description: 'loop', prompt: PROMPT, role: 'coordinator' }, env.cwd);
+      assert.match(cycle, /role "coordinator" may not spawn "coordinator"/, 'naming the caller and the target');
+      assert.match(cycle, /already appears in the chain this spawn would join \(coordinator → coordinator\)/, 'naming the chain');
+      assert.doesNotMatch(cycle, /ceiling/, 'a rule with no number in it');
+      assert.equal(env.spawnEnvs.length, 0, 'no pane was made for a loop');
+
+      // S6: the same shape one level deeper, with a ceiling of 3, refuses a child at level 4.
+      asLevel(['coordinator', 'tech-lead']);
+      held.ceiling = 3;
+      const over = await runSubagentRejects(env.pi, { description: 'too deep', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      assert.match(over, /level 4/, 'the level it would create');
+      assert.match(over, /level ceiling is 3/, 'the ceiling that refused it');
+      assert.match(over, /coordinator → tech-lead → worker-default/, 'the chain so far, target included');
+      assert.equal(env.spawnEnvs.length, 0, 'and still no pane');
+
+      // The number itself travels: the child carries the ceiling its parent resolved, and a tree with
+      // none removes any value the host had exported.
+      held.ceiling = 4;
+      await runSubagent(env.pi, { description: 'allowed', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 1);
+      assert.equal(env.spawnEnvs[0]!.PIHER_MAX_LEVEL, '4', 'exactly at the ceiling, and the number rides the spawn');
+      held.ceiling = null;
+      await runSubagent(env.pi, { description: 'unbounded', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 2);
+      assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, undefined, 'no ceiling is a removal, never an inherited number');
+    } finally {
+      if (ambient === undefined) delete process.env.PIHER_DELEGATION;
+      else process.env.PIHER_DELEGATION = ambient;
+    }
+  }, { deps: { getLevelCeiling: () => held.ceiling, getSelfManifest: () => held.self as never } });
+});
+
 test('P3: a send steers a worker that is mid-turn, and the result reports the delivery', async (t) => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();

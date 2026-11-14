@@ -15,9 +15,11 @@
  */
 import type { DelegateDeclaration, RoleManifest } from './role-manifest.ts';
 
-/** One injected read: the manifest, or the reason nobody could have it (reported verbatim). */
+/** One injected read: the manifest, or the reason nobody could have it (reported verbatim). `file` is
+ *  where that manifest was read, so a fault declared by a role the walk reached names the file a user
+ *  has to edit — a role name resolves in three layers, so the name alone is not that fact. */
 export type RoleGraphRead =
-  | { ok: true; manifest: RoleManifest }
+  | { ok: true; manifest: RoleManifest; file?: string | null }
   | { ok: false; reason: string };
 
 export interface RoleGraphNode {
@@ -78,13 +80,19 @@ export function planRoleGraph(input: {
       // A name already on the way down is a cycle: the catalog would then declare a chain with no end.
       const at = stack.findIndex((frame) => frame.role === target);
       if (at >= 0) {
-        const path = [...stack.slice(at).map((frame) => frame.role), target];
+        const read = input.read(target);
+        const frames = [
+          ...stack.slice(at),
+          { role: target, file: read.ok ? read.file ?? null : null },
+        ];
+        const files = [...new Set(frames.map((frame) => frame.file).filter((f): f is string => typeof f === 'string'))];
         return {
           code: 'ROLE_GRAPH_CYCLE',
           message:
-            `role graph: a cycle across role files — ${path.join(' → ')} `
-            + `(${where(file, manifest.role)} names "${target}"). A catalog that reaches a role again has `
-            + 'no finite height, so no chain here could be bounded: break the cycle in one of those files.',
+            `role graph: a cycle across role files — ${frames.map((frame) => frame.role).join(' → ')} `
+            + `(read from ${files.length > 0 ? files.join(', ') : 'the roles above'}). A catalog that `
+            + 'reaches a role again has no finite height, so no chain here could be bounded: break the '
+            + 'cycle in one of those files.',
         };
       }
       const read = input.read(target);
@@ -97,7 +105,7 @@ export function planRoleGraph(input: {
             + 'Either add the role it names or remove the entry.',
         };
       }
-      const child = visit(read.manifest, null);
+      const child = visit(read.manifest, read.file ?? null);
       if ('code' in child) return child;
       if (child.height + 1 > height) {
         height = child.height + 1;
@@ -148,6 +156,74 @@ export function planSpawnEdge(input: {
       + `${delegate.spawn.join(', ')}. Widen that entry in the role file to authorize another target — `
       + 'a call cannot widen what the file declares.',
   };
+}
+
+/**
+ * S6: the deepest level a spawn may create. The operator's number wins whenever it is set; otherwise
+ * the height of the written graph below this role — except that an open declaration (`"delegate": {}`)
+ * names no target, so the files bound nothing there and reading its reported height (1) as a ceiling
+ * would forbid exactly the spawns the key exists to allow. The default is then no ceiling at all.
+ */
+export interface LevelCeiling {
+  /** The ceiling, or null when nothing bounds this process. */
+  readonly ceiling: number | null;
+  /** Where the number came from: the operator's knob, the written graph, or nowhere. */
+  readonly source: 'operator' | 'graph' | 'none';
+  /** The graph it measured, when it had to walk one. */
+  readonly graph?: RoleGraphPlan;
+}
+
+export function planLevelCeiling(input: {
+  /** The operator's number (`PIHER_MAX_LEVEL`), or null when it is unset. */
+  configured: number | null;
+  /** The role this process runs: the ceiling is over the subtree it may start. */
+  manifest: RoleManifest;
+  file?: string | null;
+  read: (name: string) => RoleGraphRead;
+}): LevelCeiling {
+  if (input.configured !== null) return { ceiling: input.configured, source: 'operator' };
+  const graph = planRoleGraph({ manifest: input.manifest, file: input.file ?? null, read: input.read });
+  // A graph fault is refused when the role loads; nothing here may measure a bound out of it.
+  if (graph.kind === 'error') return { ceiling: null, source: 'none', graph };
+  if ([...graph.nodes.values()].some((node) => node.open)) return { ceiling: null, source: 'none', graph };
+  return { ceiling: graph.root.height, source: 'graph', graph };
+}
+
+/**
+ * S5b and S6, in the order they bind: a chain that reaches a role twice is refused first (and with no
+ * ceiling set at all — that is the case the rule exists for), then a spawn whose level the ceiling
+ * does not allow. `chain` is the chain the spawn WOULD create, the target last; level is its length
+ * plus the root, which no chain carries.
+ */
+export function planSpawnLevel(input: {
+  /** The role asking for the spawn. */
+  caller: string;
+  /** The chain this spawn would join, the target last (see `childChainOf`). */
+  chain: readonly string[];
+  ceiling: number | null;
+}): { ok: true; level: number } | { ok: false; reason: string } {
+  const target = input.chain[input.chain.length - 1] ?? '';
+  const seen = input.chain.indexOf(target);
+  if (seen >= 0 && seen < input.chain.length - 1) {
+    return {
+      ok: false,
+      reason:
+        `Error: role "${input.caller}" may not spawn "${target}": that role already appears in the chain `
+        + `this spawn would join (${input.chain.join(' → ')}). A chain that reaches a role twice never `
+        + 'ends: name a role the chain does not already carry, or shorten the chain.',
+    };
+  }
+  const level = input.chain.length + 1;
+  if (input.ceiling !== null && level > input.ceiling) {
+    return {
+      ok: false,
+      reason:
+        `Error: role "${input.caller}" may not spawn "${target}" at level ${level}: the level ceiling `
+        + `is ${input.ceiling}, and this spawn would join ${input.chain.join(' → ')}. Raise `
+        + 'PIHER_MAX_LEVEL, or spawn a shorter chain.',
+    };
+  }
+  return { ok: true, level };
 }
 
 /** What a catalog's declarations measure, for the surface that reports it before anything spawns. */
@@ -216,8 +292,9 @@ export function describeCatalogDepth(depth: CatalogDepth): string {
   if (depth.open.length > 0) {
     const they = depth.open.length === 1 ? 'it starts' : 'they start';
     parts.push(
-      `${depth.open.join(', ')} ${depth.open.length === 1 ? 'declares' : 'declare'} \`delegate: {}\`, so `
-      + `what ${they} is decided at spawn against this catalog, not written down`,
+      `${depth.open.join(', ')} ${depth.open.length === 1 ? 'reports' : 'report'} height 1 instead: `
+      + `\`delegate: {}\` names no role, so what ${they} is decided at spawn against this catalog — no `
+      + 'number here bounds it, and the level ceiling defaults to none',
     );
   }
   if (depth.skipped.length > 0) {

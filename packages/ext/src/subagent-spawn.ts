@@ -10,8 +10,8 @@ import { homedir } from 'node:os';
 import { basename, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
-import { delegationEnv, childDelegation, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
-import { delegateEnv } from './index-runtime.ts';
+import { delegationEnv, childChainOf, childDelegation, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
+import { delegateEnv, LEVEL_CEILING_ENV, levelCeilingEnv, parseLevelCeiling } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
@@ -19,7 +19,7 @@ import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, release
 import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
 import type { Lifecycle } from './role-manifest.ts';
 import { roleBaseFromEnv, roleFile, roleLayers } from './role-loader.ts';
-import { planSpawnEdge } from './role-graph.ts';
+import { planSpawnEdge, planSpawnLevel } from './role-graph.ts';
 import { parseRuntimeManifest, type RuntimeRoleManifest } from './tool-gate.ts';
 import { runtimePolicy } from './runtime-policy.ts';
 import { toolError } from './tool-error.ts';
@@ -766,6 +766,8 @@ interface SpawnActionHost {
   getRoleBase?: () => string;
   /** S4: this process's own composed manifest — the only thing that authorizes an edge. */
   getSelfManifest?: () => RuntimeRoleManifest | null;
+  /** S6: the level ceiling this process enforces; absent means the one its environment carries. */
+  getLevelCeiling?: () => number | null;
 }
 
 export function createSpawnAction(h: SpawnActionHost) {
@@ -831,6 +833,14 @@ export function createSpawnAction(h: SpawnActionHost) {
       source: callerSource(caller, roleBase),
     });
     if (edge.ok === false) return toolError(edge.reason);
+    // S5b/S6: the chain this spawn would join decides two more things, before any pane exists — a role
+    // the chain already carries (the cycle a load walk cannot see once a declaration is open), and the
+    // level ceiling. `parent` is this process's own delegation record: null at the root.
+    const parent = parseDelegationContext(process.env[DELEGATION_ENV]);
+    const childChain = childChainOf(parent, manifestRole ?? 'worker-default');
+    const ceiling = h.getLevelCeiling?.() ?? parseLevelCeiling(process.env[LEVEL_CEILING_ENV]);
+    const level = planSpawnLevel({ caller, chain: childChain, ceiling });
+    if (level.ok === false) return toolError(level.reason);
     const taskId = randomUUID();
     // Validate the role before any pane exists: this early return has no cleanup path.
     let roleManifestEnv: Record<string, string> = {};
@@ -853,7 +863,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
       delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
       const child = childDelegation({
-        parent: parseDelegationContext(process.env[DELEGATION_ENV]),
+        parent,
         parentPaneId: env?.terminalId ?? '',
         parentSessionId: bareSessionId(h.getSessionId()),
         taskId,
@@ -935,7 +945,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         },
         cwd,
         // Status comes ONLY from pi's native OSC 7501 reporter; piher never writes it.
-        { PIHER_SUBAGENT: '1', ...delegatePatch, ...roleManifestEnv, ...delegationEnvPatch },
+        { PIHER_SUBAGENT: '1', ...delegatePatch, ...levelCeilingEnv(ceiling), ...roleManifestEnv, ...delegationEnvPatch },
         argv,
       ));
       paneId = spawned.paneId;

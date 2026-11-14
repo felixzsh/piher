@@ -17,6 +17,26 @@ export function delegateEnv(declares: boolean): Record<string, string | undefine
   return { [DELEGATE_ENV]: declares ? '1' : undefined };
 }
 
+/**
+ * S6: the belt's carrier. A root resolves the ceiling once — the operator's number, else what its own
+ * written graph bounds — and hands the resolved value down, because an absolute level means the same
+ * thing at every depth and a child cannot measure its parent's subtree. `undefined` is the explicit
+ * removal, exactly like `delegateEnv`: a tree with no bound must not inherit one from the host.
+ */
+export const LEVEL_CEILING_ENV = 'PIHER_MAX_LEVEL';
+
+/** The operator's number, or null when it is unset (or not a level): no ceiling is the safe reading of
+ *  a value nobody can act on, and `/piher-config` is where a typo gets noticed. */
+export function parseLevelCeiling(raw: string | undefined): number | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  const value = Number(raw.trim());
+  return Number.isInteger(value) && value >= 1 ? value : null;
+}
+
+export function levelCeilingEnv(ceiling: number | null): Record<string, string | undefined> {
+  return { [LEVEL_CEILING_ENV]: ceiling === null ? undefined : String(ceiling) };
+}
+
 export interface IndexMode {
   /** S10, first fact — `PIHER_SUBAGENT=1`: this process is a child (settlement, delegation identity,
    *  command watch, the prompt section). True at every level, whatever else it can do. */

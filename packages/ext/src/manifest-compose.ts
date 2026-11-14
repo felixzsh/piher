@@ -109,7 +109,9 @@ function assertRoleGraph(
     file: fileOf(role.role),
     read: (name): RoleGraphRead => {
       try {
-        return { ok: true, manifest: load(name, loadOpts) };
+        // The file travels WITH the manifest: a fault declared by a role the walk reached must name the
+        // layer it came from, because a role name alone resolves in three.
+        return { ok: true, manifest: load(name, loadOpts), file: fileOf(name) };
       } catch (err) {
         return { ok: false, reason: err instanceof Error ? err.message : String(err) };
       }

@@ -51,12 +51,13 @@ import {
   writeTaskView,
 } from '../task-store.ts';
 import { platformPaths } from '../platform-paths.ts';
-import { listRoleNames, loadRoleConfig, roleLayers } from '../role-loader.ts';
+import { listRoleNames, roleLayers } from '../role-loader.ts';
 import { composeForRole, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
 import type { Lifecycle } from '../role-manifest.ts';
 import { roleBaseFromEnv } from '../role-loader.ts';
+import { LEVEL_CEILING_ENV, parseLevelCeiling } from '../index-runtime.ts';
 import { parseRuntimeManifest, type RuntimeRoleManifest } from '../tool-gate.ts';
 import { toolError, ToolError } from '../tool-error.ts';
 import { readTaskPrompt } from '../prompt-store.ts';
@@ -107,6 +108,8 @@ export interface SubagentDeps {
   /** S4: this process's own composed manifest — where a spawn reads the right to delegate. Live, so a
    *  mid-session switch is answered by the role it switched into. Absent means the env-carried one. */
   getSelfManifest?: () => RuntimeRoleManifest | null;
+  /** S6: the level ceiling this process enforces; absent means the one its environment carries. */
+  getLevelCeiling?: () => number | null;
   /** Repository the restore reads task records from; the session's own checkout (default: cwd). */
   getCwd?: () => string;
   /** Test seam: tasks the session starts out holding, as a restore would have seeded them. */
@@ -345,13 +348,18 @@ export default function subagentPlugin(ctx: Context): void {
   const selfManifest = (): RuntimeRoleManifest | null => d.getSelfManifest
     ? d.getSelfManifest()
     : parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
+  const selfLevelCeiling = (): number | null => d.getLevelCeiling
+    ? d.getLevelCeiling()
+    : parseLevelCeiling(process.env[LEVEL_CEILING_ENV]);
 
   /** Every launchable profile, read at call time: workspace roles change without restarting pi.
-   *  S8: at the process's own base, so `help` lists the same catalog a spawn composes from. */
+   *  S8: at the process's own base, so `help` lists the same catalog a spawn composes from. S5: through
+   *  the same composition a spawn uses, so a role whose graph is refused is listed as invalid here
+   *  instead of being advertised until the spawn that names it fails. */
   function roleCatalog(roleBase: string): string {
     const profiles = listRoleNames(roleBase, undefined).map((name) => {
       try {
-        const role = loadRoleConfig(name, { baseDir: roleBase });
+        const { role } = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
         return {
           name,
           description: role.description ?? null,
@@ -1542,6 +1550,7 @@ export default function subagentPlugin(ctx: Context): void {
     getSessionId: d.getSessionId,
     getRoleBase: selfRoleBase,
     getSelfManifest: selfManifest,
+    getLevelCeiling: selfLevelCeiling,
   });
 
   const outputActionDeps = {

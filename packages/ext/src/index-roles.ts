@@ -4,6 +4,7 @@
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { composeForRole, toRuntimeManifest } from './manifest-compose.ts';
+import type { DelegateDeclaration, RoleManifest } from './role-manifest.ts';
 import { planActiveTools, planToolGate, type RuntimeRoleManifest } from './tool-gate.ts';
 import {
   initialRoleState,
@@ -11,15 +12,16 @@ import {
   manifestFromRecord,
   planMountSwitch,
   planReplayAdoption,
+  planReplayedManifest,
   planRoleSwitch,
   planSwitchActiveTools,
+  planSwitchMenu,
   roleRecordDiffers,
-  switchableRoleNames,
   type RoleState,
 } from './role-state.ts';
-import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig } from './role-loader.ts';
+import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig, roleFile, roleLayers } from './role-loader.ts';
 import { catalogEntries, catalogSearchDirs, renderRoleCatalog } from './role-catalog.ts';
-import { describeCatalogDepth, planCatalogDepth, type RoleGraphRead } from './role-graph.ts';
+import { describeCatalogDepth, planCatalogDepth, planLevelCeiling, type LevelCeiling, type RoleGraphRead } from './role-graph.ts';
 import { ROLE_MANIFEST_CUSTOM_TYPE } from './renderers.ts';
 
 /**
@@ -34,6 +36,46 @@ export function composeMasterRuntime(): RuntimeRoleManifest | null {
     console.error(`[piher] master manifest invalid (fail-open): ${err instanceof Error ? err.message : String(err)}`);
     return null;
   }
+}
+
+/**
+ * S6: the level ceiling this process enforces. The operator's number wins; a root otherwise measures the
+ * height of its own written graph, and gets NO bound when anything reachable declares `delegate: {}`
+ * (that height would be 1, and reading it as a ceiling would forbid what the open key exists to allow).
+ * A child never derives one: its parent resolved the absolute level once and handed the number down,
+ * so an unset value in a child's environment means the tree it belongs to has no bound.
+ */
+export function resolveLevelCeiling(input: {
+  /** The operator's number (`PIHER_MAX_LEVEL`), or null when it is unset. */
+  configured: number | null;
+  /** A child inherits the resolved number; deriving one from its own height would bound nothing. */
+  isSubagent: boolean;
+  /** The role this process runs, or null when the role system is not armed. */
+  role: string | null;
+  roleBase: string;
+}): LevelCeiling {
+  if (input.configured !== null) return { ceiling: input.configured, source: 'operator' };
+  if (input.isSubagent || input.role === null) return { ceiling: null, source: 'none' };
+  const opts = { baseDir: input.roleBase, ...(RESERVED_ROLE_NAMES.includes(input.role) ? { builtinDirect: true } : {}) };
+  let manifest: RoleManifest;
+  try {
+    manifest = loadRoleConfig(input.role, opts);
+  } catch {
+    // A role nobody can read is refused where it loads; nothing here may invent a bound from it.
+    return { ceiling: null, source: 'none' };
+  }
+  return planLevelCeiling({
+    configured: null,
+    manifest,
+    file: roleFile(input.role, opts),
+    read: (name) => {
+      try {
+        return { ok: true, manifest: loadRoleConfig(name, opts), file: roleFile(name, opts) };
+      } catch (err) {
+        return { ok: false, reason: (err as Error).message.split('\n')[0] ?? 'its file could not be read' };
+      }
+    },
+  });
 }
 
 export interface RoleRuntimeDeps {
@@ -71,26 +113,43 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     }
     return catalog;
   }
-  /** Read one role's file at this process's base — the single reader behind the sanitized menu, the
-   *  switch guard, the replay guard and the depth line, so none of them can disagree with another
-   *  about what a role declares. */
-  function readRole(name: string): RoleGraphRead {
+  /**
+   * Read one role at this process's base, through the same composition a spawn and a switch use — so
+   * the menu, the switch guard, the replay guard and the depth line all answer with what the switch
+   * would actually accept, and none can disagree with another about what a role declares. A role that
+   * cannot be composed here (an unreadable file, a refused graph, an empty manifest) answers with the
+   * reader's own message, which is what a person needs to fix it.
+   */
+  function inspectRole(name: string): {
+    declared: DelegateDeclaration | undefined;
+    problem: string | null;
+    manifest: RoleManifest | null;
+    source: string;
+  } {
+    const opts = { baseDir: roleBase, ...(RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {}) };
+    const file = roleFile(name, opts);
+    const source = file ?? `searched ${roleLayers({ baseDir: roleBase }).map((l) => `${l.dir}/${name}.json`).join(', ')}`;
     try {
-      const opts = { baseDir: roleBase, ...(RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {}) };
-      return { ok: true, manifest: loadRoleConfig(name, opts) };
+      const { role } = composeForRole(name, [], { loadRoleOpts: opts });
+      return { declared: role.manifest.delegate, problem: null, manifest: role, source };
     } catch (err) {
-      return { ok: false, reason: (err as Error).message.split('\n')[0] ?? 'unreadable role file' };
+      return {
+        declared: undefined,
+        problem: (err as Error).message.split('\n')[0] || 'its file could not be read',
+        manifest: null,
+        source,
+      };
     }
-  }
-  /** Does this role's file declare `delegate`? null when the file cannot be read at all. */
-  function roleDeclaresDelegate(name: string): boolean | null {
-    const read = readRole(name);
-    return read.ok === false ? null : read.manifest.manifest.delegate !== undefined;
   }
   /** S6: the depth this catalog declares, measured from its files on the call that asks — the number
    *  a person reads before anything spawns, never a constant in the code. */
   function catalogDepthLine(names: readonly string[]): string {
-    return describeCatalogDepth(planCatalogDepth(names, readRole));
+    return describeCatalogDepth(planCatalogDepth(names, (name): RoleGraphRead => {
+      const inspected = inspectRole(name);
+      return inspected.manifest
+        ? { ok: true, manifest: inspected.manifest, file: inspected.source }
+        : { ok: false, reason: inspected.problem ?? 'its file could not be read' };
+    }));
   }
 
   /**
@@ -103,8 +162,11 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
    *
    *  S1/S2/S10: the replay is a role switch by another name, so the mount guard applies to it
    *  too — a record naming a role that contradicts the mount is NOT adopted, and the refusal is
-   *  stated once rather than swallowed. */
+   *  stated once rather than swallowed. S4: a record written before the declaration travelled is
+   *  repaired from the role's own file, once, so this process never mounts a tree it cannot spawn
+   *  from while blaming a file that declares the key. */
   let lastReplayRefusal: string | null = null;
+  let lastReplayRepair: string | null = null;
   function syncFromBranch(ctx: unknown): void {
     if (!roleState.manifest) return;
     try {
@@ -112,17 +174,28 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         (ctx as { sessionManager?: { getBranch?: () => readonly unknown[] } }).sessionManager?.getBranch?.() ?? [];
       const record = latestRoleManifestRecord(branchEntries);
       if (record && record.role !== roleState.manifest.role) {
+        const inspected = inspectRole(record.role);
         const adoption = planReplayAdoption({
           mountsMaster: d.mountsMaster,
           recordRole: record.role,
-          recordDeclares: roleDeclaresDelegate(record.role),
+          recordDeclares: inspected.problem === null ? inspected.declared !== undefined : null,
         });
         if (adoption.adopt === false) {
           if (adoption.reason !== lastReplayRefusal) console.error(`[piher] ${adoption.reason}`);
           lastReplayRefusal = adoption.reason;
         } else {
           lastReplayRefusal = null;
-          roleState.manifest = manifestFromRecord(record);
+          const replayed = planReplayedManifest({
+            mountsMaster: d.mountsMaster,
+            replayed: manifestFromRecord(record),
+            declared: inspected.declared,
+            source: inspected.source,
+          });
+          if (replayed.repaired !== null && replayed.repaired !== lastReplayRepair) {
+            console.error(`[piher] ${replayed.repaired}`);
+          }
+          lastReplayRepair = replayed.repaired;
+          roleState.manifest = replayed.manifest;
           roleState.origin = record.origin === 'switch' ? 'switch' : 'env';
           roleState.switchedBy = record.switchedBy ?? null;
           roleState.switchedAt = record.ts ?? null;
@@ -264,18 +337,29 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         for (const n of listRoleNames(roleBase)) names.add(n);
         const all = [...names].sort();
         // S1/S2/S10: the menu offers exactly what the guard accepts. A name this process could not
-        // switch into is not advertised, and the count says why the list looks short.
-        const available = switchableRoleNames(d.mountsMaster, all, roleDeclaresDelegate);
-        const hidden = all.length - available.length;
+        // switch into is not advertised, and every one left out carries the reason a person needs:
+        // a declaration that disagrees with this mount, or a file that cannot be used at all.
+        const menu = planSwitchMenu({
+          mountsMaster: d.mountsMaster,
+          names: all,
+          inspect: (n) => {
+            const inspected = inspectRole(n);
+            return {
+              declares: inspected.problem === null ? inspected.declared !== undefined : null,
+              problem: inspected.problem,
+            };
+          },
+        });
         // S6: the depth the catalog declares, measured from its files right here — only a process that
         // can spawn has a use for it, and only here can it be read before anything spawns.
         const depth = d.mountsMaster ? `\n${catalogDepthLine(all)}` : '';
+        const hiddenLine = menu.hidden.length > 0
+          ? `\nHidden (${menu.hidden.length}): ${menu.hidden.map((h) => `${h.name} — ${h.reason}`).join('; ')}`
+          : '';
         notify(
           `Current role: ${current.role} (origin: ${roleState.origin}). Available: `
-          + `${available.join(', ') || '(none)'}`
-          + `${hidden > 0
-            ? ` (${hidden} hidden: their \`delegate\` cannot be matched to this process's delegation)`
-            : ''}`
+          + `${menu.available.join(', ') || '(none)'}`
+          + hiddenLine
           + depth,
           'info',
         );

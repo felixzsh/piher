@@ -12,7 +12,7 @@ import { ManifestError, composeForRole, composeManifest, toRuntimeManifest } fro
 import { initialRoleState, latestRoleManifestRecord, manifestFromRecord, planRoleSwitch, planSwitchActiveTools, roleRecordDiffers, type RoleManifestRecord } from '../src/role-state.ts';
 import { parseRuntimeManifest, planActiveTools, planToolGate, type RuntimeRoleManifest } from '../src/tool-gate.ts';
 import { CATALOG_MAX_ROLES, catalogEntries, renderRoleCatalog, type CatalogEntry } from '../src/role-catalog.ts';
-import { createRoleRuntime } from '../src/index-roles.ts';
+import { createRoleRuntime, resolveLevelCeiling } from '../src/index-roles.ts';
 
 /** Known-good manifest literal (independent truth: the finalized probe-role profile). */
 const READONLY = {
@@ -83,12 +83,30 @@ test('the graph is refused when a role loads: an unresolved edge names its file 
     role: 'b', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['a'] } },
   }));
   await writeFile(join(rolesDir, 'half-broken.json'), '{not json');
+  // The same fault one file deep: this role is fine, the role IT names is the one naming nobody. A
+  // role name resolves in three layers, so the refusal must name the file that wrote the entry.
+  await writeFile(join(rolesDir, 'coordinator.json'), JSON.stringify({
+    role: 'coordinator', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nested-bad'] } },
+  }));
+  await writeFile(join(rolesDir, 'nested-bad.json'), JSON.stringify({
+    role: 'nested-bad', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nowhere'] } },
+  }));
 
   assert.throws(() => composeForRole('project-owner', [], { loadRoleOpts: { baseDir: ws } }), (e: unknown) => {
     const message = (e as Error).message;
     return e instanceof ManifestError && e.code === 'INVALID_ROLE_CONFIG'
       && message.includes(join(rolesDir, 'project-owner.json')) && message.includes('"ghost"');
   }, 'the edge names the file and the entry, before a pane could be made');
+
+  assert.throws(() => composeForRole('coordinator', [], { loadRoleOpts: { baseDir: ws } }), (e: unknown) => {
+    const message = (e as Error).message;
+    return e instanceof ManifestError
+      && message.includes(join(rolesDir, 'nested-bad.json'))
+      && message.includes('"nowhere"')
+      && !message.includes(join(rolesDir, 'coordinator.json'));
+  }, 'a fault a NESTED role declares names that role\u2019s file, not the one the walk started from');
 
   assert.throws(() => composeForRole('a', [], { loadRoleOpts: { baseDir: ws } }), (e: unknown) => {
     const message = (e as Error).message;
@@ -734,8 +752,13 @@ test('/piher-role offers exactly the names its own guard accepts (S1, S2, S10)',
     manifest: { tools: ['read', 'subagent'], delegate: {} },
   }));
   await writeFile(join(wsDir, 'half-broken.json'), '{not json');
+  // A role whose own graph contradicts the catalog: it composes nowhere, so a switch would refuse it
+  // one step later. The menu must not offer what the guard refuses, and must say why.
+  await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
+    role: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
+  }));
 
-  /** The `Available:` line the command notifies (the surface a person reads before typing a name). */
+  /** The one notification the command sends: `Available:`, then every hidden name with its reason. */
   const menu = async (mountsMaster: boolean): Promise<string> => {
     const { pi } = await mountRoleRuntime({ mountsMaster, ws });
     const seen: string[] = [];
@@ -744,21 +767,29 @@ test('/piher-role offers exactly the names its own guard accepts (S1, S2, S10)',
     assert.equal(seen.length, 1, `one notification: ${JSON.stringify(seen)}`);
     return seen[0]!;
   };
+  const offered = (text: string): string => text.split('\n')[0]!.replace(/^.*Available: /, '');
+  const hiddenLine = (text: string): string => text.split('\n').find((line) => line.startsWith('Hidden')) ?? '';
 
   // A process that mounts the tree may only switch into roles that declare `delegate`: the menu
-  // offers those, and says how many it left out instead of listing names the switch would refuse.
+  // offers those, and every name it left out carries the reason a person needs to fix the file.
   const mounted = await menu(true);
-  assert.match(mounted, /Available: master, project-owner/, `the mounted menu: ${mounted}`);
-  assert.doesNotMatch(mounted, /bounds-worker/, 'a worker role is not offered to a mounting process');
-  assert.doesNotMatch(mounted, /half-broken/, 'and an unreadable role is offered to nobody');
-  assert.match(mounted, /\(3 hidden: their `delegate` cannot be matched to this process's delegation\)/,
-    'the short list says why it is short');
+  assert.equal(offered(mounted), 'master, project-owner', `the mounted menu: ${mounted}`);
+  const mountedHidden = hiddenLine(mounted);
+  assert.match(mountedHidden, /^Hidden \(4\): /, `the short list says why it is short: ${mountedHidden}`);
+  assert.match(mountedHidden, /bounds-worker — declares no `delegate`, and this process mounts a master tree/,
+    'a worker role is hidden, and the reason says which fact disagrees');
+  assert.match(mountedHidden, /half-broken — .*not valid JSON/, 'an unreadable role names the loader\u2019s own error');
+  assert.match(mountedHidden, /ghostly — role graph: .*ghostly\.json.*entry "nobody"/,
+    'and a role whose graph is refused names the file and the entry the switch would refuse it with');
 
   // ...and a worker pane is offered the worker roles, never a delegating one.
   const bare = await menu(false);
-  assert.match(bare, /Available: bounds-worker, worker-default/, `the worker menu: ${bare}`);
-  assert.doesNotMatch(bare, /project-owner/, 'a delegating role is not offered to a process with no tree');
-  assert.doesNotMatch(bare, /\bmaster\b/, 'nor the reserved root role');
+  assert.equal(offered(bare), 'bounds-worker, worker-default', `the worker menu: ${bare}`);
+  const bareHidden = hiddenLine(bare);
+  assert.match(bareHidden, /project-owner — declares `delegate`, and this process mounts no master tree/,
+    'a delegating role is hidden from a process with no tree');
+  assert.match(bareHidden, /master — /, 'nor the reserved root role is offered');
+  assert.doesNotMatch(offered(bare), /project-owner|master/, 'the offered list carries neither');
 }));
 
 test('/piher-role reports the depth the catalog declares, measured from its files (S6)', withCleanup(async (cleanup) => {
@@ -793,8 +824,10 @@ test('/piher-role reports the depth the catalog declares, measured from its file
   const mounted = await read(true);
   assert.match(mounted, /Depth: 3 roles declared — project-owner → tech-lead → reviewer/,
     `the declared chain, its length and its path: ${mounted}`);
-  assert.match(mounted, /master declares `delegate: \{\}`, so what it starts is decided at spawn/,
-    'the open declaration is stated instead of counted');
+  assert.match(mounted, /master reports height 1 instead: `delegate: \{\}` names no role/,
+    'S5’s wording about an open role, on the surface that reports it');
+  assert.match(mounted, /decided at spawn against this catalog — no number here bounds it, and the level ceiling defaults to none/,
+    'and the belt is told not to read that 1 as a bound');
   assert.match(mounted, /1 role\(s\) could not be counted/, 'a declaration naming nobody is counted out loud');
 
   // A process that spawns nothing has no use for depth, and is told nothing about it.
@@ -845,6 +878,91 @@ test('replay guard: a replayed role record never contradicts the mounted tree (S
   } finally {
     console.error = original;
   }
+}));
+
+test('replay repair: a record written before the declaration travelled is mended from the role’s file (S4, S10)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-repair').path);
+  const ws = cleanup.tempDir('catalog-ws-repair').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  // The role's file declares WHO it may spawn; the record below (written by an older build) does not
+  // carry that fact at all.
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+  }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({
+    role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
+  }));
+  const record = {
+    type: 'custom', customType: 'piher.role-manifest',
+    data: { version: 1, role: 'project-owner', manifestVersion: '1.0.0', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', origin: 'switch' },
+  };
+  const branch = { sessionManager: { getBranch: () => [record] } };
+
+  const { runtime } = await mountRoleRuntime({ mountsMaster: true, ws });
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+  try {
+    runtime.syncFromBranch(branch);
+    assert.equal(runtime.state.manifest?.role, 'project-owner', 'the record is adopted: its role agrees with the mount');
+    // The state that must never survive: a mounting process whose own role declares no spawn authority.
+    assert.deepEqual(runtime.state.manifest?.delegate, { spawn: ['reviewer'] },
+      'the declaration comes from the role\u2019s file, so this process can spawn what its role allows');
+    const repairs = logged.filter((line) => /carried no `delegate` record/.test(line));
+    assert.equal(repairs.length, 1, `stated once: ${JSON.stringify(logged)}`);
+    assert.match(repairs[0]!, /project-owner\.json/, 'naming the file the fact came from');
+    assert.match(repairs[0]!, /mounts a master tree/, 'and why the repair happened at all');
+
+    // A second sync of the same branch repeats nothing.
+    runtime.syncFromBranch(branch);
+    assert.equal(logged.filter((line) => /carried no `delegate` record/.test(line)).length, 1);
+  } finally {
+    console.error = original;
+  }
+
+  // The other direction: a process that mounts no tree is never given a declaration by a repair.
+  const bare = await mountRoleRuntime({ mountsMaster: false, ws });
+  bare.runtime.syncFromBranch(branch);
+  assert.equal(bare.runtime.state.manifest?.role, 'worker', 'a record that declares one is still refused by the mount');
+  assert.equal(bare.runtime.state.manifest?.delegate, undefined, 'and no declaration is invented');
+}));
+
+test('the level ceiling a root resolves never reads an open declaration’s height as a bound (S6)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-ceiling').path);
+  const ws = cleanup.tempDir('catalog-ws-ceiling').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
+  }));
+  await writeFile(join(wsDir, 'tech-lead.json'), JSON.stringify({
+    role: 'tech-lead', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+  }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+
+  // The shipped root declares `delegate: {}`: its reported height is 1 and that 1 is NOT a ceiling.
+  const master = resolveLevelCeiling({ configured: null, isSubagent: false, role: 'master', roleBase: ws });
+  assert.deepEqual([master.ceiling, master.source], [null, 'none'], 'an open root has no derived bound');
+
+  // A root whose files declare the chain gets the height of that chain, measured from here.
+  const owner = resolveLevelCeiling({ configured: null, isSubagent: false, role: 'project-owner', roleBase: ws });
+  assert.deepEqual([owner.ceiling, owner.source], [3, 'graph'], 'three levels: the role, its child, its grandchild');
+
+  // The operator's number wins over both, and a child never derives one of its own.
+  assert.deepEqual(
+    [resolveLevelCeiling({ configured: 5, isSubagent: false, role: 'project-owner', roleBase: ws }).source],
+    ['operator'],
+  );
+  assert.deepEqual(
+    [resolveLevelCeiling({ configured: null, isSubagent: true, role: 'project-owner', roleBase: ws }).ceiling],
+    [null],
+    'a child inherits the number; deriving one from its own height would bound nothing',
+  );
+  // An unarmed process has no role to measure, and invents nothing.
+  assert.deepEqual([resolveLevelCeiling({ configured: null, isSubagent: false, role: null, roleBase: ws }).ceiling], [null]);
 }));
 
 test('role runtime: a session that cannot spawn carries no piher-roles section', withCleanup(async (cleanup) => {

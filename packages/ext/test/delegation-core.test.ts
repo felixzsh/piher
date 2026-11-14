@@ -6,6 +6,7 @@ import {
   DELEGATION_CUSTOM_TYPE,
   DELEGATION_ENV,
   buildDelegationSection,
+  childChainOf,
   childDelegation,
   delegationEnv,
   delegationFromRecord,
@@ -85,6 +86,19 @@ test('parseDelegationContext: the env delegationEnv builds roundtrips field for 
 });
 
 /* ── S14: the chain travels with the spawn, one level at a time ───────────── */
+test('childChainOf: the chain a spawn is judged by is the chain it hands the child (S5b, S6)', () => {
+  // One builder, so a spawn cannot be measured against a chain different from the one it passes down.
+  assert.deepEqual(childChainOf(null, 'project-owner'), ['project-owner'], 'the root is level 1: its child joins one name');
+  const mid = { ...CTX, role: 'tech-lead', chain: ['project-owner', 'tech-lead'] };
+  assert.deepEqual(childChainOf(mid, 'worker-default'), ['project-owner', 'tech-lead', 'worker-default']);
+  // A record written before the chain existed knows only its own role: the chain restarts from it.
+  assert.deepEqual(childChainOf(CTX, 'x'), ['reviewer', 'x']);
+  const viaDelegation = childDelegation({
+    parent: mid, parentPaneId: 't2', parentSessionId: 'mid-sess',
+    taskId: 't-3', description: 'implement', role: 'worker-default', lifecycle: 'persistent',
+  });
+  assert.deepEqual(viaDelegation.chain, childChainOf(mid, 'worker-default'), 'the record carries exactly that chain');
+});
 
 test('childDelegation: the root hands one chain and one root session down; each level adds one', () => {
   const rootSession = 'root-sess';

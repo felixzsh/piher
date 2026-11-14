@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNoticeBuffer, planNoticeBatch, type NoticeDelivery } from '../src/index-notices.ts';
-import { planIndexMode, delegateEnv, type IndexMode } from '../src/index-runtime.ts';
+import { planIndexMode, delegateEnv, levelCeilingEnv, parseLevelCeiling, type IndexMode } from '../src/index-runtime.ts';
 import { installWriteLocks } from '../src/index-locks.ts';
 import { lockTokenKey, lockTokenValue } from '../src/lock-core.ts';
 import { PiSurface } from '../src/pi-surface.ts';
@@ -260,6 +260,21 @@ test('delegateEnv: the spawn states the second fact either way, and never leaves
   assert.deepEqual(delegateEnv(false), { PIHER_DELEGATE: undefined });
   assert.equal(planIndexMode(childEnvironment({ PIHER_DELEGATE: '1' }, delegateEnv(false))).mayDelegate, false);
   assert.equal(planIndexMode(childEnvironment({ PIHER_DELEGATE: '1' }, delegateEnv(true))).mayDelegate, true);
+});
+
+test('the level ceiling travels like a fact: parsed once, carried or explicitly removed (S6)', () => {
+  // The operator's number is the ceiling; anything nobody can act on is no ceiling at all.
+  assert.equal(parseLevelCeiling('3'), 3);
+  assert.equal(parseLevelCeiling(' 2 '), 2);
+  for (const unset of [undefined, '', '  ', 'none', 'two', '0', '-1', '2.5']) {
+    assert.equal(parseLevelCeiling(unset), null, `a ceiling nobody can act on (${JSON.stringify(unset)}) is none`);
+  }
+  // `undefined` is the explicit removal, exactly like the delegation fact: a tree with no bound must not
+  // inherit the number of a host that had one.
+  assert.deepEqual(levelCeilingEnv(3), { PIHER_MAX_LEVEL: '3' });
+  assert.deepEqual(levelCeilingEnv(null), { PIHER_MAX_LEVEL: undefined });
+  assert.equal(childEnvironment({ PIHER_MAX_LEVEL: '4' }, levelCeilingEnv(2)).PIHER_MAX_LEVEL, '2', 'a resolved number replaces the host one');
+  assert.equal(childEnvironment({ PIHER_MAX_LEVEL: '4' }, levelCeilingEnv(null)).PIHER_MAX_LEVEL, undefined, 'and none removes it');
 });
 
 /* ── index-locks: write-lock installer wiring ───────────────────── */

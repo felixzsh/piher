@@ -91,6 +91,15 @@ export function delegationEnv(ctx: DelegationContext): Record<string, string> {
 }
 
 /**
+ * S14/S5b/S6: the chain a spawn would create, the child's role last — `[...parent chain, role]`, and
+ * `[role]` at a root. One builder for the record a child receives and for the level and cycle a spawn
+ * is measured against, so the chain a spawn is judged by is the chain it hands down.
+ */
+export function childChainOf(parent: DelegationContext | null, role: string): string[] {
+  return [...(parent ? parent.chain ?? [parent.role] : []), role];
+}
+
+/**
  * The child's delegation record, built the same way at every spawn (a fresh spawn and a revive): the
  * identity of the delegating pane, plus the chain that produced the child (S14). `parent` is the
  * spawning process's own record — null at the root — so the chain grows by one per level, the root's
@@ -106,7 +115,6 @@ export function childDelegation(input: {
   role: string;
   lifecycle: Lifecycle;
 }): DelegationContext {
-  const inherited = input.parent ? input.parent.chain ?? [input.parent.role] : [];
   // S9: the sessions that delegate the child — the chain's identity, root first, ending with the
   // session doing this spawn. A record from before this existed contributes nothing to hide behind.
   const inheritedSessions = input.parent?.chainSessions ?? [];
@@ -115,7 +123,7 @@ export function childDelegation(input: {
     parentPaneId: input.parentPaneId,
     parentSessionId: input.parentSessionId,
     ...(root ? { rootSessionId: root } : {}),
-    chain: [...inherited, input.role],
+    chain: childChainOf(input.parent, input.role),
     ...(input.parentSessionId
       ? { chainSessions: [...inheritedSessions, input.parentSessionId] }
       : inheritedSessions.length > 0 ? { chainSessions: [...inheritedSessions] } : {}),

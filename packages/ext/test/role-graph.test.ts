@@ -7,8 +7,10 @@ import type { DelegateDeclaration, RoleManifest } from '../src/role-manifest.ts'
 import {
   describeCatalogDepth,
   planCatalogDepth,
+  planLevelCeiling,
   planRoleGraph,
   planSpawnEdge,
+  planSpawnLevel,
   type RoleGraphRead,
 } from '../src/role-graph.ts';
 
@@ -24,7 +26,9 @@ function role(name: string, delegate?: DelegateDeclaration): RoleManifest {
   };
 }
 
-/** The catalog a `read` answers from — and, for a name it does not hold, the loader's own reason. */
+/** The catalog a `read` answers from — and, for a name it does not hold, the loader's own reason.
+ *  Every role it holds names its own file: a role name resolves in three layers, so the file is the
+ *  fact a fault message has to carry. */
 function catalog(roles: readonly RoleManifest[], opts?: { broken?: string[] }): (name: string) => RoleGraphRead {
   return (name) => {
     if (opts?.broken?.includes(name)) {
@@ -32,7 +36,7 @@ function catalog(roles: readonly RoleManifest[], opts?: { broken?: string[] }): 
     }
     const found = roles.find((r) => r.role === name);
     return found
-      ? { ok: true, manifest: found }
+      ? { ok: true, manifest: found, file: `/ws/.piher/roles/${name}.json` }
       : { ok: false, reason: `role "${name}" not found (searched workspace → user → builtin)` };
   };
 }
@@ -99,7 +103,24 @@ test('planRoleGraph: a broken file stops the branch that names it and nothing el
   assert.equal(other.kind, 'ok', 'a worker composes even while another file is broken');
 });
 
-test('planRoleGraph: a cycle across role files is refused with its path (S5)', () => {
+test('planRoleGraph: an edge a NESTED role declares is refused naming that role\'s file (S5)', () => {
+  // The fault sits two files deep: the root is fine, the role it names is the one that names nobody.
+  const roles = [role('project-owner', { spawn: ['tech-lead'] }), role('tech-lead', { spawn: ['ghost'] })];
+  const graph = planRoleGraph({
+    manifest: roles[0]!,
+    file: '/ws/.piher/roles/project-owner.json',
+    read: catalog(roles),
+  });
+  assert.equal(graph.kind, 'error');
+  if (graph.kind !== 'error') return;
+  assert.equal(graph.code, 'ROLE_GRAPH_UNRESOLVED');
+  assert.match(graph.message, /"\/ws\/\.piher\/roles\/tech-lead\.json"/,
+    'the file that WROTE the entry, not the file the walk started from');
+  assert.match(graph.message, /entry "ghost"/);
+  assert.doesNotMatch(graph.message, /project-owner\.json/, 'and not a file that declared nothing of the sort');
+});
+
+test('planRoleGraph: a cycle across role files is refused with its path and its files (S5)', () => {
   const roles = [
     role('a', { spawn: ['b'] }),
     role('b', { spawn: ['c'] }),
@@ -110,6 +131,9 @@ test('planRoleGraph: a cycle across role files is refused with its path (S5)', (
   if (graph.kind !== 'error') return;
   assert.equal(graph.code, 'ROLE_GRAPH_CYCLE');
   assert.match(graph.message, /a → b → c → a/, 'the path that closes the cycle');
+  for (const name of ['a', 'b', 'c']) {
+    assert.ok(graph.message.includes(`/ws/.piher/roles/${name}.json`), `${name}.json is named: ${graph.message}`);
+  }
   assert.match(graph.message, /no finite height/, 'and why a cycle is a load fault at all');
 });
 
@@ -140,7 +164,9 @@ test('planCatalogDepth: the catalog’s own height, its open roles, and what it 
 
   const text = describeCatalogDepth(depth);
   assert.match(text, /^Depth: 3 roles declared — project-owner → tech-lead → worker/);
-  assert.match(text, /master declares `delegate: \{\}`, so what it starts is decided at spawn/);
+  assert.match(text, /master reports height 1 instead/, 'S5 says exactly that about an open role');
+  assert.match(text, /decided at spawn against this catalog/, 'its chain is not written down');
+  assert.match(text, /level ceiling defaults to none/, 'and the belt may not read that 1 as a bound');
   assert.match(text, /1 role\(s\) could not be counted/);
 });
 
@@ -177,6 +203,87 @@ test('planSpawnEdge: the caller’s own declaration authorizes the edge, and not
   assert.match(refused.reason, /spawn "worker-default"/, 'the target');
   assert.match(refused.reason, /read from \/ws\/\.piher\/roles\/project-owner\.json/, 'the entry that was read');
   assert.match(refused.reason, /names tech-lead, reviewer/, 'and what it does authorize');
+});
+
+/* ── the belt (S6) and the cycle the load walk cannot see (S5b) ────────── */
+
+test('planLevelCeiling: the operator’s number wins, and an open declaration leaves no derived bound (S6)', () => {
+  const closed = [role('project-owner', { spawn: ['tech-lead'] }), role('tech-lead', { spawn: ['worker'] }), role('worker')];
+  const read = catalog(closed);
+
+  const operator = planLevelCeiling({ configured: 5, manifest: closed[0]!, read });
+  assert.deepEqual([operator.ceiling, operator.source], [5, 'operator'], 'a number the operator wrote is the ceiling');
+
+  const derived = planLevelCeiling({ configured: null, manifest: closed[0]!, read });
+  assert.deepEqual([derived.ceiling, derived.source], [3, 'graph'], 'else the height the files declare');
+
+  // The shipped root is the case the rule exists for: `{}` names no target, so nothing here is bounded.
+  const openRoot = planLevelCeiling({ configured: null, manifest: role('master', {}), read: catalog([role('master', {})]) });
+  assert.deepEqual([openRoot.ceiling, openRoot.source], [null, 'none'],
+    'an open declaration reports height 1, and 1 must never become the belt');
+
+  // An open role the root can reach is the same fact one level down: the closed part is not a bound.
+  const reachable = planLevelCeiling({
+    configured: null,
+    manifest: role('project-owner', { spawn: ['coordinator'] }),
+    read: catalog([role('project-owner', { spawn: ['coordinator'] }), role('coordinator', {})]),
+  });
+  assert.deepEqual([reachable.ceiling, reachable.source], [null, 'none'], 'one open declaration on the walk is enough');
+
+  // A worker's own height is 1, which bounds nothing below it — and a worker spawns nothing anyway.
+  const worker = planLevelCeiling({ configured: null, manifest: role('worker'), read: catalog([role('worker')]) });
+  assert.deepEqual([worker.ceiling, worker.source], [1, 'graph']);
+});
+
+test('planLevelCeiling: a graph that cannot be walked invents no bound (S5, S6)', () => {
+  const broken = [role('project-owner', { spawn: ['ghost'] })];
+  const plan = planLevelCeiling({ configured: null, manifest: broken[0]!, read: catalog(broken) });
+  assert.deepEqual([plan.ceiling, plan.source], [null, 'none']);
+  assert.equal(plan.graph?.kind, 'error', 'the fault is carried, not swallowed');
+});
+
+test('planSpawnLevel: a level is the chain’s length plus the root, and the ceiling is absolute (S6)', () => {
+  const cases: Array<{ what: string; chain: string[]; ceiling: number | null; expect: number | false }> = [
+    // The root is level 1 and carries no chain: its child joins `[target]` and sits at level 2.
+    { what: 'the root’s first child', chain: ['worker'], ceiling: null, expect: 2 },
+    { what: 'a second level', chain: ['lead', 'worker'], ceiling: null, expect: 3 },
+    { what: 'exactly at the ceiling', chain: ['lead', 'worker'], ceiling: 3, expect: 3 },
+    { what: 'one past the ceiling', chain: ['lead', 'mid', 'worker'], ceiling: 3, expect: false },
+    { what: 'no ceiling bounds nothing', chain: ['lead', 'mid', 'worker'], ceiling: null, expect: 4 },
+  ];
+  for (const c of cases) {
+    const plan = planSpawnLevel({ caller: c.chain.at(-2) ?? 'master', chain: c.chain, ceiling: c.ceiling });
+    if (c.expect === false) {
+      assert.equal(plan.ok, false, c.what);
+      if (plan.ok === false) {
+        assert.match(plan.reason, /level 4/, 'the level it would create');
+        assert.match(plan.reason, /level ceiling is 3/, 'the ceiling that refused it');
+        assert.match(plan.reason, /lead → mid → worker/, 'the chain so far, target included');
+        assert.match(plan.reason, /PIHER_MAX_LEVEL/, 'and the number that would allow it');
+      }
+    } else {
+      assert.deepEqual(plan, { ok: true, level: c.expect }, c.what);
+    }
+  }
+});
+
+test('planSpawnLevel: a role the chain already carries is refused with no ceiling set at all (S5b)', () => {
+  // The cycle the load walk cannot see: `b` declares `{}`, so nothing in the files forbids `b` naming `a`.
+  const plan = planSpawnLevel({ caller: 'b', chain: ['a', 'b', 'a'], ceiling: null });
+  assert.equal(plan.ok, false);
+  if (plan.ok === false) {
+    assert.match(plan.reason, /role "b" may not spawn "a"/, 'naming the caller and the target');
+    assert.match(plan.reason, /already appears in the chain this spawn would join \(a → b → a\)/, 'naming the chain');
+    assert.doesNotMatch(plan.reason, /ceiling/, 'a rule with no number in it');
+  }
+  // The same target is fine when the chain does not already carry it.
+  assert.deepEqual(planSpawnLevel({ caller: 'b', chain: ['a', 'b', 'c'], ceiling: null }), { ok: true, level: 4 });
+});
+
+test('planSpawnLevel: the cycle is refused before the ceiling, so a loop never reads as a level fault (S5b)', () => {
+  const plan = planSpawnLevel({ caller: 'b', chain: ['a', 'b', 'a'], ceiling: 1 });
+  assert.equal(plan.ok, false);
+  if (plan.ok === false) assert.match(plan.reason, /never ends/, 'the chain fact, not the number');
 });
 
 test('planSpawnEdge: no declaration, no edge — whatever the rules allow (S4)', () => {

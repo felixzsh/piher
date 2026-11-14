@@ -5,6 +5,8 @@
  * `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
  * are not listed here: they are *contracts* handed to the child process at spawn, not knobs a user sets.
  * The first two are the two delegation facts (S10): *I am a child* and *I may delegate*.
+ * `PIHER_MAX_LEVEL` is both: the one env knob below whose value a root also hands to its children (S6),
+ * because a level means the same thing at every depth and only the root can measure its own subtree.
  *
  * `optionValue()` is the single reader; this registry is also the single source of the numeric
  * bounds/defaults behind `runtimePolicy` (runtime-policy.ts) and the `/piher-config` catalog
@@ -44,6 +46,7 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
   { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },
   { name: 'PIHER_HMR', fallback: '', description: 'dev: enable the cordis HMR boundary (requires --expose-internals)' },
+  { name: 'PIHER_MAX_LEVEL', fallback: '', description: 'deepest level a spawn may create (the root is level 1), as a number. Unset means the height of the role graph this process declares, and no ceiling at all when a role on the chain declares `delegate: {}` — the root resolves it once and hands it to its children' },
 ];
 
 /** A knob's effective value, or undefined when it is unset (an empty string counts as unset). */
