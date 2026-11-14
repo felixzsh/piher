@@ -113,6 +113,22 @@ task's state comes from.
   Herdr extension (measured value:
   `{"agent":"pi","session":"…","file":"…jsonl","cwd":"…","pid":…,"boot":"…"}`). The extension stops
   writing a private session label.
+- **S27.** No action exists to fetch a report the notice did not carry. `inbox` and `reports` are
+  withdrawn and were never released; the extension delivers the withheld bodies itself. `output` stays
+  the one on-demand reader of a single worker's report (it falls back to `piher.rep.<address>` once the
+  pane is gone) and `list` stays the picture of what is live. (Agreed against the alternative on the
+  user's rule: "mientras el agente menos adivine y todo le sea servido cuando sea coherente darselo,
+  mejor", and "creo que lo correcto seria ... quitarlas".)
+- **S28.** The body budget is a **rate, not a cap on what arrives**. Every settlement's row always enters
+  the notice — identity is never budgeted — and the bodies enter in strict arrival order, taking each
+  one in turn until the next does not fit in `NOTICE_BODY_BUDGET_BYTES` (4096). Order is information, so a
+  body is never reordered to fill a gap: a large body can leave a delivery carrying only itself, and what
+  did not fit waits for the next attempt. The budget therefore says how much text enters one turn, never
+  how much reaches the master.
+- **S29.** The withheld queue is **durable**, because a body that arrived during a gap must not be lost
+  with the notice: it is reconstructed from the records and the ledger on `session_start` (reload,
+  resume, fork) and survives a compaction the same way the roster does. A notice that still owes bodies
+  says how many are pending, and it names no call to make — there is nothing to call (S27).
 
 ## Cleanliness
 

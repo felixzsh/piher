@@ -4,8 +4,8 @@
  * docs/spec/hc-native/invariants.md for the closed ones and for why these twelve exist.
  *
  * E1 and E5 left this file when they closed: a row per settlement in every delivery
- * (`settlement-transport.test.ts`) and a read that recovers what the master missed
- * (`subagent-inbox.test.ts`) are their pins now, and the invariants document says so. E6 and E8 left
+ * (`settlement-transport.test.ts`) and a body the notice could not carry arriving by itself
+ * (`settlement-transport.test.ts`, E14) are their pins now, and the invariants document says so. E6 and E8 left
  * it the same way: `session-budget.test.ts` holds the session ceiling, and `compaction.test.ts` the
  * pause across the cut and the roster re-stated from the records. E11 left last: `subagent-poller.test.ts`
  * holds the external kill that reaches the master as one pane-gone fact and the settle-then-reap that

@@ -1,4 +1,4 @@
-# Invariantes de piher como herramienta de orquestación (E1–E13)
+# Invariantes de piher como herramienta de orquestación (E1–E14)
 
 Una regla decide qué pertenece a piher y qué no: **piher es dueña de la contabilidad; el modelo,
 del juicio.** Todo lo que sigue se puede afirmar o negar con una medición, y ninguno de los doce
@@ -10,11 +10,11 @@ test se muda al fichero que posee ese comportamiento y este documento cambia de 
 
 | # | invariante | estado | qué lo mide |
 |---|---|---|---|
-| E1 | todo settlement se anuncia, exactamente una vez, con su identidad | **cerrado** | durabilidad `0062166`; entrega `39c63e1` (10 de 10 en 4.090 B, medido) y `test/settlement-transport.test.ts`; recuperación `test/subagent-inbox.test.ts`: `inbox` devuelve los hechos tras `since` con su `seq`, y un segundo call no repite |
+| E1 | todo settlement se anuncia, exactamente una vez, con su identidad | **cerrado** | durabilidad `0062166`; entrega `39c63e1` (10 de 10 en 4.090 B, medido) y `test/settlement-transport.test.ts`; recuperación automática `test/settlement-ledger.test.ts` (E1 a-d): tras un reinicio se re-entrega lo no aceptado y nunca lo aceptado, sin que el master pida nada |
 | E2 | un worker que hizo su trabajo nunca se reporta como fallo | **cerrado** | `test/integration/subagent-spawn.test.ts`: un hijo que contesta y sale settlea con su informe; el fallo de arranque solo queda cuando no hay documento |
 | E3 | el estado que ves es el del core, nunca una conjetura | **cerrado** | settle = `turn` + documento; `test/subagent-poller.test.ts` |
 | E4 | el informe íntegro es alcanzable sin el pane | **cerrado** | `test/subagent-session.test.ts`; probado en vivo tras `/reload` (L9) |
-| E5 | un informe perdido es recuperable sin adivinar | **cerrado** | `test/subagent-inbox.test.ts`: un registro barrido sigue dando su hecho y su cuerpo desde `piher.rep.<pane>`; si el documento falta o es de otra tarea, la fila dice qué se estableció |
+| E5 | un informe perdido es recuperable sin adivinar | **cerrado** | `test/report-documents.test.ts`: un documento ausente, ajeno o ilegible se dice; `test/subagent-session.test.ts`: `output` lee el informe del documento cuando el pane ya no está; y E14: el cuerpo que no cupo llega por sí solo |
 | E6 | el coste por evento en el master está acotado | **cerrado** | `test/session-budget.test.ts`: el techo de sesión (32 KiB, `PIHER_SESSION_REPORT_BUDGET_BYTES`) se suma al de 4 KB por entrega — bajo el techo nada cambia, encima los cuerpos son punteros y la entrega lo dice con sus números; el contador es durable (`<ledger>.bytes`), así que un reinicio no regala techo |
 | E7 | el master no necesita preguntar para enterarse | **cerrado** | `triggerTurn` en cada settlement; `test/index-parts.test.ts` |
 | E8 | el estado de piher sobrevive a la compactación del master | **cerrado** | `test/compaction.test.ts`: el buffer se pausa entre `session_before_compact` y `session_compact`/`..._failed` y un settlement anunciado en la ventana se entrega tras el corte, nunca dentro del prefijo; y el roster se re-inyecta desde los registros (en vivo / settled-unread / fallido), acotado a 1.200 B con treinta tareas |
@@ -23,6 +23,7 @@ test se muda al fichero que posee ese comportamiento y este documento cambia de 
 | E11 | el roster refleja la realidad, incluido un pane matado por fuera | **cerrado** | `test/subagent-poller.test.ts`: un pane matado por fuera (o barrido: el core ya no lo lista) llega como **un** hecho `pane-gone` con la razón del core (`killed`, el código de salida, o un cierre sin palabra), la identidad (pane, tarea, descripción, duración) y la llamada `output` que lee lo que dejó; se anuncia al **observarlo**, sin esperar al presupuesto de silencio, y un aviso rechazado se reintenta con la misma `(taskId, at)`. Un settle seguido de la muerte del pane entrega solo el settle; un pane que nunca arrancó sigue siendo el fallo de spawn (`test/integration/subagent-spawn.test.ts`) |
 | E12 | el master nunca re-hace trabajo ya hecho | **cerrado** | `test/integration/subagent-spawn.test.ts`: el aviso de un hijo que settleó no invita a relanzar; uno que nunca arrancó sí |
 | E13 | un hijo que ya está trabajando es ready, y el aviso no puede negarlo | **cerrado** (`a33b116`) | nacido en vivo en L14: 86 s de espera y "did not take its first message" sobre un pane que estaba trabajando |
+| E14 | ningún cuerpo retenido requiere una acción del master | **cerrado** | `test/settlement-transport.test.ts`: diez cuerpos, tres caben, los siete llegan en las entregas siguientes en orden de llegada y una vez cada uno, y el cursor solo cruza lo que viajó; `test/settlement-ledger.test.ts`: el cursor de cuerpos sobrevive al reinicio, no pasa una fila no entregada, y un cursor viejo arranca a nivel (sin diluvio de informes antiguos). Sin esta regla había dos acciones (`reports`, `inbox`) que el modelo tenía que recordar llamar |
 
 ## Por qué estos y no otros
 
