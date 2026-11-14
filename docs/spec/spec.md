@@ -58,7 +58,9 @@ the history.
   no stored status field exists.
 - **S13.** `list` shows the session's actionable tasks, plus tasks of this repository whose pane is **alive**
   and whose owner is another session, marked as such. It never shows another session's task whose pane is
-  gone.
+  gone, and it never shows a descendant of one of its own children: a delegation chain belongs to the
+  session that started it, so an ancestor lists its children and their parent lists the rest
+  (`docs/spec/delegation-depth/spec.md`, S9).
 - **S14.** `close` refuses a worker whose turn is in flight, naming `interrupt`, and otherwise reclaims its
   pane, tab and checkout.
 - **S15.** `send` steers into a live pane; with no pane it revives a new generation of the same task; a
@@ -89,7 +91,9 @@ the history.
 ## Ownership and host edge cases
 
 - **S23.** `list` marks another session's live task with the prefix `[otra sesión]` on the same line.
-  *(Was open question U1; answered by the user.)*
+  A row in this session's own delegation chain is not another session's: a descendant is listed by its
+  own parent, never by an ancestor. *(Was open question U1; answered by the user; refined by the
+  delegation-depth spec's S9.)*
 - **S24.** `close` may be issued on another session's live task directly: it writes `closedAt` in that
   record, and the owning session sees it as final on its next read. No adoption step exists. *(Was U2.)*
 - **S25.** When the host reports no transcript path, the session keeps its view in memory only and still

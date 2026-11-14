@@ -113,7 +113,9 @@ number is meant, it is `height` or `level`.
   settlement is never delivered upwards past its own parent. Every delegation record lives in one
   directory per repository, so a listing must tell three cases apart — my children, my subtree
   (shown by its own parent, never by me), and another session's live work, which stays visible as it
-  is today — and the delegation record therefore carries the chain that produced it.
+  is today — and the delegation record therefore carries the chain S14 defines, its roles and the
+  sessions they belong to, because a role name alone cannot tell my child from another session's
+  child. A record written before chains existed stays visible rather than being hidden.
 
 ## One process, two facts
 
@@ -126,7 +128,9 @@ number is meant, it is `height` or `level`.
   master and a worker at the same time.
 - **S12.** A role that may delegate has the complete master surface at any depth: `spawn`, `send`,
   `resume`, `output`, `reports`, `inbox`, `list`, `interrupt`, `close`, `bg_job`, and the role
-  catalog it picks from.
+  catalog it picks from. The mount is a property of the **process**, fixed when it starts: no
+  mid-session role switch may contradict it in either direction, and a switch that would is refused
+  with its reason.
 - **S13.** A child whose own role declares no `delegate` has **no `subagent` tool at all** —
   absent, not a tool that refuses. The capability is missing, so it cannot be argued into trying.
 - **S14.** The two facts are carried to the child at spawn, alongside the chain that produced it
@@ -183,9 +187,9 @@ The only new key is `delegate`, and a three-level chain is three files, not a co
 ```
 
 `project-owner` reaches `worker-default` only through `tech-lead`, so the depth of this catalog is
-three, and it says so in two lines that a reviewer can read. A role with `"delegate": {}` spawns
-workers and stops there; a role with no `delegate` key at all is a worker, whether it says so or
-not.
+three, and it says so in two lines that a reviewer can read. A role with `"delegate": {}` may spawn
+any role the catalog resolves, so what it stops at is what its catalog declares; a role with no
+`delegate` key at all is a worker, whether it says so or not.
 
 ## Words this spec keeps
 

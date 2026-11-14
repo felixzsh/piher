@@ -1,7 +1,8 @@
 # Plan — delegation is a graph the roles declare
 
-spec: `docs/spec/delegation-depth/spec.md` · unchanged contracts: `docs/spec/contracts.md`,
-`docs/spec/hc-native/spec.md`
+spec: `docs/spec/delegation-depth/spec.md` · contracts it amends: the `list` rows of
+`docs/spec/contracts.md` and S13/S23 of `docs/spec/spec.md` (a chain's descendant is listed by its own
+parent, never by an ancestor; D120 in `docs/decisions.md`) · untouched: `docs/spec/hc-native/spec.md`
 
 base: `master` @ `f6e8cb3` · push: **no** · parallel: **no** (one checkout, phases sequential) ·
 red-at-end: **not allowed** (a phase that leaves the suite red is not accepted)

@@ -54,6 +54,14 @@ derives from the three predicates plus the observed status:
 | pane gone, task unresolved | `no pane` |
 | another session's task, pane alive (**S13/S23**) | the same line, prefixed `[otra sesión] ` |
 
+Three cases decide what a row outside the session view is, by the delegation chain the record carries
+(`piher` delegation-depth S9): **mine** — a child of this process whose view entry was lost, listed as
+one of my own; **my subtree** — a descendant of a child, listed by its own parent and never by an
+ancestor; **another session's** — a row whose chain never touches a session this process has run
+under, listed on the line above. A row written before chains existed has no chain and stays visible
+rather than being hidden; a restarted process has no subtree view, so rows of its previous run read
+as another session's, which is what it can honestly claim.
+
 A closed or spent row is never printed. Empty answer: `No subagents started (from this session view).`
 
 ## send
