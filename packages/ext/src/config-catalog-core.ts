@@ -65,7 +65,7 @@ const KNOB_NAME_RE = /^PIHER_[A-Z0-9_]+$/;
 /** Contracts handed to a child at spawn (named in `options.ts`): the code reads them, but they are
  *  not knobs a person sets, so the catalog must not report them as removed. */
 const SPAWN_CONTRACT_KEYS: readonly string[] = [
-  'PIHER_SUBAGENT', 'PIHER_DELEGATION', 'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE',
+  'PIHER_SUBAGENT', 'PIHER_DELEGATE', 'PIHER_DELEGATION', 'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE',
 ];
 
 /** Knobs the code reads directly instead of through `OPTION_SPECS`: `PIHER_TUI` has no policy field,

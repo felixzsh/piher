@@ -14,7 +14,7 @@ import { WIDGET_MAX_LINES } from '../../src/tree-view.ts';
 import { fakePi, fire, jsonl, seedTaskDocuments, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
 import { readWorkerMarker, writeWorkerMarker } from '../../src/worker-marker.ts';
 
-type IndexMode = 'worker' | 'core-worker' | 'bare' | 'master';
+type IndexMode = 'worker' | 'core-worker' | 'delegating-worker' | 'bare' | 'master';
 
 /**
  * Boots the real composition root on one process-mode branch. `extra` lands on top of the mode
@@ -29,14 +29,16 @@ async function mountIndex(
   // Every piher env a parent session may already carry: this suite runs inside delegated panes too,
   // where an ambient delegation/role/session would otherwise decide what the mount sees.
   for (const key of [
-    'PIHER_SUBAGENT', 'HC_TERMINAL_SOCKET', 'HC_TERMINAL_ID',
+    'PIHER_SUBAGENT', 'PIHER_DELEGATE', 'HC_TERMINAL_SOCKET', 'HC_TERMINAL_ID',
     'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE', 'PIHER_DELEGATION',
     'PI_SESSION_FILE', 'PI_SESSION_ID',
   ]) {
     env.delete(key);
   }
-  if (mode === 'worker' || mode === 'core-worker') env.set('PIHER_SUBAGENT', '1');
-  if (mode === 'master' || mode === 'core-worker') {
+  if (mode === 'worker' || mode === 'core-worker' || mode === 'delegating-worker') env.set('PIHER_SUBAGENT', '1');
+  // S10: the second fact rides the spawn beside the first — a child whose role declares `delegate`.
+  if (mode === 'delegating-worker') env.set('PIHER_DELEGATE', '1');
+  if (mode === 'master' || mode === 'core-worker' || mode === 'delegating-worker') {
     env.set('HC_TERMINAL_SOCKET', '/tmp/piher-test-core.sock');
     env.set('HC_TERMINAL_ID', mode === 'master' ? 't1' : 't2');
   }
@@ -81,6 +83,58 @@ test('index core master: mounts subagent, bg_job, three commands', withCleanup(a
     await fire(pi, 'session_shutdown');
   }
 }));
+
+/** The two facts, one process (S10/S11): a child whose role declares `delegate` mounts the master
+ *  tree and keeps every worker surface it had. `core-worker` is the same env minus the second fact. */
+test('index delegating child: the master tree and the worker surface at once, by declaration only', async (t) => {
+  const delegation = {
+    parentPaneId: 't1', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
+    chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
+    role: 'project-owner', lifecycle: 'persistent',
+  };
+  for (const [mode, mayDelegate] of [['core-worker', false], ['delegating-worker', true]] as const) {
+    await t.test(mode, withCleanup(async (cleanup) => {
+      const agentDir = cleanup.tempDir(`piher-${mode}-agent`).path;
+      const cwd = cleanup.tempDir(`piher-${mode}-cwd`).path;
+      const sessionFile = join(agentDir, '2026-01-01T00-00-00-000Z_dddddddd-0000-4000-8000-000000000000.jsonl');
+      await withDocCore(async (core) => {
+        const pi = await mountIndex(cleanup, mode, {
+          HC_TERMINAL_SOCKET: core.socketPath,
+          HC_TERMINAL_ID: 't2',
+          PI_CODING_AGENT_DIR: agentDir,
+          PI_SESSION_FILE: sessionFile,
+          PIHER_DELEGATION: JSON.stringify(delegation),
+          // `project-owner` is the operator's own name for a delegating role: nothing called `lead`.
+          PIHER_ROLE_MANIFEST: JSON.stringify({
+            role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+            permissions: { '*': 'allow' }, unknownTools: 'allow',
+          }),
+        });
+        const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
+        try {
+          await fire(pi, 'session_start', { reason: 'new' }, ctx);
+          // S13: a worker has the tool absent, not refused — and no master tree to refuse with.
+          assert.equal(pi.tools.has('subagent'), mayDelegate, 'the mount follows the declaration');
+          assert.equal(pi.tools.has('bg_job'), mayDelegate, 'and the rest of the master surface with it');
+
+          // S11: everything a child is today survives the master mount.
+          await waitFor(() => core.subscriptions.length === 1);
+          assert.equal(core.subscriptions.length, 1, 'the child is steerable: its command watch is live');
+          assert.equal(readWorkerMarker(sessionFile)?.delegation?.taskId, 'task-mid',
+            'the child keeps its delegation identity next to its session');
+          const sections: Record<string, string> = {};
+          await fire(pi, 'before_agent_start', { systemPromptOptions: { sections } });
+          assert.match(sections['piher-delegation'] ?? '', /master pane t1 \(session root-sess\)/,
+            'the child still carries the piher-delegation section');
+          assert.doesNotMatch(sections['piher-delegation'] ?? '', /You are level/,
+            'one arrow is not a chain: a one-level child reads exactly as it did before depth');
+        } finally {
+          await fire(pi, 'session_shutdown');
+        }
+      });
+    }));
+  }
+});
 
 /* ── role manifest ──────────────────────────────────────────────── */
 

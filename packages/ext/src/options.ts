@@ -2,8 +2,9 @@
  * Environment options. `PIHER_*` is the one namespace for *piher options* (timeouts,
  * windows, toggles), and this file is their single registry.
  *
- * `PIHER_SUBAGENT`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are not
- * listed here: they are *contracts* handed to the child process at spawn, not knobs a user sets.
+ * `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
+ * are not listed here: they are *contracts* handed to the child process at spawn, not knobs a user sets.
+ * The first two are the two delegation facts (S10): *I am a child* and *I may delegate*.
  *
  * `optionValue()` is the single reader; this registry is also the single source of the numeric
  * bounds/defaults behind `runtimePolicy` (runtime-policy.ts) and the `/piher-config` catalog

@@ -17,6 +17,13 @@ export interface DelegationContext {
   readonly parentPaneId: string;
   /** Master pi session id (cross-locate the parent transcript via /resume). */
   readonly parentSessionId: string;
+  /** The session that began the chain (S14): every level below hands the same one down, so a deep
+   *  settlement can still name the root it will never reach (S9/N2). '' on records written before it. */
+  readonly rootSessionId?: string;
+  /** S14: the delegated roles from the first child down to this process — the root is level 1, so
+   *  this process's level is `chain.length + 1`. Optional because a record written before the chain
+   *  existed only knows its own role. */
+  readonly chain?: readonly string[];
   /** TaskRow.taskId — stable across revives. */
   readonly taskId: string;
   /** Task short label (TaskRow.description). */
@@ -41,6 +48,12 @@ export function delegationFromRecord(parsed: unknown): DelegationContext | null 
   return {
     parentPaneId: str(rec.parentPaneId) ?? '',
     parentSessionId: str(rec.parentSessionId) ?? '',
+    // Absent, not '', on a record written before the chain existed: the writer omits what it cannot
+    // name, so an old marker reads back exactly as it was written.
+    ...(str(rec.rootSessionId) ? { rootSessionId: str(rec.rootSessionId)! } : {}),
+    ...(Array.isArray(rec.chain)
+      ? { chain: rec.chain.filter((c): c is string => typeof c === 'string' && c !== '') }
+      : {}),
     taskId,
     description,
     role: str(rec.role) ?? 'worker-default',
@@ -61,6 +74,36 @@ export function parseDelegationContext(raw: string | undefined | null): Delegati
 /** env map for spawnPaneInTaskTab/createTab; JSON like the role manifest next to it. */
 export function delegationEnv(ctx: DelegationContext): Record<string, string> {
   return { [DELEGATION_ENV]: JSON.stringify(ctx) };
+}
+
+/**
+ * The child's delegation record, built the same way at every spawn (a fresh spawn and a revive): the
+ * identity of the delegating pane, plus the chain that produced the child (S14). `parent` is the
+ * spawning process's own record — null at the root — so the chain grows by one per level, the root's
+ * session is handed down unchanged, and a revive re-derives both from the role and the reviving
+ * process instead of trusting a launch.
+ */
+export function childDelegation(input: {
+  parent: DelegationContext | null;
+  parentPaneId: string;
+  parentSessionId: string;
+  taskId: string;
+  description: string;
+  role: string;
+  lifecycle: Lifecycle;
+}): DelegationContext {
+  const inherited = input.parent ? input.parent.chain ?? [input.parent.role] : [];
+  const root = input.parent ? input.parent.rootSessionId || input.parent.parentSessionId : input.parentSessionId;
+  return {
+    parentPaneId: input.parentPaneId,
+    parentSessionId: input.parentSessionId,
+    ...(root ? { rootSessionId: root } : {}),
+    chain: [...inherited, input.role],
+    taskId: input.taskId,
+    description: input.description,
+    role: input.role,
+    lifecycle: input.lifecycle,
+  };
 }
 
 /** Fold `piher.delegation` branch entries (last one wins) — the /resume replay source. */
@@ -85,9 +128,15 @@ export function buildDelegationSection(ctx: DelegationContext, ownPaneId: string
   const session = ctx.parentSessionId || 'unknown session';
   const self = ownPaneId ? ` You are pane ${ownPaneId} (agentId "${ownPaneId}") — cite it when asking questions or reporting errors.`
     : '';
+  // S9/N2: a chain longer than one delegation says so once, so a middle level does not expect the
+  // root to answer it and the root is not asked to read below its child.
+  const depth = ctx.chain && ctx.chain.length > 1
+    ? [`You are level ${ctx.chain.length + 1} of this chain (the root is level 1): ${ctx.chain.join(' → ')}. Your settlement reaches the pane that spawned you, one level up, and never past it.`]
+    : [];
   return [
     `You are a delegated subagent of the master pane ${parent} (session ${session}); you were not started by a human.`,
     `Task: ${ctx.description}. Role: ${ctx.role}.${self}`,
+    ...depth,
     'Contract: the master collects your answer from this pane\'s settlement, so end the turn in one of two ways — state the answer plainly, or, if you cannot finish, stop and make the first line `BLOCKED: <the decision or resource you need>`. Do not ask who requested the work and do not guess silently.',
   ].join('\n');
 }

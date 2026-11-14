@@ -39,6 +39,37 @@ test('validateRoleManifest: a good profile passes and keeps every field; omitted
   assert.equal(validateRoleManifest({ ...READONLY, services: {} }).ok, false);
 });
 
+test('validateRoleManifest: `delegate` is the one key that makes a role delegating (S1, S3)', () => {
+  // `"delegate": {}` — the right to spawn workers only, which is exactly today's master.
+  const flat = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, delegate: {} } });
+  assert.equal(flat.ok, true, JSON.stringify(flat.ok ? [] : flat.issues));
+  if (flat.ok) assert.deepEqual(flat.value.manifest.delegate, {}, 'an empty declaration is a declaration');
+
+  const named = validateRoleManifest({
+    ...READONLY,
+    manifest: { ...READONLY.manifest, delegate: { spawn: ['tech-lead', 'reviewer'] } },
+  });
+  assert.equal(named.ok, true, JSON.stringify(named.ok ? [] : named.issues));
+  if (named.ok) assert.deepEqual(named.value.manifest.delegate, { spawn: ['tech-lead', 'reviewer'] });
+
+  // Absent means worker: nothing else in the manifest can grant the right to spawn.
+  const absent = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, rules: { '*': 'allow' } } });
+  assert.equal(absent.ok, true);
+  if (absent.ok) assert.equal(absent.value.manifest.delegate, undefined, 'rules never delegate');
+});
+
+test('the shipped root role declares `delegate`, and an untouched catalog still spawns workers', () => {
+  const { role, manifest } = composeForRole('master', [], { loadRoleOpts: { builtinDirect: true } });
+  assert.deepEqual(role.manifest.delegate, {}, 'the root is a delegating role like any other — workers only');
+  // The declaration changes nothing about what the root can do today: same tools, same stance.
+  assert.deepEqual(manifest.tools, ['bash', 'bg_job', 'edit', 'glob', 'grep', 'pwsh', 'read', 'subagent', 'web_search', 'write']);
+  assert.equal(manifest.unknownTools, 'allow');
+  assert.equal(role.lifecycle, undefined, 'a persistent root: the depth work never gives a role a lifetime');
+  // Every other shipped role stays a worker, so upgrading grants nobody a new capability (A3).
+  const worker = loadRoleConfig('worker-default', { builtinDirect: true });
+  assert.equal(worker.manifest.delegate, undefined, 'worker-default declares nothing: a worker by absence');
+});
+
 test('validateRoleManifest: rejects every contract violation with a locatable issue', () => {
   const cases: Array<{ what: string; input: unknown; expect: string }> = [
     { what: 'version not x.y.z', input: { ...READONLY, version: '1.0' }, expect: 'version' },
@@ -61,6 +92,12 @@ test('validateRoleManifest: rejects every contract violation with a locatable is
     { what: 'non-string tool', input: { ...READONLY, manifest: { ...READONLY.manifest, tools: ['bash', 42, 'sample_tool', 'ask_user_question'] } }, expect: 'tools' },
     { what: 'retired services block', input: { ...READONLY, services: { anything: 1 } }, expect: 'services' },
     { what: 'role name outside [a-z0-9-]+', input: { ...READONLY, role: 'Web Search' }, expect: 'role' },
+    { what: 'delegate that is not an object', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: true } }, expect: 'delegate' },
+    { what: 'typo inside delegate', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spwan: ['a'] } } }, expect: 'spwan' },
+    { what: 'delegate.spawn not an array', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spawn: 'reviewer' } } }, expect: 'delegate.spawn' },
+    { what: 'empty delegate.spawn', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spawn: [] } } }, expect: 'delegate.spawn' },
+    { what: 'delegate.spawn entry that is not a role name', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spawn: ['Tech Lead'] } } }, expect: 'Tech Lead' },
+    { what: 'duplicate delegate.spawn entry', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spawn: ['reviewer', 'reviewer'] } } }, expect: 'duplicate' },
   ];
   for (const { what, input, expect } of cases) {
     const result = validateRoleManifest(input);
@@ -458,10 +495,10 @@ test('catalogEntries: reads both spawn layers from disk, skips junk, keeps the l
 }));
 
 /** Boots the role runtime on a temp workspace+user layer pair (HOME keeps `~/.pi/agent/piher/roles` out). */
-async function mountRoleRuntime(opts: { isSubagent: boolean; ws: string }) {
+async function mountRoleRuntime(opts: { mountsMaster: boolean; ws: string }) {
   const pi = fakePi();
   // The menu exists only where spawning does: the master's registered tool set.
-  if (!opts.isSubagent) pi.registerTool({ name: 'subagent' } as never);
+  if (opts.mountsMaster) pi.registerTool({ name: 'subagent' } as never);
   const runtime = createRoleRuntime({
     pi: pi as never,
     roleBase: opts.ws,
@@ -470,7 +507,7 @@ async function mountRoleRuntime(opts: { isSubagent: boolean; ws: string }) {
       role: 'worker', version: '1.0.0', tools: ['read'], permissions: { '*': 'allow' },
       unknownTools: 'allow',
     },
-    isSubagent: opts.isSubagent,
+    mountsMaster: opts.mountsMaster,
   });
   const sections = async (): Promise<Record<string, string>> => {
     const map: Record<string, string> = {};
@@ -494,7 +531,7 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read'] } }));
   await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read'] } }));
 
-  const { runtime, sections } = await mountRoleRuntime({ isSubagent: false, ws });
+  const { runtime, sections } = await mountRoleRuntime({ mountsMaster: true, ws });
   const first = (await sections())['piher-roles'];
   assert.ok(first, 'a spawning session gets the menu');
   assert.match(first, /^- worker — worker role$/m);
@@ -523,7 +560,7 @@ test('role runtime: a session that cannot spawn carries no piher-roles section',
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-worker').path);
   const ws = cleanup.tempDir('catalog-ws-worker').path;
-  const { pi, sections } = await mountRoleRuntime({ isSubagent: true, ws });
+  const { pi, sections } = await mountRoleRuntime({ mountsMaster: false, ws });
   assert.deepEqual(await sections(), {}, 'a worker gets no menu and no invented section');
 
   // A section under that name from anything else is cleared, never left stale.

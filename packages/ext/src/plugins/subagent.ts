@@ -60,7 +60,8 @@ import type { PaneStateSlot } from './bg-job.ts';
 import { bareSessionId, resolveSessionFileValue } from '../session-tail.ts';
 import { mainWorktreeRoot } from '../storage-layout.ts';
 import type { SettlementCard } from '../settlement-card.ts';
-import { DELEGATION_ENV, type DelegationContext } from '../delegation-core.ts';
+import { DELEGATION_ENV, childDelegation, parseDelegationContext } from '../delegation-core.ts';
+import { delegateEnv } from '../index-runtime.ts';
 import { createGitIo, createSpawnAction, createSpawner } from '../subagent-spawn.ts';
 import { createCheckoutIo, createCheckoutSpace } from '../worktree-io.ts';
 import {
@@ -163,6 +164,21 @@ function roleLifecycle(roleName: string): Lifecycle {
     return loadRoleConfig(roleName, { baseDir: process.cwd() }).lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
   } catch {
     return 'persistent';
+  }
+}
+
+/** S14: a revive re-derives the second fact from the stored role's file, never from its launch — so a
+ *  resumed delegating role keeps its subtree and a resumed worker stays one. The base is the one the
+ *  spawn path and `/piher-role` read (S8: `PIHER_ROLE_BASE`, the root's checkout), so a role name means
+ *  the same thing at the gate as in the catalog. An unreadable role is a worker: the safe side is a
+ *  process with no master tree. */
+function roleDelegates(roleName: string): boolean {
+  if (roleName === 'task') return false;
+  try {
+    const baseDir = process.env.PIHER_ROLE_BASE || process.cwd();
+    return loadRoleConfig(roleName, { baseDir }).manifest.delegate !== undefined;
+  } catch {
+    return false;
   }
 }
 
@@ -729,6 +745,8 @@ export default function subagentPlugin(ctx: Context): void {
     const approve = await approveFor(entry.cwd, process.cwd());
     const argv = launchParts(resumeFile, null, null, approve);
     const lifecycle = roleLifecycle(entry.kind);
+    /** A "task" pane has no role of its own: the same substitution the delegation record made. */
+    const revivedRole = entry.kind === 'task' ? 'worker-default' : entry.kind;
     // Admission, not readiness: the slot is held only while the pane is created, so a revive still
     // waiting for its agent to report ready cannot starve a spawn (S50). The wait below runs outside
     // the slot.
@@ -748,14 +766,16 @@ export default function subagentPlugin(ctx: Context): void {
       entry.cwd,
       {
         PIHER_SUBAGENT: '1',
-        [DELEGATION_ENV]: JSON.stringify({
+        ...delegateEnv(roleDelegates(entry.kind)),
+        [DELEGATION_ENV]: JSON.stringify(childDelegation({
+          parent: parseDelegationContext(process.env[DELEGATION_ENV]),
           parentPaneId: env?.terminalId ?? '',
           parentSessionId: bareSessionId(d.getSessionId()),
           taskId: entry.taskId,
           description: entry.description,
-          role: entry.kind === 'task' ? 'worker-default' : entry.kind,
+          role: revivedRole,
           lifecycle,
-        } satisfies DelegationContext),
+        })),
       },
       argv,
     ));

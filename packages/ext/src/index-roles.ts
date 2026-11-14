@@ -37,7 +37,9 @@ export interface RoleRuntimeDeps {
   /** Role-resolution base dir carried by the master at spawn (a worker's own checkout may resolve a different one). */
   roleBase: string;
   initialManifest: RuntimeRoleManifest | null;
-  isSubagent: boolean;
+  /** S12: this process mounts the master tree (every root, a child whose role declares `delegate`).
+   *  The role catalog is a spawn surface, so a process without one advertises nothing. */
+  mountsMaster: boolean;
 }
 
 export interface RoleRuntime {
@@ -57,7 +59,7 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
    */
   let catalog: string | null = null;
   function roleCatalog(): string | null {
-    if (d.isSubagent || !pi.getAllTools().some((t) => t.name === 'subagent')) return null;
+    if (!d.mountsMaster || !pi.getAllTools().some((t) => t.name === 'subagent')) return null;
     if (catalog === null) {
       catalog = renderRoleCatalog(catalogEntries({ baseDir: roleBase }), {
         searchDirs: catalogSearchDirs({ baseDir: roleBase }),

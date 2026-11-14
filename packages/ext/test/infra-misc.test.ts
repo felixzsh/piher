@@ -15,6 +15,7 @@ import {
   piSessionDirCandidates, sessionDirName,
 } from '../src/storage-layout.ts';
 import { repoTasksDir } from '../src/task-store.ts';
+import { settlementLedgerPath } from '../src/settlement-ledger.ts';
 import { SWALLOW_BUFFER_MAX, formatSwallowedErrors, resetSwallowedErrors, swallow, swallowedErrors } from '../src/swallow.ts';
 import { ToolError, toolError } from '../src/tool-error.ts';
 import { withCleanup, type CleanupContext } from './test-utils.ts';
@@ -84,6 +85,10 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
   assert.equal(mainWorktreeRoot(wt), main, 'never the worktree');
   mkdirSync(join(wt, 'src'), { recursive: true });
   assert.equal(repoTasksDir(join(wt, 'src')), repoTasksDir(main), 'the worktree writes the repository tasks');
+  // S16/A2: the settlement ledger hangs off the same directory, so a delegating level inside a
+  // worktree records beside the root's rows — one directory, one file per session, never a cursor.
+  assert.equal(settlementLedgerPath(join(wt, 'src'), 'sess-1'),
+    join(repoTasksDir(main)!, 'settlement-sess-1.jsonl'), 'the worktree ledger resolves to the main checkout');
 
   // No working tree: no tasks at all, and no fallback location.
   const outside = cleanup.tempDir('ledger-out').path;

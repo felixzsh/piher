@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNoticeBuffer, planNoticeBatch, type NoticeDelivery } from '../src/index-notices.ts';
-import { planIndexMode, type IndexMode } from '../src/index-runtime.ts';
+import { planIndexMode, delegateEnv, type IndexMode } from '../src/index-runtime.ts';
 import { installWriteLocks } from '../src/index-locks.ts';
 import { lockTokenKey, lockTokenValue } from '../src/lock-core.ts';
 import { PiSurface } from '../src/pi-surface.ts';
@@ -234,15 +234,27 @@ test('createNoticeBuffer: a notice buffered while a send is pending keeps its pa
 
 /* ── index-runtime: process-mode planner ────────────────────────── */
 
-test('planIndexMode: worker flag wins inside a core terminal; core terminal → master; no core → neither', () => {
+test('planIndexMode: the two facts are independent; a delegating child mounts the master tree too', () => {
   const coreEnv = { HC_TERMINAL_SOCKET: '/tmp/s', HC_TERMINAL_ID: 't1' };
   const CASES: Array<[string, NodeJS.ProcessEnv, IndexMode]> = [
-    ['worker flag inside core', { ...coreEnv, PIHER_SUBAGENT: '1' }, { isSubagent: true, hasCore: true, composeMaster: false }],
-    ['core terminal without the worker flag', coreEnv, { isSubagent: false, hasCore: true, composeMaster: true }],
-    ['terminal id without a socket', { HC_TERMINAL_ID: 't1' }, { isSubagent: false, hasCore: false, composeMaster: false }],
-    ['core unavailable', {}, { isSubagent: false, hasCore: false, composeMaster: false }],
+    ['worker flag inside core', { ...coreEnv, PIHER_SUBAGENT: '1' }, { isSubagent: true, mayDelegate: false, hasCore: true, composeMaster: false }],
+    ['core terminal without the worker flag', coreEnv, { isSubagent: false, mayDelegate: false, hasCore: true, composeMaster: true }],
+    ['terminal id without a socket', { HC_TERMINAL_ID: 't1' }, { isSubagent: false, mayDelegate: false, hasCore: false, composeMaster: false }],
+    ['core unavailable', {}, { isSubagent: false, mayDelegate: false, hasCore: false, composeMaster: false }],
+    // S10/S11: a child whose role declares `delegate` keeps the child fact AND gains the master tree.
+    ['delegating child inside core', { ...coreEnv, PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1' }, { isSubagent: true, mayDelegate: true, hasCore: true, composeMaster: true }],
+    ['delegating flag without the child fact', { ...coreEnv, PIHER_DELEGATE: '1' }, { isSubagent: false, mayDelegate: true, hasCore: true, composeMaster: true }],
+    // No core, no tree: the second fact never invents a mount the machine cannot serve.
+    ['delegating child with no core', { PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1' }, { isSubagent: true, mayDelegate: true, hasCore: false, composeMaster: false }],
+    // Only '1' is the fact, so a value carried by hand cannot turn a worker into a master.
+    ['delegate set to something else', { ...coreEnv, PIHER_SUBAGENT: '1', PIHER_DELEGATE: 'yes' }, { isSubagent: true, mayDelegate: false, hasCore: true, composeMaster: false }],
   ];
   for (const [name, env, expect] of CASES) assert.deepEqual(planIndexMode(env), expect, name);
+});
+
+test('delegateEnv: the spawn carries the second fact only for a role that declares it', () => {
+  assert.deepEqual(delegateEnv(true), { PIHER_DELEGATE: '1' });
+  assert.deepEqual(delegateEnv(false), {}, 'a worker carries no flag to argue with');
 });
 
 /* ── index-locks: write-lock installer wiring ───────────────────── */

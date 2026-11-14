@@ -138,7 +138,15 @@ when to reach for them.
 
 A role is a JSON manifest that decides what a worker is: `model`, `thinking`, `lifecycle`
 (`persistent` or `one-shot`), `instructions`, `modelInvocable`, `guidelines`, and a `manifest` of
-tool rules (`tools`, `rules`, `unknownTools`).
+tool rules (`tools`, `rules`, `unknownTools`) and one delegation key, `delegate`.
+
+A role whose `manifest` carries `delegate` is a **delegating role** — no name is reserved for it, so
+`project-owner`, `tech-lead` or `coordinator` are all the same mechanism. It mounts the master tree
+(`subagent`, `bg_job`, its own task list) *and* stays a child of the process that spawned it: it
+owes its own settlement to its spawner, which is why depth is what the catalog declares and not a
+constant. `"delegate": {}` permits workers only; `"delegate": { "spawn": ["reviewer"] }` also
+permits the roles it names, and that line is what adds a level. A role with no `delegate` key is a
+worker, unchanged: no `subagent` tool at all, no tree, same brief, same settlement.
 
 Layers, in order: `<cwd>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json` → the
 bundled `src/roles/`. `master` and `worker-default` are reserved and read only from the bundle. Names
@@ -258,8 +266,10 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
 | `PIHER_HMR` | – | Dev only: enable the cordis HMR boundary (needs `--expose-internals`) |
 
-`PIHER_SUBAGENT`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are contracts
-handed to a child at spawn, not knobs to set by hand. Core's own `HC_*` variables are core's.
+`PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
+are contracts handed to a child at spawn, not knobs to set by hand: *I am a child*, *I may
+delegate*, who delegated me, my role's manifest, and the role base. Core's own `HC_*` variables are
+core's.
 
 The same values are inspectable in-session, read-only:
 

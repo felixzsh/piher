@@ -70,7 +70,7 @@ export default async function (pi: ExtensionAPI) {
     parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST) ??
     (mode.composeMaster ? composeMasterRuntime() : null);
 
-  const roles = createRoleRuntime({ pi, roleBase, initialManifest, isSubagent });
+  const roles = createRoleRuntime({ pi, roleBase, initialManifest, mountsMaster: mode.composeMaster });
 
   const rendererTypes = installRenderers(pi);
   /** A card is only worth sending when this host could register its renderer. */
@@ -131,7 +131,7 @@ export default async function (pi: ExtensionAPI) {
   });
 
   /* ── Masters sleep-polled background workers (sleep 120…840) instead of trusting the settlement notice. ── */
-  if (!isSubagent) {
+  if (mode.composeMaster) {
     pi.on('tool_result', async (event: unknown) => {
       const rec = (event ?? {}) as { toolName?: unknown; input?: { command?: unknown }; content?: unknown };
       if (rec.toolName !== 'bash' || typeof rec.input?.command !== 'string') return;
@@ -483,8 +483,9 @@ export default async function (pi: ExtensionAPI) {
     });
     d96NoticeKey = plan.noticeKey;
     d96NoticeAt = plan.noticeAt;
-    // D96: master settled while background subagents still run → remind (worker port is unbound).
-    if (plan.wake && plan.notice && !isSubagent) {
+    // D96: a process that holds a master tree settled while background subagents still run → remind
+    // (a worker with no tree binds no port and never gets here).
+    if (plan.wake && plan.notice && mode.composeMaster) {
       const running = subagentPort.current?.listRunningSubs() ?? [];
       const brief = running.map((s) => `${s.paneId} (${s.description})`).join(', ');
       const notice = `Note: ${running.length} background subagent(s) still running: ${brief}. If your task depends on them, wait for their settlement (subagent list to check status); if you will not wait, state why you are abandoning them.`;
@@ -526,9 +527,9 @@ export default async function (pi: ExtensionAPI) {
    *  order; these three lines are the whole adapter. */
   const compaction = createCompactionGate({
     buffer: notices,
-    // A worker holds no delegation records, so it re-states nothing: the port is bound by the master
-    // mount only, and its absence is the honest answer rather than an empty roster.
-    roster: () => (isSubagent ? null : subagentPort.current?.compactRoster?.() ?? null),
+    // A process with no master tree re-states nothing: the port is bound by the mount only, and its
+    // absence is the honest answer rather than an empty roster.
+    roster: () => (mode.composeMaster ? subagentPort.current?.compactRoster?.() ?? null : null),
     isBusy: agentIsBusy,
   });
   pi.on('session_before_compact', async () => {

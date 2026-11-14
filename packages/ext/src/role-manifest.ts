@@ -16,6 +16,16 @@ export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const LIFECYCLES = ['persistent', 'one-shot'] as const;
 export type Lifecycle = (typeof LIFECYCLES)[number];
 
+/**
+ * The delegation declaration — the `delegate` key. Its presence is what makes a role a *delegating
+ * role* (`spec/delegation-depth` S1): the name is the operator's, the fact is this key. `spawn` names
+ * the roles it may spawn; omitting it (`"delegate": {}`) declares the right to spawn workers only, so
+ * growing the graph past two levels always costs a written name (S3).
+ */
+export interface DelegateDeclaration {
+  readonly spawn?: readonly string[];
+}
+
 export interface RoleManifest {
   role: string;
   version: string;
@@ -36,6 +46,9 @@ export interface RoleManifest {
     tools: string[];
     /** Three-state permissions; `*` supplies the default; omitted means `{"*":"allow"}`. */
     rules?: Record<string, PermissionAction>;
+    /** S1/S3: present means this role delegates; absent means it is a worker. Outside `rules` on
+     *  purpose — `rules` grants tools, `delegate` grants the right to spawn (S4). */
+    delegate?: DelegateDeclaration;
     /**
      * D82 stance for tools outside the manifest (default deny; master/worker = allow — install grants
      * the user's extension access). Separate axis from `rules['*']`: visibility vs enforcement.
@@ -122,13 +135,44 @@ export function validateRoleManifest(input: unknown): ValidateResult {
   if (!isPlainObject(m)) {
     issues.push('manifest must be an object');
   } else {
-    const KNOWN_MANIFEST = new Set(['tools', 'rules', 'unknownTools']);
+    const KNOWN_MANIFEST = new Set(['tools', 'rules', 'delegate', 'unknownTools']);
     for (const k of Object.keys(m)) {
       if (!KNOWN_MANIFEST.has(k)) issues.push(`unknown key "${k}" in manifest`);
     }
 
     if (m.unknownTools !== undefined && m.unknownTools !== 'allow' && m.unknownTools !== 'deny') {
       issues.push(`manifest.unknownTools must be allow/deny, got ${JSON.stringify(m.unknownTools)}`);
+    }
+
+    // Shape only: whether the names resolve, and whether the graph they form has a cycle, is the
+    // graph walk's answer (a different failure, at load, naming the file and the entry).
+    if (m.delegate !== undefined) {
+      if (!isPlainObject(m.delegate)) {
+        issues.push(`manifest.delegate must be an object ("delegate": {} declares the right to spawn workers), got ${JSON.stringify(m.delegate)}`);
+      } else {
+        for (const k of Object.keys(m.delegate)) {
+          if (k !== 'spawn') issues.push(`unknown key "${k}" in manifest.delegate`);
+        }
+        const spawn = m.delegate.spawn;
+        if (spawn !== undefined) {
+          if (!Array.isArray(spawn)) {
+            issues.push('manifest.delegate.spawn must be an array of role names');
+          } else if (spawn.length === 0) {
+            issues.push('omit manifest.delegate.spawn instead of passing an empty array ("delegate": {} means the same)');
+          } else {
+            const named = new Set<string>();
+            for (const entry of spawn) {
+              if (typeof entry !== 'string' || !ROLE_NAME_RE.test(entry)) {
+                issues.push(`manifest.delegate.spawn entry must be a role name ([a-z0-9-]+), got ${JSON.stringify(entry)}`);
+              } else if (named.has(entry)) {
+                issues.push(`duplicate entry in manifest.delegate.spawn "${entry}"`);
+              } else {
+                named.add(entry);
+              }
+            }
+          }
+        }
+      }
     }
 
     const tools = m.tools;

@@ -215,6 +215,11 @@ test('ledger path: beside the task records of the repository, named per session;
     const hostile = settlementLedgerPath(tmp.path, '../../etc');
     assert.equal(hostile, join(tmp.path, '.piher', 'tasks', 'settlement-....etc.jsonl'));
     assert.equal(settlementLedgerPath(tmp.path, ''), null);
+    // S16/S9: two masters in one repository share the directory and never a file, so a root's ledger
+    // cannot hold a row for a grandchild — the level that saw it is the one that recorded it.
+    const other = settlementLedgerPath(tmp.path, 'other-session')!;
+    assert.equal(dirname(other), dirname(path!), 'one directory per repository');
+    assert.notEqual(other, path, 'one file per session, never a shared cursor');
   } finally {
     tmp.dispose();
   }

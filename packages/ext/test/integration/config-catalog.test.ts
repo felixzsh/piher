@@ -83,7 +83,9 @@ test('checkEnvKnobs names a removed knob instead of leaving it a silent no-op', 
   // `PIHER_PIPE_TRACE` traced the pipe request path, which P5 deleted: it is a removed knob now.
   assert.match(checkEnvKnobs({ PIHER_PIPE_TRACE: '1' }).join(' | '), /PIHER_PIPE_TRACE="1" is set but no code reads it/);
   // The spawn contracts are read by the code and are not knobs: they are never "removed".
-  assert.deepEqual(checkEnvKnobs({ PIHER_SUBAGENT: '1', PIHER_DELEGATION: '{}', PIHER_ROLE_MANIFEST: '{}', PIHER_ROLE_BASE: '/r' }), []);
+  assert.deepEqual(checkEnvKnobs({
+    PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1', PIHER_DELEGATION: '{}', PIHER_ROLE_MANIFEST: '{}', PIHER_ROLE_BASE: '/r',
+  }), []);
 });
 
 test('checkEnvKnobs: a knob the code reads is never reported as removed', () => {

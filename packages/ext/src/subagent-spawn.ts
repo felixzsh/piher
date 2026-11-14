@@ -10,7 +10,8 @@ import { homedir } from 'node:os';
 import { basename, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
-import { delegationEnv } from './delegation-core.ts';
+import { delegationEnv, childDelegation, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
+import { delegateEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
@@ -803,6 +804,8 @@ export function createSpawnAction(h: SpawnActionHost) {
     let roleLifecycle: Lifecycle = 'persistent';
     // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns who delegated it.
     let delegationEnvPatch: Record<string, string> = {};
+    /** S10/S14: the second fact rides the same spawn — the child may delegate because its role says so. */
+    let delegatePatch: Record<string, string> = {};
     try {
       const { role, manifest } = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: masterCwd } });
       roleManifestEnv = {
@@ -821,14 +824,16 @@ export function createSpawnAction(h: SpawnActionHost) {
       };
       // S9/S54: the lifetime is the role's, and the worker learns it from its own delegation record.
       roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
-      delegationEnvPatch = delegationEnv({
+      delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
+      delegationEnvPatch = delegationEnv(childDelegation({
+        parent: parseDelegationContext(process.env[DELEGATION_ENV]),
         parentPaneId: env?.terminalId ?? '',
         parentSessionId: bareSessionId(h.getSessionId()),
         taskId,
         description: spec.description,
         role: role.role,
         lifecycle: roleLifecycle,
-      });
+      }));
       if (typeof role.model === 'string' && role.model.trim()) roleModel = role.model.trim();
       if (typeof role.thinking === 'string' && role.thinking.trim()) roleThinking = role.thinking.trim();
     } catch (err) {
@@ -899,7 +904,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         },
         cwd,
         // Status comes ONLY from pi's native OSC 7501 reporter; piher never writes it.
-        { PIHER_SUBAGENT: '1', ...roleManifestEnv, ...delegationEnvPatch },
+        { PIHER_SUBAGENT: '1', ...delegatePatch, ...roleManifestEnv, ...delegationEnvPatch },
         argv,
       ));
       paneId = spawned.paneId;

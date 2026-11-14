@@ -51,6 +51,20 @@
         "unknownTools": {
           "enum": ["allow", "deny"],
           "description": "D82 unknown-tool stance (default deny): allow = user-installed extensions are visible and usable by default (master/worker); deny = anything outside the list is invisible. Orthogonal to the rules * wildcard (visibility vs enforcement)"
+        },
+        "delegate": {
+          "type": "object",
+          "properties": {
+            "spawn": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+              "description": "Role names this role may spawn. Omit it (\"delegate\": {}) to allow workers only: naming a delegating role is what makes a second level of depth, and it always costs a written name"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Present = this role delegates (it mounts the master tree) and may be a child at the same time; absent = a worker. Separate from `rules`, which grants tools, never the right to spawn"
         }
       },
       "required": ["tools"],

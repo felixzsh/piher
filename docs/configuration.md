@@ -30,9 +30,11 @@ silently. `master` and `worker-default` are reserved: they are read from the bun
 file cannot hijack them.
 
 The env plane is one registry (`packages/ext/src/options.ts`): a knob has one name, one default, and
-one set of bounds, shared by the runtime and by this catalog. `PIHER_SUBAGENT`, `PIHER_DELEGATION`,
-`PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are not options: they are contracts handed to a child at
-spawn.
+one set of bounds, shared by the runtime and by this catalog. `PIHER_SUBAGENT`, `PIHER_DELEGATE`,
+`PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are not options: they are contracts
+handed to a child at spawn. `PIHER_SUBAGENT` is *I am a child* and `PIHER_DELEGATE` is *I may
+delegate*: the second is written only when the spawned role declares `manifest.delegate`, so a child
+can hold a master tree and owe its own settlement at the same time.
 
 ## Which plane do I edit?
 
@@ -40,6 +42,7 @@ spawn.
 |---|---|---|---|
 | Add a constrained worker profile | `roles` | Write `<repo>/.piher/roles/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
 | Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
+| Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (workers only) or `manifest.delegate: { "spawn": ["<role>", …] }` | the next spawn of that role |
 | Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout, window or GC cadence | `env` | Export the `PIHER_*` variable | new pi processes |

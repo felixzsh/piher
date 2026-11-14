@@ -808,6 +808,61 @@ test('spawn env: the worker gets the spawn contract on top of the caller environ
   });
 });
 
+test('spawn env: the two facts ride the spawn, one per declaration, with the chain that produced the child', async () => {
+  // This suite may itself run inside a delegated pane: the master's own delegation env would decide
+  // the chain before the test says anything. Clear it, then restore it.
+  const ambient = new Map(['PIHER_DELEGATION', 'PIHER_DELEGATE'].map((key) => [key, process.env[key]]));
+  for (const key of ambient.keys()) delete process.env[key];
+  try {
+    await withWorkerEnv(async (env) => {
+      // S1: the operator's own name for a delegating role, declared in the manifest and nowhere else.
+      const rolesDir = join(env.cwd, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
+        role: 'project-owner', version: '1.0.0',
+        manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, delegate: {} },
+      }));
+
+      // A worker carries one fact: it is a child, and nothing about delegating.
+      await runSubagent(env.pi, { description: 'worker probe', prompt: PROMPT }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 1);
+      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, undefined, 'a role with no `delegate` starts no master tree');
+      assert.deepEqual((JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
+        ['worker-default'], 'the root is level 1: its child is the first arrow');
+
+      // A delegating role carries both: it is a child AND it may delegate (S10).
+      await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 2);
+      assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'the declaration is what the child reads');
+      assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'and it is still a child on every other surface');
+      assert.deepEqual((JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { chain?: string[] }).chain, ['project-owner']);
+
+      // Now this process is itself a child (a middle level): the chain grows by one and the root's
+      // session is handed down instead of being re-derived from the parent (S14).
+      process.env.PIHER_DELEGATION = JSON.stringify({
+        parentPaneId: 't0', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
+        chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
+        role: 'project-owner', lifecycle: 'persistent',
+      });
+      await runSubagent(env.pi, { description: 'grandchild probe', prompt: PROMPT }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 3);
+
+      const grandchild = JSON.parse(env.spawnEnvs[2]!.PIHER_DELEGATION!) as {
+        chain?: string[]; rootSessionId?: string; parentSessionId?: string; parentPaneId?: string;
+      };
+      assert.deepEqual(grandchild.chain, ['project-owner', 'worker-default'], 'one arrow per delegation');
+      assert.equal(grandchild.rootSessionId, 'root-sess', 'the root travels down unchanged');
+      assert.equal(grandchild.parentPaneId, 't0', 'but the settlement still goes to the pane that spawned it');
+      assert.notEqual(grandchild.parentSessionId, 'root-sess', 'the parent is the middle level, never the root');
+    });
+  } finally {
+    for (const [key, value] of ambient) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 test('send: a follow-up to a worker in another checkout rides the core', async () => {
   const other = mkdtempSync(join(tmpdir(), 'piher-spawn-other-'));
   await withWorkerEnv(async (env) => {
@@ -899,6 +954,60 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
     assert.match(sent.content[0]!.text, /Message sent to subagent/);
     assert.equal(env.spawnEnvs.length, 2, 'a second terminal carries the follow-up on the same session');
   });
+});
+
+test('revive: the second fact is re-derived from the role file, never from the launch (S14)', async () => {
+  // The role base a real master carries: the root's checkout, which is where the revive resolves the
+  // role file (the spawn path resolves the same one through its tool context).
+  const previousBase = process.env.PIHER_ROLE_BASE;
+  try {
+    await withWorkerEnv(async (env) => {
+      process.env.PIHER_ROLE_BASE = env.cwd;
+      env.parkPollers();
+      const rolesDir = join(env.cwd, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      const ownerFile = join(rolesDir, 'project-owner.json');
+      const ownerRole = (delegate: boolean) => JSON.stringify({
+        role: 'project-owner', version: '1.0.0',
+        manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, ...(delegate ? { delegate: {} } : {}) },
+      });
+      writeFileSync(ownerFile, ownerRole(true));
+
+      const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+      const paneId = spawned.details?.paneId as string;
+      const taskId = spawned.details?.taskId as string;
+      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1');
+      await waitFor(() => env.frames.length === 1);
+      await env.settle(paneId, taskId, 'REPORT: still here');
+
+      // A delegating role keeps its subtree across a revive: the fact comes back with the process.
+      env.paneGone = true;
+      const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
+      assert.match(sent.content[0]!.text, /Message sent to subagent/);
+      assert.equal(env.spawnEnvs.length, 2, 'a second terminal carries the revive');
+      assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
+      assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'and it still delegates: nobody re-declared it at the gate');
+      const revived = JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { taskId?: string; role?: string; chain?: string[] };
+      assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
+      assert.equal(revived.role, 'project-owner');
+      assert.equal(revived.chain?.at(-1), 'project-owner');
+
+      // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
+      // worker, which is the same rule read the other way.
+      writeFileSync(ownerFile, ownerRole(false));
+      const revivedPane = sent.details?.paneId as string;
+      await waitFor(() => env.frames.length === 2);
+      await env.settle(revivedPane, taskId, 'REPORT: second round');
+      env.paneGone = true;
+      await runSubagent(env.pi, { action: 'send', agentId: revivedPane, message: 'again' }, env.cwd);
+      assert.equal(env.spawnEnvs.length, 3);
+      assert.equal(env.spawnEnvs[2]!.PIHER_SUBAGENT, '1');
+      assert.equal(env.spawnEnvs[2]!.PIHER_DELEGATE, undefined, 'no declaration in the file, no master tree');
+    }, { paneSeq: true });
+  } finally {
+    if (previousBase === undefined) delete process.env.PIHER_ROLE_BASE;
+    else process.env.PIHER_ROLE_BASE = previousBase;
+  }
 });
 
 test('P3: a send steers a worker that is mid-turn, and the result reports the delivery', async (t) => {
