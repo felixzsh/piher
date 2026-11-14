@@ -150,20 +150,30 @@ narrows that to the roles it names. A role with no `delegate` key is a worker, u
 
 The caller's own file authorizes the edge: a `spawn` whose `role` the caller's `delegate` does not
 name is refused, and the refusal names the caller, the target and the file it read. `rules` grants
-tools, never an edge. A spawn composes roles at the base this process was started with and hands it to
-the child, so a role name means the same thing at every depth.
+tools, never an edge. A role name also has to be one the chain does not already carry: a spawn whose
+target already appears in the chain it would join is refused, naming the chain — that is the loop an
+open declaration permits and the files cannot forbid.
+
+The **level ceiling** is the second belt: `PIHER_MAX_LEVEL` bounds how deep a spawn may create a level
+(the root is level 1). Unset, a root measures the height of its own written graph and hands that number
+down; when a role on the chain declares `delegate: {}` there is no derived bound, so the default is
+none — the open key's reported height of 1 is never read as a ceiling. A spawn past it is refused
+naming the ceiling, the chain so far and the target.
 
 Two graph faults and three contradictions are refused when a role **loads**, each naming the file and
 the entry: a `delegate.spawn` entry naming a role no layer resolves, a cycle across role files (its
-path is printed), `delegate` with a rule that denies `subagent`, `delegate` while `subagent` is absent
-from `tools`, and `delegate` on a `one-shot` lifetime. Only the branch being resolved is walked, so a
-broken file nobody names still stops nothing, and the shipped root declares `"delegate": {}` — it
-names nothing, so it never walks into a user catalog at boot.
+path and its files are printed), `delegate` with a rule that denies `subagent`, `delegate` while
+`subagent` is absent from `tools`, and `delegate` on a `one-shot` lifetime. Only the branch being
+resolved is walked, so a broken file nobody names still stops nothing, and the shipped root declares
+`"delegate": {}` — it names nothing, so it never walks into a user catalog at boot.
 
-Layers, in order: `<cwd>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json` → the
-bundled `src/roles/`. `master` and `worker-default` are reserved and read only from the bundle. Names
-are `[a-z0-9-]+`; a malformed manifest is an error at the layer that holds it instead of silently
-falling through.
+Layers, in order, below one base: `<base>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json`
+→ the bundled `src/roles/`. `<base>` is the directory the process was started with (`PIHER_ROLE_BASE`,
+else its cwd) and a spawned child inherits its spawner's base, so a role name resolves to the same file
+at every depth — including a worker placed with `cwd:` or `worktree:`, whose own directory is not where
+its roles are read. `master` and `worker-default` are reserved and read only from the bundle. Names are
+`[a-z0-9-]+`; a malformed manifest is an error at the layer that holds it instead of silently falling
+through.
 
 The caller's model learns which roles exist from a derived `piher-roles` prompt section, not from a
 skill file, so a role added to a directory appears without editing any text. Deny rules are not
@@ -277,6 +287,7 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
 | `PIHER_HMR` | – | Dev only: enable the cordis HMR boundary (needs `--expose-internals`) |
+| `PIHER_MAX_LEVEL` | – | Deepest level a spawn may create (the root is level 1). Unset means the height of the written role graph; when any role on the chain declares `delegate: {}` there is no derived bound, so the default is none |
 
 `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
 are contracts handed to a child at spawn, not knobs to set by hand: *I am a child*, *I may

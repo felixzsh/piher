@@ -222,8 +222,9 @@ hc interrupt db                              # stop the current job, keep the pr
 
 ## Roles and configuration
 
-A role is a JSON manifest read from `<workspace>/.piher/roles/`, then the user-global
-directory, then piher's builtin roles; it declares model, thinking level, tool allowlist,
+A role is a JSON manifest read from `<base>/.piher/roles/` (the directory the process was started
+with — a spawned child keeps its spawner's, so a name means one file at every depth), then the
+user-global directory, then piher's builtin roles; it declares model, thinking level, tool allowlist,
 guidelines and lifetime, and per-spawn overrides do not exist. Roles are discovered through
 the `piher-roles` prompt section; `/piher-role` lists only the roles a switch from this
 process can accept (a role whose `delegate` disagrees with the mount this process started
@@ -234,4 +235,7 @@ costs a restart in the role you want), reports the depth the catalog declares, a
 A `delegate` is what lets a role spawn, and its `delegate.spawn` names which roles: a target it
 does not name is refused at the call, naming the caller, the target and the file it read. A
 declaration that contradicts `tools`, `rules` or `lifecycle`, names a role no layer resolves, or
-forms a cycle across files is refused when the role loads.
+forms a cycle across files is refused when the role loads. A spawn is also refused when its target
+already appears in the chain it would join (naming the chain), and when its level would pass
+`PIHER_MAX_LEVEL` — unset, that ceiling is the height of the written graph, and none when a role on
+the chain declares `delegate: {}`.

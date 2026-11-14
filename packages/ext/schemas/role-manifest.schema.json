@@ -60,7 +60,7 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-              "description": "Role names this role may spawn. Omit it (\"delegate\": {}) and every role the catalog resolves is a legal target; a list narrows that set. A role with no delegate key is a worker: it may spawn nothing"
+              "description": "Role names this role may spawn. Omit it (\"delegate\": {}) and every role the catalog resolves is a legal target; a list narrows that set. A role with no delegate key is a worker: it may spawn nothing. Names resolve at the base the process was started with (`<base>/.piher/roles/`, then the user directory, then the bundle) and a spawned child keeps its spawner's base, so one name means one file at every depth. At spawn a target is refused when this list does not name it, when it already appears in the chain the spawn would join, or when the child's level would pass `PIHER_MAX_LEVEL` (the root is level 1; unset means the height of the written graph, and none when a role on the chain declares `delegate: {}`)"
             }
           },
           "additionalProperties": false,

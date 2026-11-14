@@ -21,20 +21,26 @@ write locks apply as usual.
 
 | Plane | Where it lives | Applies |
 |---|---|---|
-| `roles` | `<cwd>/.piher/roles/<name>.json`, then `~/.pi/agent/piher/roles/<name>.json`, then the bundled `src/roles/` | at the next spawn that names the role |
+| `roles` | `<base>/.piher/roles/<name>.json`, then `~/.pi/agent/piher/roles/<name>.json`, then the bundled `src/roles/` | at the next spawn that names the role |
 | `env` | the process environment | to new processes only |
 
 Precedence inside the roles plane is the order above: the first layer that has the file wins, and a
 malformed file is an error at the layer that holds it — piher never falls through to a lower layer
-silently. `master` and `worker-default` are reserved: they are read from the bundle only, so a stray
-file cannot hijack them.
+silently. `<base>` is the directory the process was **started with** (`PIHER_ROLE_BASE`, else its cwd),
+and a spawned child inherits its spawner's base — so a role name resolves to the same file at every
+depth, and a worker placed with `cwd:`/`worktree:` still reads its roles from the base it was given
+rather than from the checkout it works in. `master` and `worker-default` are reserved: they are read
+from the bundle only, so a stray file cannot hijack them.
 
 The env plane is one registry (`packages/ext/src/options.ts`): a knob has one name, one default, and
 one set of bounds, shared by the runtime and by this catalog. `PIHER_SUBAGENT`, `PIHER_DELEGATE`,
 `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are not options: they are contracts
 handed to a child at spawn. `PIHER_SUBAGENT` is *I am a child* and `PIHER_DELEGATE` is *I may
 delegate*: the second is written only when the spawned role declares `manifest.delegate`, so a child
-can hold a master tree and owe its own settlement at the same time.
+can hold a master tree and owe its own settlement at the same time. `PIHER_MAX_LEVEL` is both: the one
+knob a root resolves and hands down, because a level means the same thing at every depth — unset, a
+root measures the height of its own written graph, and an open `delegate: {}` on the chain leaves no
+derived bound at all.
 
 ## Which plane do I edit?
 
@@ -43,6 +49,7 @@ can hold a master tree and owe its own settlement at the same time.
 | Add a constrained worker profile | `roles` | Write `<repo>/.piher/roles/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
 | Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
 | Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (any role the catalog resolves) or `manifest.delegate: { "spawn": ["<role>", …] }` (narrowed) | the next spawn of that role |
+| Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL=<n>` (the root is level 1); unset means the height of the written role graph, and none when a role on the chain declares `delegate: {}` | new pi processes, then the whole tree they spawn |
 | Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout, window or GC cadence | `env` | Export the `PIHER_*` variable | new pi processes |
