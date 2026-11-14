@@ -1,8 +1,9 @@
 # Plan — delegation is a graph the roles declare
 
 spec: `docs/spec/delegation-depth/spec.md` · contracts it amends: the `list` rows of
-`docs/spec/contracts.md` and S13/S23 of `docs/spec/spec.md` (a chain's descendant is listed by its own
-parent, never by an ancestor; D120 in `docs/decisions.md`) · untouched: `docs/spec/hc-native/spec.md`
+`docs/spec/contracts.md` and S13/S23 of `docs/spec/spec.md` (a chain's descendant is listed by its
+own parent, never by an ancestor; D120 in `docs/decisions.md`) · untouched:
+`docs/spec/hc-native/spec.md`
 
 base: `master` @ `f6e8cb3` · push: **no** · parallel: **no** (one checkout, phases sequential) ·
 red-at-end: **not allowed** (a phase that leaves the suite red is not accepted)
@@ -66,3 +67,30 @@ five-level catalog have to agree on.
   catalog, and four plan-mode literals in a test). Three of eight sites are master-side; settlements
   are named per pane and ledgers per session, so levels cannot collide. Recorded here because it
   sizes P1 and because it is why no phase below adds a transport.
+- 2026-11-14 · U1 resolved by recon (hc 0.1.20), no live experiment: children are **direct only** —
+  the sole filter is a one-level `parent` equality (`hc events --children-of`,
+  `hc wait --children`), `hc ls --json` carries no `parent`, and no subtree view exists anywhere.
+  `hc kill` cascades by default (`die_with_parent`; `--outlive-parent` opts out) but returns only
+the target's terminal, so the completion of a cascade is **not observable from the call that causes
+  it**. U2 decided from that: P3 enumerates level by level, kills bottom-up and confirms with a
+  fresh snapshot, never trusting the cascade. Whether it is transitive across three levels is
+  unverified and stops mattering once P3 enumerates.
+- 2026-11-14 · decisions taken while acting alone, recorded rather than asked: `delegate: {}`
+  accepts any role the catalog resolves (`3fa3596`), because the root's file is builtin and reserved
+  and could otherwise never start a chain past two levels; the load walk is scoped to the closure
+  reachable from the role being resolved, so a builtin file naming a user role cannot stop a boot;
+  S9 carries the chain's **sessions** as well as its roles (`f6e8cb3`, `0677653`), because a role
+  name cannot tell my child from another session's child; S12 states that the mount is a property of
+  the process, fixed when it starts (`0677653`).
+- 2026-11-14 · P1 done: `5a20d53`, Risk: item 3 (role manifest format and the spawn contract child
+  processes read), `tsc --noEmit` + whole suite green (644 tests, 643 pass, 0 fail, 31 s, exclusive
+  slot), Route: delegated. Two reviews, both REJECT, ten findings in total, all ten corrected and
+  none discarded; the budget ran out at the second round, so acceptance rests on the checks above
+  plus my audit of the lines each finding named, and the REJECT stays on the record. Spec amended by
+  the phase: S3, S5, S9, S12 (`3fa3596`, `0677653`); contracts amended: `list` in
+  `docs/spec/contracts.md`, S13/S23 of `docs/spec/spec.md`, D120.
+- 2026-11-14 · noticed while proving P1's settlement path, out of this spec's scope and left to its
+  owner: a settlement arriving while the master is mid-turn is announced twice in one delivery —
+  the queued notice and the ledger's body cursor describe the same fact, so the report prints as a
+  row and again as `p2 · report sent earlier`. One ledger event, two blocks; it needs only a repo
+  ledger and a busy master, so it is not depth's.
