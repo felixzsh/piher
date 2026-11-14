@@ -7,11 +7,13 @@ same mechanism with different files.
 
 done when: with the suite green, a three-level chain declared **only in role files** runs live — a
 worker settles into the role that spawned it, that role's settlement reaches the root stating its
-own subtree, and the root's `list` and ledger show nothing below its child; a role file that spawns
-a role nobody declared is refused at spawn, naming caller, target and file; a cycle across role
-files is refused when roles load, naming the cycle; a role declaring `delegate` together with a
-denied `subagent` tool or a one-shot lifetime is refused naming both keys; and the same catalogs
-with a two-level chain behave exactly as they do today, with no configuration at all.
+own subtree, and the root's `list` and ledger show nothing below its child; a role file naming a
+role no catalog resolves, or a cycle across role files, is refused when roles load, naming the file
+and the entry; a role declaring `delegate` while denying `subagent`, while omitting it from `tools`,
+or with a one-shot lifetime is refused naming both keys; a resumed delegating role still delegates
+and a resumed worker still cannot; the shipped root role declares `delegate`, so a fresh install
+spawns workers exactly as it does today; and the same catalogs with a two-level chain need no
+configuration at all.
 
 Ground: three sources, in the order they bind.
 
@@ -65,11 +67,19 @@ that key forms, and the second axis the mount needs.
 
 ## Domain
 
+Terms, used precisely from here on. A role's **height** is the tallest chain of spawns the catalog
+permits below it, a leaf being 1. A process's **level** is how far it sits from the beginning: the
+root is 1. A **subtree** is everything below a role, without the role itself. A **chain** is the
+ancestors from the root down to a role, with the role itself. "Depth" is prose for the idea; when a
+number is meant, it is `height` or `level`.
+
 - **S1.** Delegation is a **manifest declaration, not a role name.** A role whose manifest carries
   `delegate` is a *delegating role*; the word "lead" is prose for one, never an identifier piher
-  requires. `project-owner`, `tech-lead`, `coordinator` are all valid.
+  requires. `project-owner`, `tech-lead`, `coordinator` are all valid. The shipped root role
+  declares `delegate` like any other: the process that begins a chain holds no privileged name and
+  no exemption for the first spawn.
 - **S2.** A *worker* is any role without `delegate`. Workers are unchanged in every respect: no
-  `subagent` tool, no cordis tree, same brief, same settlement.
+  `subagent` tool, no master tree, same brief, same settlement.
 - **S3.** `delegate.spawn` names the roles this role may spawn. With no `spawn` list —
   `"delegate": {}` — the only targets are roles that **do not** delegate. Growing the graph past
   two levels therefore always costs writing the delegating child's name in the parent's file: flat
@@ -78,16 +88,20 @@ that key forms, and the second axis the mount needs.
   caller role, the target role and the entry that was read. Nothing else authorizes: `rules`
   grants tools, `delegate` grants the right to spawn, and a role with `rules: {"*": "allow"}` and
   no `delegate` spawns nothing.
-- **S5.** A **cycle** across role files is refused when roles load, naming the cycle path. The
-  consequence is the point: the catalog is a DAG, so a role's depth — one plus the deepest of its
-  spawn targets — is finite, computable and displayable before anything is spawned. **No number in
-  the code decides depth.**
-- **S6.** The **belt**: a depth ceiling the operator may set, defaulting to the derived depth. A
-  spawn that would exceed it is refused, naming the ceiling, the chain so far and the target. A
-  second belt, never the only one — the first is the graph itself.
-- **S7.** Two contradictions are refused at load, naming both keys: `delegate` while denying the
-  `subagent` tool, and `delegate` with a `one-shot` lifetime (a role that exits while its subtree
-  runs is a leak, not a choice). One switch per fact, and no silent precedence.
+- **S5.** Two graph faults are refused **when roles load**, naming the file and the entry that
+  caused it: a **cycle** (naming its path) and an edge naming a role no catalog layer resolves. Both
+  are answered by the same walk, so a typo dies when its file is read rather than at the first
+  spawn. The consequence is the point: the catalog is a DAG, so a role's **height** is finite,
+  computable and displayable before anything is spawned. **No number in the code decides height.**
+- **S6.** The **belt**: a **level** ceiling the operator may set, defaulting to the root's height —
+  the tallest chain its catalog permits. A spawn is refused when the child's level would exceed the
+  ceiling, naming the ceiling, the chain so far and the target. A second belt, never the only one —
+  the first is the graph itself.
+- **S7.** Three contradictions are refused at load, each naming both keys: `delegate` while a rule
+  denies `subagent`; `delegate` while `subagent` is absent from `tools` (a role that mounts the tree
+  and cannot use it is a mistake, not a configuration); and `delegate` with a `one-shot` lifetime (a
+  role that exits while its subtree runs is a leak, not a choice). One switch per fact, and no
+  silent precedence.
 - **S8.** **One catalog.** Role resolution at every level uses the same base the root passed, so a
   role name means the same thing at every depth. The spike found the spawner resolving roles from
   the spawning process's own working directory while `/piher-role` uses the passed base; the phase
@@ -111,9 +125,11 @@ that key forms, and the second axis the mount needs.
 - **S13.** A child whose own role declares no `delegate` has **no `subagent` tool at all** —
   absent, not a tool that refuses. The capability is missing, so it cannot be argued into trying.
 - **S14.** The two facts are carried to the child at spawn, alongside the chain that produced it
-  (the root's session, the pane that delegated it, the roles from the root down). The keys are
-  declared in the environment catalog in the same phase that gives them a reader; until then no
-  document may name them, and the docs guard enforces that.
+  (the root's session, the pane that delegated it, the roles from the root down). They belong to the
+  **role, not to the launch**: a revived process re-derives them from the stored role's file, so a
+  resumed delegating role keeps its subtree and a resumed worker stays one. The keys are declared in
+  the environment catalog in the same phase that gives them a reader; until then no document may
+  name them, and the docs guard enforces that.
 
 ## Accounting
 
@@ -178,8 +194,8 @@ not.
 
 ## Non-goals
 
-- **N1.** No depth constant in the code. Depth three or more is not a non-goal any more: it is one
-  written edge per level.
+- **N1.** No level constant in the code. Depth three or more is not a non-goal any more: it is one
+  written edge per level, and height is derived from those edges.
 - **N2.** No direct root↔grandchild channel: no messaging shortcut, no shared ledger, no exception
   to S9 for "urgent" cases. Latency of the chain is accepted, not optimized: a settlement climbs
   one level per process.
@@ -189,7 +205,7 @@ not.
 - **N5.** No per-level role catalogs: one base, inherited (S8).
 - **N6.** No breadth budget in this spec. Depth does not bound fan-out — 5 levels of 8 children is
   a width question, and it already exists at depth two. A descendant budget is added only if P4's
-  measurement says the depth belt is not the number that protects a machine.
+  measurement says the level belt is not the number that protects a machine.
 - **N7.** No sandbox or tool-policy inheritance beyond the manifest the child already receives.
 
 ## Assumptions
@@ -199,17 +215,18 @@ not.
   measured at P4, not designed around.
 - **A2.** Two masters in one repository are safe because every ledger is keyed by session; P1
   proves it at one level and S16 states it for all of them.
-- **A3.** Nobody's existing setup changes shape by upgrading: `"delegate": {}` still means workers
-  only, so a two-level catalog stays two levels until its owner names a delegating child.
+- **A3.** No user's catalog changes shape by upgrading: every role file that exists today declares
+  no `delegate` and stays a worker, and the one file that gains the key is the builtin root's, which
+  selects exactly the behaviour it has today (workers only).
 
 ## Seams these promises are tested at
 
 Fewer is better; these are the highest available.
 
-1. **The role graph** (new, pure): S3–S6 — edges, cycles with their path, derived depth, both
-   contradictions of S7.
+1. **The role graph** (new, pure): S3–S6 — edges, cycles with their path, derived height, all
+   three contradictions of S7.
 2. **The mount decision** (pure, exists as a plan function): S10–S13, which facts a process gets
-   by declaration and by depth.
+   by declaration and by level.
 3. **Settlement content** (pure, exists): S15 — a level's subtree counts ride today's row builder.
 4. **Reaping** (fake core, exists): S17, S18 — `close` on a delegating role produces the
    descendant closes in order.
@@ -220,12 +237,9 @@ Fewer is better; these are the highest available.
 - **U1.** Is the core's child enumeration transitive, and does `close` on a parent return before or
   after its children die? Decides nothing about ownership — S17 says it is ours either way — only
   how many calls it takes. → spike, before the reaping phase.
-- **U2.** Cascade one level at a time, or enumerate the subtree from the closing level? The
-  spike's answer to U1 decides the cheaper one; either satisfies S17.
-- **U3.** Does a nested worktree resolve a different catalog than the root, now that the spawner
-  uses its own working directory? → decided in the phase that touches spawn, with S8 as the
-  answer.
-- **U4.** What does a three-level chain cost in RSS and in the root's attention, and a 5 × 3 run?
-  → measured at P4, never assumed. Attention is recorded as an observation ("the root acted on N
-  of 5 rows"), not as a pass or a fail.
-- **U5.** Is a descendant budget worth its own knob? → P4's measurement (N6).
+- **U2.** Cascade one level at a time, or enumerate the subtree from the closing level? The answer
+  to U1 decides the cheaper one; either satisfies S17.
+- **U3.** What does a three-level chain cost in RSS and in the root's attention, and a 5 × 3 run?
+  And does that measurement say the level belt alone protects a machine, or that a breadth budget
+  earns its own knob (N6)? → measured at P4, never assumed. Attention is recorded as an observation
+  ("the root acted on N of 5 rows"), not as a pass or a fail.
