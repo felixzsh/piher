@@ -17,6 +17,7 @@ import {
 import { sessionStatePath } from '../../src/session-state.ts';
 import { HRESUME_LABEL, TASK_LABEL } from '../../src/subagent-session.ts';
 import { planSettleWrite, writeReportDocument } from '../../src/report-documents.ts';
+import { planIndexMode } from '../../src/index-runtime.ts';
 import type { SubagentPortBox } from '../../src/subagent-core.ts';
 import type { TaskRow } from '../../src/task-row.ts';
 import { BootFailure, NodeGitAdapter, createSpawner, planTaskSend, taskNotStartedText, type GitExecFile } from '../../src/subagent-spawn.ts';
@@ -24,6 +25,46 @@ import {
   TempHome, fakeCore, fakeWatch, fire, jsonl, mountSubagent, readTaskView, runSubagent, runSubagentRejects,
   seedTaskDocuments, terminalInfo, transcriptMessage, type FakePi,
 } from '../test-utils.ts';
+
+test('list: my children, my subtree and another session, three cases in one tasks directory (S9)', async () => {
+  const home = new TempHome('piher-list-depth-');
+  const cwd = mkdtempSync(join(tmpdir(), 'piher-list-depth-cwd-'));
+  mkdirSync(join(cwd, '.git'));
+  // The session id a record's chain names is this session's bare id (the timestamp prefix is not it).
+  const mySession = join(cwd, '2026-01-01T00-00-00-000Z_sess-me.jsonl');
+  writeFileSync(mySession, '{}\n');
+  try {
+    // Four records, one directory: the shape a repository has once a chain is three levels deep.
+    seedTaskDocuments(null, [
+      { taskId: 'mine-task', paneId: 'p-mine', description: 'my child with a lost view', cwd, chainSessions: ['sess-me'] },
+      { taskId: 'grand-task', paneId: 'p-grand', description: 'my subtree', cwd, chainSessions: ['sess-me', 'sess-mid'] },
+      { taskId: 'other-task', paneId: 'p-other', description: 'another session live work', cwd, chainSessions: ['sess-other'] },
+      { taskId: 'legacy-task', paneId: 'p-legacy', description: 'written before the chain', cwd },
+    ]);
+    const mounted = await mountSubagent({
+      client: { getTerminal: async (id: string) => terminalInfo({ id, state: 'live', status: 'working' }) },
+      deps: { getSessionId: () => 'sess-me', getSessionFile: () => mySession, getCwd: () => cwd },
+    });
+    try {
+      await fire(mounted.pi, 'session_start', { reason: 'startup' }, { sessionManager: { getBranch: () => [] }, cwd });
+      const listed = (await runSubagent(mounted.pi, { action: 'list' }, cwd)).content[0]!.text;
+      // My own child is mine even with its view entry gone: no foreign prefix.
+      assert.match(listed, /^p-mine \[/m, `my child lists as mine: ${listed}`);
+      assert.doesNotMatch(listed, /\[otra sesión\] p-mine/, 'never with the other-session mark');
+      // My subtree is its own parent's to show: the root never reads below its child.
+      assert.doesNotMatch(listed, /p-grand/, `a grandchild stays out of my list: ${listed}`);
+      // Another session's live work stays visible and marked, as it always was.
+      assert.match(listed, /^\[otra sesión\] p-other \[/m, 'another session is marked, not hidden');
+      // A record written before the chain existed cannot be attributed: visible, not silently hidden.
+      assert.match(listed, /^\[otra sesión\] p-legacy \[/m, 'an unattributable row stays visible');
+    } finally {
+      await mounted.root.fiber.dispose();
+    }
+  } finally {
+    home.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
 
 /* ── readiness failures ─────────────────────────────────────────── */
 
@@ -837,13 +878,14 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'and it is still a child on every other surface');
       assert.deepEqual((JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { chain?: string[] }).chain, ['project-owner']);
 
-      // Now this process is itself a child (a middle level): the chain grows by one and the root's
-      // session is handed down instead of being re-derived from the parent (S14).
+      // Now this process is itself a delegated *delegating* child (a middle level): both facts are in
+      // its env, and the child it spawns must not inherit the second one (S2, S13).
       process.env.PIHER_DELEGATION = JSON.stringify({
         parentPaneId: 't0', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
         chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
         role: 'project-owner', lifecycle: 'persistent',
       });
+      process.env.PIHER_DELEGATE = '1';
       await runSubagent(env.pi, { description: 'grandchild probe', prompt: PROMPT }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 3);
 
@@ -854,6 +896,14 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       assert.equal(grandchild.rootSessionId, 'root-sess', 'the root travels down unchanged');
       assert.equal(grandchild.parentPaneId, 't0', 'but the settlement still goes to the pane that spawned it');
       assert.notEqual(grandchild.parentSessionId, 'root-sess', 'the parent is the middle level, never the root');
+
+      // The child env is this process's env plus overrides, so an omitted key would be INHERITED:
+      // the worker would read `mayDelegate: true` and mount a master tree no role granted it.
+      const spawnedEnv = env.spawnEnvs[2]!;
+      assert.equal(planIndexMode(spawnedEnv).isSubagent, true, 'the first fact still rides the spawn');
+      assert.equal(planIndexMode(spawnedEnv).mayDelegate, false,
+        'a worker does not inherit the right to delegate from the process that spawned it');
+      assert.equal(planIndexMode(spawnedEnv).composeMaster, false, 'so it mounts no master tree (S13)');
     });
   } finally {
     for (const [key, value] of ambient) {
@@ -1004,6 +1054,45 @@ test('revive: the second fact is re-derived from the role file, never from the l
       assert.equal(env.spawnEnvs[2]!.PIHER_SUBAGENT, '1');
       assert.equal(env.spawnEnvs[2]!.PIHER_DELEGATE, undefined, 'no declaration in the file, no master tree');
     }, { paneSeq: true });
+  } finally {
+    if (previousBase === undefined) delete process.env.PIHER_ROLE_BASE;
+    else process.env.PIHER_ROLE_BASE = previousBase;
+  }
+});
+
+test('revive: a role file nobody can read refuses the revive instead of demoting the pane', async () => {
+  // S14: the fact is the role's, so the file decides it — and a file that cannot be read is not a
+  // worker. Reviving as one would leave a live subtree behind a manifest that hides its tool.
+  const previousBase = process.env.PIHER_ROLE_BASE;
+  try {
+    await withWorkerEnv(async (env) => {
+      process.env.PIHER_ROLE_BASE = env.cwd;
+      env.parkPollers();
+      const rolesDir = join(env.cwd, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      const ownerFile = join(rolesDir, 'project-owner.json');
+      writeFileSync(ownerFile, JSON.stringify({
+        role: 'project-owner', version: '1.0.0',
+        manifest: { tools: ['read', 'subagent'], delegate: {} },
+      }));
+      const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+      const paneId = spawned.details?.paneId as string;
+      const taskId = spawned.details?.taskId as string;
+      await waitFor(() => env.frames.length === 1);
+      await env.settle(paneId, taskId, 'REPORT: still here');
+      env.paneGone = true;
+
+      // The role disappears between the spawn and the revive (a rename, a broken edit, a deletion).
+      rmSync(ownerFile);
+      const refused = await runSubagentRejects(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
+      assert.match(refused, /cannot revive this task/, 'the revive is refused, not downgraded');
+      assert.match(refused, /role "project-owner" could not be read from /, 'naming the role it could not read');
+      assert.match(refused, /Fix that role file and resume again/, 'and the first way out');
+      assert.match(refused, /taskId:"<this task>"/, 'and the second: the stored brief');
+      assert.equal(env.spawnEnvs.length, 1, 'no pane was made for a role nobody could read');
+      assert.equal(env.retired.length, 0, 'and nothing had to be retired');
+      assert.equal(readTaskRecord(env.cwd, taskId)?.gen.paneId, paneId, 'the row still points at its last generation');
+    });
   } finally {
     if (previousBase === undefined) delete process.env.PIHER_ROLE_BASE;
     else process.env.PIHER_ROLE_BASE = previousBase;

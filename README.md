@@ -144,9 +144,9 @@ A role whose `manifest` carries `delegate` is a **delegating role** — no name 
 `project-owner`, `tech-lead` or `coordinator` are all the same mechanism. It mounts the master tree
 (`subagent`, `bg_job`, its own task list) *and* stays a child of the process that spawned it: it
 owes its own settlement to its spawner, which is why depth is what the catalog declares and not a
-constant. `"delegate": {}` permits workers only; `"delegate": { "spawn": ["reviewer"] }` also
-permits the roles it names, and that line is what adds a level. A role with no `delegate` key is a
-worker, unchanged: no `subagent` tool at all, no tree, same brief, same settlement.
+constant. `"delegate": {}` accepts any role the catalog resolves; `"delegate": { "spawn": ["reviewer"] }`
+narrows that to the roles it names. A role with no `delegate` key is a worker, unchanged: no
+`subagent` tool at all, no tree, same brief, same settlement.
 
 Layers, in order: `<cwd>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json` → the
 bundled `src/roles/`. `master` and `worker-default` are reserved and read only from the bundle. Names

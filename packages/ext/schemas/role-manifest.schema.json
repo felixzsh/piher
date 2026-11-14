@@ -60,7 +60,7 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-              "description": "Role names this role may spawn. Omit it (\"delegate\": {}) to allow workers only: naming a delegating role is what makes a second level of depth, and it always costs a written name"
+              "description": "Role names this role may spawn. Omit it (\"delegate\": {}) and every role the catalog resolves is a legal target; a list narrows that set. A role with no delegate key is a worker: it may spawn nothing"
             }
           },
           "additionalProperties": false,

@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  allocateTaskSlug, applyReportedSessionFile, describeTaskState, isActionable, isClosed, isSpent,
-  normalizeEntryKind, parseTaskDocument, parseTaskRow, slugifyTask, taskForPane, taskRef, toTaskRow,
+  allocateTaskSlug, applyReportedSessionFile, classifyForeignRow, describeTaskState, isActionable, isClosed,
+  isSpent, normalizeEntryKind, parseTaskDocument, parseTaskRow, slugifyTask, taskForPane, taskRef, toTaskRow,
   type TaskRow,
 } from '../src/task-row.ts';
 import { taskRow } from './test-utils.ts';
@@ -22,8 +22,7 @@ test('predicates: closed, spent and actionable derive from the durable facts alo
   assert.equal(isActionable(row({ lifecycle: 'one-shot', consumedAt: 1 })), false);
 });
 
-test('describeTaskState: the four state texts from predicates plus observation', () => {
-  const live = { paneExists: true, agentStatus: 'working' };
+test('describeTaskState: the four state texts from predicates plus observation', () => {  const live = { paneExists: true, agentStatus: 'working' };
   const blocked = { paneExists: true, agentStatus: 'blocked' };
   const idleAgent = { paneExists: true, agentStatus: 'idle' };
   const gone = { paneExists: false, agentStatus: null };
@@ -36,6 +35,28 @@ test('describeTaskState: the four state texts from predicates plus observation',
   assert.equal(describeTaskState(delivered, gone), 'no pane', 'gone wins over consumed');
   assert.equal(describeTaskState(row({})), 'running', 'zero-observation base of a fresh spawn');
   assert.equal(describeTaskState(delivered), 'idle', 'zero-observation base of a delivery');
+});
+
+test('classifyForeignRow: my children, my subtree and another session, told apart by the chain (S9)', () => {
+  const me = 'sess-root';
+  // My own child whose view entry is missing: it is mine, not a stranger's.
+  assert.equal(classifyForeignRow({ chainSessions: [me] }, me), 'mine');
+  // A child of my child: its own parent lists it, never I do.
+  assert.equal(classifyForeignRow({ chainSessions: [me, 'sess-mid'] }, me), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: [me, 'sess-mid', 'sess-granchild'] }, me), 'subtree');
+  // Another session's work stays visible, as it always was.
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-other'] }, me), 'other');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-other', 'sess-deeper'] }, me), 'other');
+  // A row written before the chain existed cannot be attributed: never hidden.
+  assert.equal(classifyForeignRow({}, me), 'other');
+  assert.equal(classifyForeignRow({ chainSessions: [] }, me), 'other');
+  // A process with no session of its own cannot own a row either.
+  assert.equal(classifyForeignRow({ chainSessions: [''] }, ''), 'other');
+  // A middle level: its subtree is below it, a sibling's work is not its own.
+  const mid = 'sess-mid';
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', mid] }, mid), 'mine');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', mid, 'sess-leaf'] }, mid), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: [me] }, mid), 'other', 'the sibling stays visible');
 });
 
 test('parseTaskRow: a row without a taskId is not a row; the rest defaults, never raises', () => {

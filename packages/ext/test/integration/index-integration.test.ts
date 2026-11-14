@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
 import extension from '../../src/index.ts';
 import { sessionDirName } from '../../src/storage-layout.ts';
 import { WIDGET_MAX_LINES } from '../../src/tree-view.ts';
-import { fakePi, fire, jsonl, seedTaskDocuments, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
+import { fakePi, fire, jsonl, runSubagent, seedTaskDocuments, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
 import { readWorkerMarker, writeWorkerMarker } from '../../src/worker-marker.ts';
 
 type IndexMode = 'worker' | 'core-worker' | 'delegating-worker' | 'bare' | 'master';
@@ -135,6 +135,78 @@ test('index delegating child: the master tree and the worker surface at once, by
     }));
   }
 });
+
+/* ── the middle level's own settlement delivery (S10/S11) ──────── */
+
+test('delegating child: its worker\'s settlement arrives in its own turn, not only in the root\'s (S10/S11)', withCleanup(async (cleanup) => {
+  // The P1 seed's whole point: the middle level is a master, so the settlement its worker writes is
+  // ITS delivery — buffered while it is mid-turn, handed to its own agent when that turn settles.
+  const agentDir = cleanup.tempDir('piher-mid-settle-agent').path;
+  const cwd = cleanup.tempDir('piher-mid-settle-cwd').path;
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const sessionFile = join(agentDir, '2026-01-01T00-00-00-000Z_sess-mid.jsonl');
+  // One worker this middle level spawned — its own row, in its own session view.
+  seedTaskDocuments(sessionFile, [{ taskId: 'task-worker', paneId: 'p2', description: 'the worker it spawned', cwd }]);
+  await withDocCore(async (core) => {
+    core.terminals.set('p2', { state: 'live', status: 'idle', turn: 1 });
+    const pi = await mountIndex(cleanup, 'delegating-worker', {
+      HC_TERMINAL_SOCKET: core.socketPath,
+      HC_TERMINAL_ID: 't2',
+      PI_CODING_AGENT_DIR: agentDir,
+      PI_SESSION_FILE: sessionFile,
+      PIHER_DELEGATION: JSON.stringify({
+        parentPaneId: 't1', parentSessionId: 'sess-root', rootSessionId: 'sess-root',
+        chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
+        role: 'project-owner', lifecycle: 'persistent',
+      }),
+      PIHER_ROLE_MANIFEST: JSON.stringify({
+        role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+        permissions: { '*': 'allow' }, unknownTools: 'allow',
+      }),
+    });
+    const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
+    const noticesOn = (): string[] => [
+      ...pi.sent.map((m) => String(m.msg.content ?? '')),
+      ...pi.userSent.map((m) => m.content),
+    ];
+    try {
+      // The mount restores its own rows and arms their settlement watches: a master surface.
+      await fire(pi, 'session_start', { reason: 'new' }, ctx);
+      // ...and it is mid-turn: pi rejects a prompt sent now, so the settlement must wait for it.
+      await fire(pi, 'turn_start');
+
+      core.write('piher.rep.p2', {
+        taskId: 'task-worker', turn: 1, stopReason: 'stop', session: null,
+        text: 'REPORT: the work is done', at: Date.now(),
+      });
+      // The ledger line is the announcement's own proof: the poller read the document and announced it
+      // into the buffer while the middle level was busy.
+      const ledger = join(cwd, '.piher', 'tasks', 'settlement-sess-mid.jsonl');
+      await waitFor(() => existsSync(ledger));
+      assert.match(readFileSync(ledger, 'utf8'), /task-worker/, 'the settlement was recorded, not lost');
+      const carried = (): string[] => noticesOn().filter((t) => /REPORT: the work is done/.test(t));
+      assert.deepEqual(carried(), [], 'nothing carries the settlement into the middle level mid-turn');
+
+      // Its own turn closes: the settlement it holds reaches its own agent, with the report in it.
+      // (A separate, pre-existing seam repeats the text in the batch — a queued notice's fact is also
+      // read back through the body cursor, so the same report prints as the row and as an owed body.
+      // That is not depth's: it needs only a repository ledger and a busy master. Asserted here as
+      // delivery, and reported; pinning the duplication would bless it.)
+      await fire(pi, 'agent_settled', {}, ctx);
+      await waitFor(() => carried().length > 0);
+      const notices = carried();
+      assert.ok(notices.length >= 1, `the settlement reached its own turn: ${JSON.stringify(noticesOn())}`);
+      assert.match(notices[0]!, /p2/, 'naming the worker it delegated to');
+      assert.match(notices[0]!, /the worker it spawned/, 'and the description it spawned');
+      assert.match(notices[0]!, /REPORT: the work is done/, 'carrying the report the worker wrote');
+      // Close the settled worker: its watch is what keeps this process's loop alive, and a closed
+      // row is the real end of the story (a settle does not reap a persistent worker).
+      await runSubagent(pi, { action: 'close', agentId: 'p2' }, cwd);
+    } finally {
+      await fire(pi, 'session_shutdown');
+    }
+  });
+}));
 
 /* ── role manifest ──────────────────────────────────────────────── */
 
@@ -832,18 +904,27 @@ async function withDocCore(
     read: (name: string) => { value: unknown; version: number } | undefined;
     /** Fault injection for the clear the worker sends after it applies a command. */
     faults: { clears: number };
+    /** Terminals the core reports: `terminal.list`/`terminal.get` answer from here, so a mounting
+     *  master can arm a settlement watch for a pane it holds a row for. */
+    terminals: Map<string, { state?: string; status?: string; turn?: number }>;
   }) => Promise<void>,
 ): Promise<void> {
   const socketPath = join(mkdtempSync(join(tmpdir(), 'piher-doc-core-')), 's.sock');
   const calls: DocCall[] = [];
   /** Clears the store must refuse with a transport-shaped failure, so a test can watch a retry. */
   const faults = { clears: 0 };
+  const terminals = new Map<string, { state?: string; status?: string; turn?: number }>();
   const docs = new Map<string, { value: unknown; version: number }>();
   const subscriptions: Array<{ params: Record<string, unknown>; notify: (name: string, version: number) => void }> = [];
   const notifyAll = (name: string, version: number): void => {
     for (const sub of subscriptions) sub.notify(name, version);
   };
+  /** Every connection this server accepted, so the end of a test can close them: a mounted master
+   *  keeps its settlement watch open, and an open socket is a handle nobody in the test owns. */
+  const sockets = new Set<{ destroy(): void }>();
   const server = createServer((sock) => {
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
     let buf = '';
     sock.setEncoding('utf8');
     // A worker that goes away mid-write leaves an ECONNRESET on this socket. Without a listener it
@@ -886,7 +967,27 @@ async function withDocCore(
         }
         let result: Record<string, unknown> = {};
         if (req.method === 'terminal.get') {
-          result = { address: 't2', turn: 1, state: 'live', cwd: '/w', labels: {} };
+          const id = String((req.params as { terminal?: unknown }).terminal ?? 't2');
+          const held = terminals.get(id);
+          result = {
+            address: id,
+            turn: held?.turn ?? 1,
+            state: held?.state ?? 'live',
+            ...(held?.status ? { status: { state: held.status } } : {}),
+            cwd: '/w',
+            labels: {},
+          };
+        } else if (req.method === 'terminal.list') {
+          result = {
+            terminals: [...terminals].map(([address, held]) => ({
+              address,
+              state: held.state ?? 'live',
+              ...(held.status ? { status: { state: held.status } } : {}),
+              turn: held.turn ?? 1,
+              cwd: '/w',
+              labels: {},
+            })),
+          };
         } else if (req.method === 'doc.get') {
           const held = docs.get(String(req.params.name));
           result = { value: held?.value ?? null, version: held?.version ?? 0 };
@@ -929,8 +1030,13 @@ async function withDocCore(
       },
       read: (name) => docs.get(name),
       faults,
+      terminals,
     });
   } finally {
+    // A connection a mounted master opened (its settlement watch) outlives the server: destroy it, or
+    // the test process waits on a handle the test never owned.
+    for (const sock of sockets) sock.destroy();
+    sockets.clear();
     server.close();
     if (process.platform !== 'win32') rmSync(dirname(socketPath), { recursive: true, force: true });
   }

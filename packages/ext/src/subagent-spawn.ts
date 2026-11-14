@@ -16,7 +16,7 @@ import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
-import { composeForRole } from './manifest-compose.ts';
+import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
 import type { Lifecycle } from './role-manifest.ts';
 import { runtimePolicy } from './runtime-policy.ts';
 import { toolError } from './tool-error.ts';
@@ -420,7 +420,8 @@ export interface Spawner {
       taskId: string;
     },
     cwd: string,
-    envOver: Record<string, string>,
+    /** Overrides on this process's env; `undefined` removes a key instead of leaving it inherited. */
+    envOver: Record<string, string | undefined>,
     argv: readonly string[],
   ): Promise<{ tabId: string; paneId: string; tabName: string }>;
   launchParts(resumeFile?: string | null, roleModel?: string | null, roleThinking?: string | null, approve?: boolean): string[];
@@ -628,7 +629,8 @@ export function createSpawner(h: SpawnerHost): Spawner {
       taskId: string;
     },
     cwd: string,
-    envOver: Record<string, string>,
+    /** Overrides on this process's env; `undefined` removes a key instead of leaving it inherited. */
+    envOver: Record<string, string | undefined>,
     argv: readonly string[],
   ): Promise<{ tabId: string; paneId: string; tabName: string }> {
     const plan = planTabPlacement({
@@ -800,32 +802,23 @@ export function createSpawnAction(h: SpawnActionHost) {
     let roleManifestEnv: Record<string, string> = {};
     let roleModel: string | null = null;
     let roleThinking: string | null = null;
+    /** S9: the sessions that delegate this task, root first (see `childDelegation`). */
+    let chainSessions: string[] | null = null;
     /** S54: one-shot lifetimes get their pane reclaimed at settlement instead of at the GC TTL. */
     let roleLifecycle: Lifecycle = 'persistent';
     // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns who delegated it.
     let delegationEnvPatch: Record<string, string> = {};
-    /** S10/S14: the second fact rides the same spawn — the child may delegate because its role says so. */
-    let delegatePatch: Record<string, string> = {};
+    /** S10/S14: the second fact rides the same spawn — the child may delegate because its role says so,
+     *  and a worker's spawn REMOVES the fact rather than leaving the spawner's behind (S2, S13). */
+    let delegatePatch: Record<string, string | undefined> = {};
     try {
-      const { role, manifest } = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: masterCwd } });
-      roleManifestEnv = {
-        PIHER_ROLE_MANIFEST: JSON.stringify({
-          role: role.role,
-          version: role.version,
-          tools: manifest.tools,
-          permissions: manifest.permissions,
-          unknownTools: manifest.unknownTools,
-          // Without guidelines parseRuntimeManifest yields none and the piher-role prompt section silently no-ops.
-          ...(role.guidelines?.length ? { guidelines: role.guidelines } : {}),
-          ...(role.instructions ? { instructions: role.instructions } : {}),
-        }),
-        // Role base: /piher-role resolves .piher/roles/ against the MASTER's checkout.
-        PIHER_ROLE_BASE: masterCwd,
-      };
+      const composed = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: masterCwd } });
+      const { role } = composed;
+      roleManifestEnv = spawnRoleEnv(composed, masterCwd);
       // S9/S54: the lifetime is the role's, and the worker learns it from its own delegation record.
       roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
       delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
-      delegationEnvPatch = delegationEnv(childDelegation({
+      const child = childDelegation({
         parent: parseDelegationContext(process.env[DELEGATION_ENV]),
         parentPaneId: env?.terminalId ?? '',
         parentSessionId: bareSessionId(h.getSessionId()),
@@ -833,7 +826,11 @@ export function createSpawnAction(h: SpawnActionHost) {
         description: spec.description,
         role: role.role,
         lifecycle: roleLifecycle,
-      }));
+      });
+      delegationEnvPatch = delegationEnv(child);
+      // S9: the row carries the same chain the child does, so a listing can tell its own children
+      // from its subtree and from another session's work.
+      if (child.chainSessions && child.chainSessions.length > 0) chainSessions = [...child.chainSessions];
       if (typeof role.model === 'string' && role.model.trim()) roleModel = role.model.trim();
       if (typeof role.thinking === 'string' && role.thinking.trim()) roleThinking = role.thinking.trim();
     } catch (err) {
@@ -920,6 +917,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         lifecycle: roleLifecycle,
         cwd,
         description: spec.description,
+        ...(chainSessions ? { chainSessions } : {}),
         ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         createdAt: Date.now(),
         closedAt: null,

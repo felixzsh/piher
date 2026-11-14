@@ -101,3 +101,16 @@ export function toRuntimeManifest(composed: ComposedForRole): RuntimeRoleManifes
     ...(role.instructions ? { instructions: role.instructions } : {}),
   };
 }
+
+/**
+ * The two role facts a spawn hands its child: the composed manifest it must enforce, and the base
+ * `/piher-role` resolves `.piher/roles/` against (the delegating process's checkout, never the
+ * child's). One builder for a fresh spawn and a revive, so a revived child enforces the same role
+ * the spawn would have given it instead of inheriting the reviving process's.
+ */
+export function spawnRoleEnv(composed: ComposedForRole, baseDir: string): Record<string, string> {
+  return {
+    PIHER_ROLE_MANIFEST: JSON.stringify(toRuntimeManifest(composed)),
+    PIHER_ROLE_BASE: baseDir,
+  };
+}

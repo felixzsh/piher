@@ -60,6 +60,11 @@ export interface TaskRow {
   kind: string;
   lifecycle: 'one-shot' | 'persistent';
   cwd: string;
+  /** S9: the sessions that delegated this task, root first, ending with the session that spawned it.
+   *  Every record lives in one directory per repository, so this is what tells a listing's own
+   *  children, its subtree (shown by its own parent) and another session's live work apart. Absent on
+   *  a row written before the chain existed: such a row cannot be attributed, so it stays visible. */
+  chainSessions?: string[];
   /** The checkout the spawn created, if any. */
   worktree?: WorktreeRecord;
   createdAt: number;
@@ -96,6 +101,28 @@ export function toTaskRow(entry: TaskEntry): TaskRow {
 }
 
 /* ── predicates (S12) ─────────────────────────────────────────── */
+
+/**
+ * Which of the three cases a row outside my own view is (S9): every delegation record lives in one
+ * directory per repository, so a listing sees other sessions' rows and its own subtree's rows too.
+ *
+ * - `mine` — my child, whose view entry is missing (a fork, a hand-edited view): shown as mine;
+ * - `subtree` — descended from me through another session: its own parent lists it, never I do;
+ * - `other` — another session's live work: visible and marked, as it always was. A row with no chain
+ *   (written before the chain existed) cannot be attributed, so it is `other`, never hidden.
+ */
+export type ForeignRowKind = 'mine' | 'subtree' | 'other';
+
+export function classifyForeignRow(
+  row: Pick<TaskRow, 'chainSessions'>,
+  mySessionId: string,
+): ForeignRowKind {
+  const chain = row.chainSessions ?? [];
+  const spawner = chain.at(-1);
+  if (mySessionId === '' || spawner === undefined) return 'other';
+  if (spawner === mySessionId) return 'mine';
+  return chain.includes(mySessionId) ? 'subtree' : 'other';
+}
 
 export function isClosed(row: Pick<TaskRow, 'closedAt'>): boolean {
   return row.closedAt !== null;
@@ -154,12 +181,16 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     : null;
   const worktree = foldWorktree(rec.worktree);
   const lifecycle: Lifecycle = rec.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
+  const chainSessions = Array.isArray(rec.chainSessions)
+    ? rec.chainSessions.filter((s): s is string => typeof s === 'string' && s !== '')
+    : [];
   return {
     taskId: rec.taskId,
     description: asString(rec.description),
     kind: normalizeEntryKind(typeof rec.kind === 'string' ? rec.kind : undefined),
     lifecycle,
     cwd: asString(rec.cwd),
+    ...(chainSessions.length > 0 ? { chainSessions } : {}),
     ...(worktree ? { worktree } : {}),
     createdAt: asTime(rec.createdAt) ?? 0,
     closedAt: asTime(rec.closedAt),

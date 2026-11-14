@@ -121,7 +121,8 @@ extensions) around the same words, so the full text is behind `full: true`. You 
 not carry arrives with the next delivery, and a notice never arrives empty for a worker that
 answered. `list` shows
 every actionable task of this session with its state and handle, plus another session's live
-worker marked `[otra sesión]`; states are `running`, `idle`, `no report`, `no pane`. `agentId`
+worker marked `[otra sesión]` — never a grandchild, which its own parent lists; states are
+`running`, `idle`, `no report`, `no pane`. `agentId`
 is the slug, the pane id, or `slug@paneId` printed by `spawn` and `list`, and a `taskId`
 prefix works everywhere a task id is taken. A worker's profile is fixed at spawn: there is
 no action that changes it mid-session.

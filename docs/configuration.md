@@ -42,7 +42,7 @@ can hold a master tree and owe its own settlement at the same time.
 |---|---|---|---|
 | Add a constrained worker profile | `roles` | Write `<repo>/.piher/roles/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
 | Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
-| Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (workers only) or `manifest.delegate: { "spawn": ["<role>", …] }` | the next spawn of that role |
+| Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (any role the catalog resolves) or `manifest.delegate: { "spawn": ["<role>", …] }` (narrowed) | the next spawn of that role |
 | Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout, window or GC cadence | `env` | Export the `PIHER_*` variable | new pi processes |

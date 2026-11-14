@@ -18,9 +18,10 @@ export type Lifecycle = (typeof LIFECYCLES)[number];
 
 /**
  * The delegation declaration — the `delegate` key. Its presence is what makes a role a *delegating
- * role* (`spec/delegation-depth` S1): the name is the operator's, the fact is this key. `spawn` names
- * the roles it may spawn; omitting it (`"delegate": {}`) declares the right to spawn workers only, so
- * growing the graph past two levels always costs a written name (S3).
+ * role* (`spec/delegation-depth` S1): the name is the operator's, the fact is this key. `spawn`
+ * NARROWS the roles it may spawn; omitting it (`"delegate": {}`) accepts every role the catalog
+ * resolves, delegating or not (S3). Nothing delegates unless a file says so, which is what keeps the
+ * default flat without forbidding depth.
  */
 export interface DelegateDeclaration {
   readonly spawn?: readonly string[];
@@ -148,7 +149,7 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     // graph walk's answer (a different failure, at load, naming the file and the entry).
     if (m.delegate !== undefined) {
       if (!isPlainObject(m.delegate)) {
-        issues.push(`manifest.delegate must be an object ("delegate": {} declares the right to spawn workers), got ${JSON.stringify(m.delegate)}`);
+        issues.push(`manifest.delegate must be an object ("delegate": {} declares the right to spawn), got ${JSON.stringify(m.delegate)}`);
       } else {
         for (const k of Object.keys(m.delegate)) {
           if (k !== 'spawn') issues.push(`unknown key "${k}" in manifest.delegate`);

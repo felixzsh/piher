@@ -11,6 +11,7 @@ import { lockTokenKey, lockTokenValue } from '../src/lock-core.ts';
 import { PiSurface } from '../src/pi-surface.ts';
 import { DisposeLedger } from '../src/ledger.ts';
 import type { CoreEnv, TerminalInfo } from '../src/core-client.ts';
+import { childEnvironment } from '../src/core-client.ts';
 import { fakeCore, fakePi, fire, terminalInfo, type FakePi } from './test-utils.ts';
 
 /* ── index-notices: D92 settlement-notice buffer ────────────────── */
@@ -252,9 +253,13 @@ test('planIndexMode: the two facts are independent; a delegating child mounts th
   for (const [name, env, expect] of CASES) assert.deepEqual(planIndexMode(env), expect, name);
 });
 
-test('delegateEnv: the spawn carries the second fact only for a role that declares it', () => {
+test('delegateEnv: the spawn states the second fact either way, and never leaves it inherited', () => {
   assert.deepEqual(delegateEnv(true), { PIHER_DELEGATE: '1' });
-  assert.deepEqual(delegateEnv(false), {}, 'a worker carries no flag to argue with');
+  // `undefined` is the explicit removal: a delegating parent's `1` must not reach a worker, whose
+  // environment is the parent's env plus overrides (S2, S13).
+  assert.deepEqual(delegateEnv(false), { PIHER_DELEGATE: undefined });
+  assert.equal(planIndexMode(childEnvironment({ PIHER_DELEGATE: '1' }, delegateEnv(false))).mayDelegate, false);
+  assert.equal(planIndexMode(childEnvironment({ PIHER_DELEGATE: '1' }, delegateEnv(true))).mayDelegate, true);
 });
 
 /* ── index-locks: write-lock installer wiring ───────────────────── */

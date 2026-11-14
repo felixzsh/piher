@@ -40,7 +40,7 @@ test('validateRoleManifest: a good profile passes and keeps every field; omitted
 });
 
 test('validateRoleManifest: `delegate` is the one key that makes a role delegating (S1, S3)', () => {
-  // `"delegate": {}` — the right to spawn workers only, which is exactly today's master.
+  // `"delegate": {}` — every role the catalog resolves is a legal target (S3).
   const flat = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, delegate: {} } });
   assert.equal(flat.ok, true, JSON.stringify(flat.ok ? [] : flat.issues));
   if (flat.ok) assert.deepEqual(flat.value.manifest.delegate, {}, 'an empty declaration is a declaration');
@@ -60,7 +60,9 @@ test('validateRoleManifest: `delegate` is the one key that makes a role delegati
 
 test('the shipped root role declares `delegate`, and an untouched catalog still spawns workers', () => {
   const { role, manifest } = composeForRole('master', [], { loadRoleOpts: { builtinDirect: true } });
-  assert.deepEqual(role.manifest.delegate, {}, 'the root is a delegating role like any other — workers only');
+  assert.deepEqual(role.manifest.delegate, {}, 'the root is a delegating role like any other — any target it can resolve');
+  // A3 held with the spec's first reading (workers only) and still holds with this one: the root's
+  // own behaviour is unchanged, because nothing else in the catalog declares `delegate`.
   // The declaration changes nothing about what the root can do today: same tools, same stance.
   assert.deepEqual(manifest.tools, ['bash', 'bg_job', 'edit', 'glob', 'grep', 'pwsh', 'read', 'subagent', 'web_search', 'write']);
   assert.equal(manifest.unknownTools, 'allow');
@@ -527,9 +529,11 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   await mkdir(wsDir, { recursive: true });
   await mkdir(userDir, { recursive: true });
   await writeFile(join(wsDir, 'worker.json'), JSON.stringify({ role: 'worker', version: '1.0.0', description: 'worker role', manifest: { tools: ['read'] } }));
-  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read'] } }));
-  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read'] } }));
-  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read'] } }));
+  // Every role this session may switch INTO declares `delegate`: the runtime below mounts a master
+  // tree, and a switch that contradicted that mount is refused (see the mount-guard test).
+  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read'], delegate: {} } }));
+  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read'], delegate: {} } }));
+  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read'], delegate: {} } }));
 
   const { runtime, sections } = await mountRoleRuntime({ mountsMaster: true, ws });
   const first = (await sections())['piher-roles'];
@@ -554,6 +558,42 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   assert.match(after, /^- auditor — audits a branch$/m, 'the new workspace role is now advertised');
   assert.match(after, /^- worker — worker role$/m, 'the rest of the catalog survived the recompute');
   assert.notEqual(after, first);
+}));
+
+test('mount guard: a switch that contradicts the process’s delegation is refused, naming why (S1, S2, S10)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-mount').path);
+  const ws = cleanup.tempDir('catalog-ws-mount').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
+    role: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
+  }));
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+  }));
+
+  // A process that mounts the tree cannot become a role that declares none: its subtree would keep
+  // running behind a manifest that hides the tool reaching it.
+  const mounted = await mountRoleRuntime({ mountsMaster: true, ws });
+  const away = await mounted.runtime.applyRoleSwitch('bounds-worker');
+  assert.equal(away.ok, false, 'the switch is refused');
+  assert.match(away.message, /role "bounds-worker" declares no `delegate`/, 'naming the target and the key');
+  assert.match(away.message, /fixed when it starts/, 'and the fact it cannot change');
+  assert.equal(mounted.runtime.state.manifest?.role, 'worker', 'the manifest did not move');
+
+  // ...and a process with no tree cannot become a role that declares one: it has nothing to mount.
+  const bare = await mountRoleRuntime({ mountsMaster: false, ws });
+  const into = await bare.runtime.applyRoleSwitch('project-owner');
+  assert.equal(into.ok, false, 'the switch is refused');
+  assert.match(into.message, /role "project-owner" declares `delegate`/, 'naming the target and the key');
+  assert.match(into.message, /mounts no master tree/, 'and why it cannot hold it');
+
+  // The direction that agrees with the mount is a normal switch (D77 widening is a separate
+  // confirmation, not this guard).
+  const allowed = await mounted.runtime.applyRoleSwitch('project-owner');
+  assert.equal(allowed.ok, true, allowed.message);
+  assert.equal(mounted.runtime.state.manifest?.role, 'project-owner');
 }));
 
 test('role runtime: a session that cannot spawn carries no piher-roles section', withCleanup(async (cleanup) => {

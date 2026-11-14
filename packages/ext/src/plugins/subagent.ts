@@ -30,6 +30,7 @@ import {
   type SubagentPortBox,
 } from '../subagent-core.ts';
 import {
+  classifyForeignRow,
   describeTaskState,
   isActionable,
   isClosed,
@@ -51,6 +52,7 @@ import {
 } from '../task-store.ts';
 import { platformPaths } from '../platform-paths.ts';
 import { listRoleNames, loadRoleConfig } from '../role-loader.ts';
+import { composeForRole, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
 import type { Lifecycle } from '../role-manifest.ts';
@@ -141,7 +143,7 @@ const SUBAGENT_MANUAL = [
   '',
   'durability — one record per task at `<repo>/.piher/tasks/<taskId>.json`, the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
   '',
-  'list — every actionable task, one line per row: `<slug>@<paneId> [<state>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`. Another session\'s live task is marked `[otra sesión]`; its gone pane never shows, and closed or spent rows never print.',
+  'list — every actionable task, one line per row: `<slug>@<paneId> [<state>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`. Another session\'s live task is marked `[otra sesión]`; a grandchild is listed by its own parent, never here; its gone pane never shows, and closed or spent rows never print.',
   '',
   'output — `agentId`; the state plus the finalized report or, while it runs, the latest lines (`max_chars`; the whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
   '',
@@ -156,29 +158,38 @@ const SUBAGENT_MANUAL = [
 
 const SUBAGENT_CONCURRENCY = 4;
 
-/** Role-declared lifetime (roles.md S9): only `one-shot` changes behaviour, and a role that cannot be
- *  resolved is a persistent worker — a renamed or deleted role file never reclaims a pane by surprise. */
-function roleLifecycle(roleName: string): Lifecycle {
-  if (roleName === 'task') return 'persistent';
+/**
+ * S14: what a revive must know about the task's role, re-derived from the stored file — never from
+ * the launch, and never from the reviving process's own environment, which the child inherits.
+ *
+ * A role nobody can read is REFUSED here rather than degraded: reviving a delegating pane as a
+ * worker would leave a live subtree behind a manifest that hides the tool that reaches it, and
+ * reviving it with this process's own manifest would enforce the wrong role (S2, S13).
+ */
+function reviveIdentity(kind: string): {
+  role: string;
+  lifecycle: Lifecycle;
+  delegate: boolean;
+  env: Record<string, string>;
+} {
+  // A "task" pane was spawned with no role of its own: the same substitution the spawn made.
+  const role = kind === 'task' ? 'worker-default' : kind;
+  const baseDir = process.env.PIHER_ROLE_BASE || process.cwd();
   try {
-    return loadRoleConfig(roleName, { baseDir: process.cwd() }).lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
-  } catch {
-    return 'persistent';
-  }
-}
-
-/** S14: a revive re-derives the second fact from the stored role's file, never from its launch — so a
- *  resumed delegating role keeps its subtree and a resumed worker stays one. The base is the one the
- *  spawn path and `/piher-role` read (S8: `PIHER_ROLE_BASE`, the root's checkout), so a role name means
- *  the same thing at the gate as in the catalog. An unreadable role is a worker: the safe side is a
- *  process with no master tree. */
-function roleDelegates(roleName: string): boolean {
-  if (roleName === 'task') return false;
-  try {
-    const baseDir = process.env.PIHER_ROLE_BASE || process.cwd();
-    return loadRoleConfig(roleName, { baseDir }).manifest.delegate !== undefined;
-  } catch {
-    return false;
+    const composed = composeForRole(role, [], { loadRoleOpts: { baseDir } });
+    return {
+      role,
+      lifecycle: composed.role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
+      delegate: composed.role.manifest.delegate !== undefined,
+      env: spawnRoleEnv(composed, baseDir),
+    };
+  } catch (err) {
+    throw new ToolError(
+      `cannot revive this task: its role "${role}" could not be read from ${baseDir} — `
+      + `${(err as Error).message}. Fix that role file and resume again, or start the work again `
+      + 'from the stored brief with subagent(action:"spawn", taskId:"<this task>"). A reviving pane '
+      + 'never quietly becomes a different role than the worker was spawned with.',
+    );
   }
 }
 
@@ -744,9 +755,10 @@ export default function subagentPlugin(ctx: Context): void {
     // D86 trust matches spawn; revive has no tool context, so use the process cwd.
     const approve = await approveFor(entry.cwd, process.cwd());
     const argv = launchParts(resumeFile, null, null, approve);
-    const lifecycle = roleLifecycle(entry.kind);
-    /** A "task" pane has no role of its own: the same substitution the delegation record made. */
-    const revivedRole = entry.kind === 'task' ? 'worker-default' : entry.kind;
+    // S14: the role's facts come from its file at the base the spawn would have read, and a file
+    // nobody can read refuses the revive here — before a pane exists to carry the wrong role.
+    const identity = reviveIdentity(entry.kind);
+    const lifecycle = identity.lifecycle;
     // Admission, not readiness: the slot is held only while the pane is created, so a revive still
     // waiting for its agent to report ready cannot starve a spawn (S50). The wait below runs outside
     // the slot.
@@ -766,14 +778,15 @@ export default function subagentPlugin(ctx: Context): void {
       entry.cwd,
       {
         PIHER_SUBAGENT: '1',
-        ...delegateEnv(roleDelegates(entry.kind)),
+        ...delegateEnv(identity.delegate),
+        ...identity.env,
         [DELEGATION_ENV]: JSON.stringify(childDelegation({
           parent: parseDelegationContext(process.env[DELEGATION_ENV]),
           parentPaneId: env?.terminalId ?? '',
           parentSessionId: bareSessionId(d.getSessionId()),
           taskId: entry.taskId,
           description: entry.description,
-          role: revivedRole,
+          role: identity.role,
           lifecycle,
         })),
       },
@@ -1410,7 +1423,12 @@ export default function subagentPlugin(ctx: Context): void {
 
   /** The session's actionable tasks first, then another session's live ones, marked (S13/S23).
    *  A closed or spent row is never printed, and a foreign record whose pane is gone is not
-   *  printed at all. Every row shown is probed — the probe feeds the state text (S26). */
+   *  printed at all. Every row shown is probed — the probe feeds the state text (S26).
+   *
+   *  S9: one directory holds every session's records, so a row outside this session's view is one
+   *  of three things (`classifyForeignRow`): this session's own child whose view entry is missing, its
+   *  subtree — listed by its own parent, never here — or another session's live work, which stays
+   *  visible and marked as it always was. */
   async function executeSubagentList(toolCtx?: unknown) {
     const rows = [...tasks.values()];
     // Every own row is re-read before it is shown: another session may have closed it since the
@@ -1418,9 +1436,18 @@ export default function subagentPlugin(ctx: Context): void {
     for (const row of rows) refreshFromRecord(row);
     const visible = rows.filter(isActionable);
     const cwd = (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
-    const foreign = listTaskRecords(cwd)
+    const mySession = bareSessionId(d.getSessionId());
+    const outside = listTaskRecords(cwd)
       .filter((row) => isActionable(row) && !viewIds.includes(row.taskId) && !tasks.has(row.taskId))
-      .sort((a, b) => a.createdAt - b.createdAt || (a.taskId < b.taskId ? -1 : 1));
+      .map((row) => ({ row, kind: classifyForeignRow(row, mySession) }))
+      // A descendant of mine that another session spawned is that session's to show: hiding it is
+      // the whole point of S9 (the root never reads below its child).
+      .filter((entry) => entry.kind !== 'subtree')
+      .sort((a, b) => a.row.createdAt - b.row.createdAt || (a.row.taskId < b.row.taskId ? -1 : 1));
+    const foreign = outside.map((entry) => entry.row);
+    const isMine = new Set(
+      outside.filter((entry) => entry.kind === 'mine').map((entry) => entry.row.taskId),
+    );
     const probes = new Map<string, AliveProbe>();
     const probeRow = async (row: TaskRow, note: boolean): Promise<void> => {
       try {
@@ -1443,7 +1470,8 @@ export default function subagentPlugin(ctx: Context): void {
       const probe = probes.get(row.taskId);
       if (!probe?.paneExists) continue;
       const head = `${taskRef(row.gen)} [${describeTaskState(row, probe)}]`;
-      lines.push(`[otra sesión] ${head} (${row.kind} · ${row.lifecycle}) ${row.description}`);
+      const mark = isMine.has(row.taskId) ? '' : '[otra sesión] ';
+      lines.push(`${mark}${head} (${row.kind} · ${row.lifecycle}) ${row.description}`);
     }
     if (lines.length === 0) {
       const text = 'No subagents started (from this session view).';

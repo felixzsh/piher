@@ -5,14 +5,16 @@ import { detectCoreEnv } from './core-client.ts';
 
 /**
  * S14: the second fact's carrier. The spawn writes `1` only for a role whose manifest declares
- * `delegate`, so a child can be a master and a worker at the same time — and a role that declares
- * nothing stays a worker without a flag to unset.
+ * `delegate` — and writes `undefined` for one that does not, because a child's environment is the
+ * spawner's environment plus overrides: omitting the key would INHERIT a delegating parent's `1`
+ * and hand a worker a master tree no role granted it (S2, S13). Absence is a removal, never silence.
  */
 export const DELEGATE_ENV = 'PIHER_DELEGATE';
 
-/** The env patch a spawn adds for a delegating target: empty for a worker, so the fact is absent. */
-export function delegateEnv(declares: boolean): Record<string, string> {
-  return declares ? { [DELEGATE_ENV]: '1' } : {};
+/** The env patch a spawn adds for its target: the fact, or its explicit removal (`undefined` is a
+ *  key dropped from the child environment — see `childEnvironment`). */
+export function delegateEnv(declares: boolean): Record<string, string | undefined> {
+  return { [DELEGATE_ENV]: declares ? '1' : undefined };
 }
 
 export interface IndexMode {

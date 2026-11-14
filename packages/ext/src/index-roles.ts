@@ -9,6 +9,7 @@ import {
   initialRoleState,
   latestRoleManifestRecord,
   manifestFromRecord,
+  planMountSwitch,
   planRoleSwitch,
   planSwitchActiveTools,
   roleRecordDiffers,
@@ -132,12 +133,23 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     if (name === '') return { ok: false, message: 'Error: role name is required (see /piher-role with no argument)' };
     if (name === current.role) return { ok: true, message: `role is already ${name}` };
     let next: RuntimeRoleManifest;
+    let mounted: boolean;
     try {
       // Resolve against the spawn-inherited base, matching the initial manifest composition.
-      next = toRuntimeManifest(composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } }));
+      const composed = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
+      next = toRuntimeManifest(composed);
+      mounted = composed.role.manifest.delegate !== undefined;
     } catch (err) {
       return { ok: false, message: `Error: role "${name}" unavailable: ${(err as Error).message}` };
     }
+    // S1/S2/S10: the mount is a fact of the process, not of the manifest, so a switch that
+    // contradicts it is refused instead of leaving a tree nobody's manifest accounts for.
+    const mount = planMountSwitch({
+      mountsMaster: d.mountsMaster,
+      targetRole: name,
+      targetDeclares: mounted,
+    });
+    if (mount.ok === false) return { ok: false, message: `Error: ${mount.reason}` };
     const plan = planRoleSwitch(current.tools, next.tools);
     // Universe = ALL registered tools: a switch may re-admit tools an earlier
     // prune removed, which intersection semantics would lose.
@@ -213,7 +225,18 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         return;
       }
       try {
-        const preview = toRuntimeManifest(composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } }));
+        const composed = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
+        const preview = toRuntimeManifest(composed);
+        // The mount is fixed at start: say so before asking about tools the switch can never grant.
+        const mount = planMountSwitch({
+          mountsMaster: d.mountsMaster,
+          targetRole: name,
+          targetDeclares: composed.role.manifest.delegate !== undefined,
+        });
+        if (mount.ok === false) {
+          notify(`Error: ${mount.reason}`, 'error');
+          return;
+        }
         const plan = planRoleSwitch(current.tools, preview.tools);
         // Q2: humans may widen after confirm — the human is the final authority in the pane.
         if (plan.widening && ui?.confirm) {

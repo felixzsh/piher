@@ -123,17 +123,25 @@ export function detectCoreEnv(env: NodeJS.ProcessEnv = process.env): CoreEnv | n
 
 /** Environment a child terminal should start with: core sets env on top of ITS OWN environment, so
  *  the caller's (provider keys, PATH from the user's shell, TERM identity) must be passed explicitly.
- *  Core's per-terminal identity (`HC_*`) is never forwarded — the child gets its own. */
+ *  Core's per-terminal identity (`HC_*`) is never forwarded — the child gets its own.
+ *
+ *  The child inherits everything else this process carries, which is why an override of `undefined`
+ *  REMOVES a key: a fact that must not travel (a parent's right to delegate) cannot be expressed by
+ *  leaving it out of this map, only by deleting it from the result. */
 export function childEnvironment(
   base: NodeJS.ProcessEnv,
-  overrides: Record<string, string>,
+  overrides: Record<string, string | undefined>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
     if (v === undefined || k.startsWith('HC_')) continue;
     out[k] = v;
   }
-  return { ...out, ...overrides };
+  for (const [k, v] of Object.entries(overrides)) {
+    if (v === undefined) delete out[k];
+    else out[k] = v;
+  }
+  return out;
 }
 
 /** Tool-result sentence when there is no core terminal: what is missing, and the one command that

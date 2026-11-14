@@ -117,3 +117,35 @@ export function planSwitchActiveTools(
 ): string[] {
   return filterToolsByStance(manifestTools, registeredToolNames, opts);
 }
+
+/**
+ * Whether a role switch is allowed to happen at all (S1, S2, S10).
+ *
+ * *I may delegate* is a fact of the process, decided when it started: the mount registers the master
+ * tree once and a role switch only moves the manifest. So a target that disagrees with the mount is
+ * refused in either direction — a worker cannot switch into a role that declares `delegate` (it has
+ * no tree to mount), and a process that has a tree cannot switch into a role that declares none (its
+ * pollers, task store and live subtree would keep running behind a manifest that hides the tool that
+ * reaches them). The refusal names the reason; changing the fact costs a restart in that role.
+ */
+export function planMountSwitch(input: {
+  /** Does THIS process mount the master tree (fixed at start)? */
+  mountsMaster: boolean;
+  targetRole: string;
+  /** Does the target role's file declare `delegate`? */
+  targetDeclares: boolean;
+}): { ok: true } | { ok: false; reason: string } {
+  if (input.targetDeclares === input.mountsMaster) return { ok: true };
+  const role = `role "${input.targetRole}"`;
+  const consequence = input.targetDeclares
+    ? 'this process mounts no master tree, so it could not spawn from it and its role catalog would '
+      + 'advertise a surface it does not have'
+    : 'this process mounts a master tree, and its pollers, task store and live subtree would keep '
+      + 'running behind a manifest that hides the tool that reaches them';
+  return {
+    ok: false,
+    reason:
+      `${role} ${input.targetDeclares ? 'declares' : 'declares no'} \`delegate\`, but ${consequence}. `
+      + 'Whether this process may delegate is fixed when it starts: restart pi in that role to switch.',
+  };
+}

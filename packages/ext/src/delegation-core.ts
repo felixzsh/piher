@@ -24,6 +24,12 @@ export interface DelegationContext {
    *  this process's level is `chain.length + 1`. Optional because a record written before the chain
    *  existed only knows its own role. */
   readonly chain?: readonly string[];
+  /** S9: the sessions that delegate this process, the root's first — the chain's identity
+   *  counterpart, ending with the session that spawned it. Every record lives in one directory per
+   *  repository, so this is what lets a listing tell its own children, its subtree and another
+   *  session's work apart. Optional: a record written before it existed cannot be attributed, and is
+   *  left visible. */
+  readonly chainSessions?: readonly string[];
   /** TaskRow.taskId — stable across revives. */
   readonly taskId: string;
   /** Task short label (TaskRow.description). */
@@ -38,6 +44,13 @@ function str(v: unknown): string | null {
   return typeof v === 'string' ? v : null;
 }
 
+/** Non-empty strings only: a record field that names nothing is dropped, never half-kept. */
+function strList(value: unknown): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string' && v !== '')
+    : undefined;
+}
+
 /** Validate a parsed delegation record (env JSON, marker JSON or custom-entry data); null when malformed. */
 export function delegationFromRecord(parsed: unknown): DelegationContext | null {
   if (!parsed || typeof parsed !== 'object') return null;
@@ -45,15 +58,16 @@ export function delegationFromRecord(parsed: unknown): DelegationContext | null 
   const taskId = str(rec.taskId);
   const description = str(rec.description);
   if (!taskId || !description) return null;
+  const chain = strList(rec.chain);
+  const chainSessions = strList(rec.chainSessions);
   return {
     parentPaneId: str(rec.parentPaneId) ?? '',
     parentSessionId: str(rec.parentSessionId) ?? '',
     // Absent, not '', on a record written before the chain existed: the writer omits what it cannot
     // name, so an old marker reads back exactly as it was written.
     ...(str(rec.rootSessionId) ? { rootSessionId: str(rec.rootSessionId)! } : {}),
-    ...(Array.isArray(rec.chain)
-      ? { chain: rec.chain.filter((c): c is string => typeof c === 'string' && c !== '') }
-      : {}),
+    ...(chain && chain.length > 0 ? { chain } : {}),
+    ...(chainSessions && chainSessions.length > 0 ? { chainSessions } : {}),
     taskId,
     description,
     role: str(rec.role) ?? 'worker-default',
@@ -93,12 +107,18 @@ export function childDelegation(input: {
   lifecycle: Lifecycle;
 }): DelegationContext {
   const inherited = input.parent ? input.parent.chain ?? [input.parent.role] : [];
+  // S9: the sessions that delegate the child — the chain's identity, root first, ending with the
+  // session doing this spawn. A record from before this existed contributes nothing to hide behind.
+  const inheritedSessions = input.parent?.chainSessions ?? [];
   const root = input.parent ? input.parent.rootSessionId || input.parent.parentSessionId : input.parentSessionId;
   return {
     parentPaneId: input.parentPaneId,
     parentSessionId: input.parentSessionId,
     ...(root ? { rootSessionId: root } : {}),
     chain: [...inherited, input.role],
+    ...(input.parentSessionId
+      ? { chainSessions: [...inheritedSessions, input.parentSessionId] }
+      : inheritedSessions.length > 0 ? { chainSessions: [...inheritedSessions] } : {}),
     taskId: input.taskId,
     description: input.description,
     role: input.role,
