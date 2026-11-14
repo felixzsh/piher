@@ -403,6 +403,13 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
     sessionRoot: root,
     port,
     getSessionId: () => '',
+    // S4/S8: the mounted process holds a delegating role (the shipped root declares `delegate: {}`)
+    // and resolves role names at its own base, exactly as index.ts provides them. A test that wants a
+    // narrower caller or a different base says so through `deps`.
+    getSelfManifest: () => ({
+      role: 'master', tools: ['subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
+    }),
+    getRoleBase: () => process.cwd(),
     terminalState: { activePaneIds: () => new Set<string>() },
     ...(opts.tasks?.length ? { initialTasks: opts.tasks } : {}),
     ...opts.deps,

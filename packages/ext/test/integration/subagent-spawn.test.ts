@@ -501,7 +501,7 @@ interface WorkerEnv {
  * hands out p2, p3, … for multi-worker tests. */
 async function withWorkerEnv(
   fn: (env: WorkerEnv) => Promise<void>,
-  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean } = {},
+  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean; deps?: Record<string, unknown> } = {},
 ): Promise<void> {
   const home = new TempHome('piher-spawn-home-');
   const cwd = mkdtempSync(join(tmpdir(), 'piher-spawn-cwd-'));
@@ -717,18 +717,21 @@ async function withWorkerEnv(
   const mount = async (): Promise<void> => {
     const mounted = await mountSubagent({
       client: clientOpts,
-      ...((sessionPath || opts.policy || opts.brokenSessionRoot)
-        ? {
-          deps: {
+      deps: {
+        // S8: role names resolve at this workspace, the base a spawn records and hands its child.
+        getRoleBase: () => cwd,
+        ...((sessionPath || opts.policy || opts.brokenSessionRoot)
+          ? {
             ...(sessionPath ? { getSessionFile: () => sessionPath, getCwd: () => cwd } : {}),
             ...(opts.policy ? { policy: opts.policy } : {}),
             // A session root that refuses to take a scope: no settlement watch can be armed.
             ...(opts.brokenSessionRoot
               ? { sessionRoot: { plugin: () => { throw new Error('the session root is gone'); } } as never }
               : {}),
-          },
-        }
-        : {}),
+          }
+          : {}),
+        ...opts.deps,
+      },
     });
     env.pi = mounted.pi;
     env.port = mounted.port;
@@ -1119,6 +1122,76 @@ test('revive: a role file nobody can read refuses the revive, naming the file an
     assert.equal(env.retired.length, 0, 'and nothing had to be retired');
     assert.equal(readTaskRecord(env.cwd, taskId)?.gen.paneId, paneId, 'the row still points at its last generation');
   });
+});
+
+test('spawn: the edge is the caller’s own declaration, and roles resolve at the process’s own base (S4, S8)', async () => {
+  // S4's authority lives in the caller's composed manifest, so the test holds the one the process
+  // carries and changes it between calls, exactly as a mid-session switch would.
+  const held: { self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools?: 'allow' | 'deny'; delegate?: { spawn?: string[] } }; base: string } = {
+    self: { role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
+    base: '',
+  };
+  const previousHome = process.env.HOME;
+  process.env.HOME = mkdtempSync(join(tmpdir(), 'piher-edge-home-'));
+  try {
+    await withWorkerEnv(async (env) => {
+      env.parkPollers();
+      // S8: the catalog lives at the base this process was started with — not at the checkout a worker
+      // is placed in, which is where the spawner used to look.
+      const base = mkdtempSync(join(tmpdir(), 'piher-role-base-'));
+      held.base = base;
+      const rolesDir = join(base, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
+        role: 'project-owner', version: '1.0.0',
+        manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
+      }));
+      writeFileSync(join(rolesDir, 'tech-lead.json'), JSON.stringify({
+        role: 'tech-lead', version: '1.0.0',
+        manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['worker-default'] } },
+      }));
+      writeFileSync(join(rolesDir, 'reviewer.json'), JSON.stringify({
+        role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
+      }));
+
+      // S4: a target the caller's file does not name is refused — before any pane exists — and the
+      // refusal names the caller, the target and the entry that was read.
+      const refused = await runSubagentRejects(env.pi, { description: 'not mine', prompt: PROMPT, role: 'reviewer' }, env.cwd);
+      assert.match(refused, /role "project-owner" may not spawn "reviewer"/, 'caller and target');
+      assert.match(refused, /`delegate\.spawn` entry \(read from /, 'and the entry the decision came from');
+      assert.ok(refused.includes(join(rolesDir, 'project-owner.json')), `the caller's file is named: ${refused}`);
+      assert.match(refused, /names tech-lead/, 'what it does authorize');
+      assert.equal(env.spawnEnvs.length, 0, 'no pane was made for a refused edge');
+
+      // The listed target goes through, at the process's base, and the row records that base.
+      const spawned = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 1);
+      const taskId = spawned.details?.taskId as string;
+      assert.equal(readTaskRecord(env.cwd, taskId)?.roleBase, base, 'the row records the base it composed at');
+      assert.equal(env.spawnEnvs[0]!.PIHER_ROLE_BASE, base, 'and hands the child the same one');
+      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1', 'the child may delegate: its own file says so');
+      const carried = JSON.parse(env.spawnEnvs[0]!.PIHER_ROLE_MANIFEST!) as { role?: string; delegate?: unknown };
+      assert.equal(carried.role, 'tech-lead');
+      assert.deepEqual(carried.delegate, { spawn: ['worker-default'] },
+        'the edge the child will be allowed to cross travels with its role (S1, S4)');
+
+      // One catalog: `help` lists the same profiles the spawn composes from, at that same base.
+      const help = await runSubagent(env.pi, { action: 'help' }, env.cwd);
+      const listed = help.content[0]!.text;
+      assert.match(listed, /- tech-lead —/, `the base catalog is the one help prints: ${listed.slice(0, 400)}`);
+      assert.match(listed, /- reviewer —/, 'including the target the edge did not name');
+
+      // A caller that declares nothing spawns nothing, whatever its tools allow (S4, S2).
+      held.self = { role: 'reviewer', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny' };
+      const nothing = await runSubagentRejects(env.pi, { description: 'no right', prompt: PROMPT, role: 'reviewer' }, env.cwd);
+      assert.match(nothing, /role "reviewer" may not spawn "reviewer"/);
+      assert.match(nothing, /no `delegate` is declared in its manifest/, 'tools are not an edge');
+      assert.equal(env.spawnEnvs.length, 1, 'and still no second pane');
+    }, { deps: { getRoleBase: () => held.base, getSelfManifest: () => held.self as never } });
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
 });
 
 test('P3: a send steers a worker that is mid-turn, and the result reports the delivery', async (t) => {

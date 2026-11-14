@@ -64,7 +64,7 @@
             }
           },
           "additionalProperties": false,
-          "description": "Present = this role delegates (it mounts the master tree) and may be a child at the same time; absent = a worker. Separate from `rules`, which grants tools, never the right to spawn"
+          "description": "Present = this role delegates (it mounts the master tree) and may be a child at the same time; absent = a worker. Separate from `rules`, which grants tools, never the right to spawn. A declaration contradicting the file is refused at load, naming both keys: a rule denying `subagent`, `subagent` absent from `tools`, or a `one-shot` lifetime. A `spawn` entry no catalog layer resolves, or a cycle across role files, is refused when the role loads, naming the file and the entry."
         }
       },
       "required": ["tools"],

@@ -136,6 +136,40 @@ test('index delegating child: the master tree and the worker surface at once, by
   }
 });
 
+/* ── S13 holds at every level: the fact is the declaration, never the depth ── */
+
+test('index mount surface: two roles deep, the second fact still decides the mount and not the depth (S13)', async (t) => {
+  // This pane sits at level 3: `project-owner` spawned `tech-lead` spawned it.
+  const delegation = JSON.stringify({
+    parentPaneId: 't1', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
+    chain: ['project-owner', 'tech-lead'], taskId: 'task-deep', description: 'own a project',
+    role: 'tech-lead', lifecycle: 'persistent',
+  });
+  const cases = [
+    { what: 'a worker two levels down', delegate: false, mounts: false },
+    { what: 'a delegating role two levels down', delegate: true, mounts: true },
+  ];
+  for (const c of cases) await t.test(c.what, withCleanup(async (cleanup) => {
+    const pi = await mountIndex(cleanup, 'core-worker', {
+      PIHER_DELEGATE: c.delegate ? '1' : undefined,
+      PIHER_DELEGATION: delegation,
+      HC_TERMINAL_ID: 't3',
+      PIHER_ROLE_MANIFEST: JSON.stringify({
+        role: 'tech-lead', version: '1.0.0', tools: ['read', 'subagent'],
+        permissions: { '*': 'allow' }, unknownTools: 'allow',
+        ...(c.delegate ? { delegate: {} } : {}),
+      }),
+    });
+    try {
+      // Absent, not refused: a worker's own process never registers the tool it may not use.
+      assert.equal(pi.tools.has('subagent'), c.mounts, c.what);
+      assert.equal(pi.tools.has('bg_job'), c.mounts, 'and the rest of the master surface follows it');
+    } finally {
+      await fire(pi, 'session_shutdown');
+    }
+  }));
+});
+
 /* ── the middle level's own settlement delivery (S10/S11) ──────── */
 
 test('delegating child: its worker\'s settlement arrives in its own turn, not only in the root\'s (S10/S11)', withCleanup(async (cleanup) => {

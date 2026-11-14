@@ -40,22 +40,108 @@ test('validateRoleManifest: a good profile passes and keeps every field; omitted
 });
 
 test('validateRoleManifest: `delegate` is the one key that makes a role delegating (S1, S3)', () => {
+  // A delegating role mounts the master tree, so S7 requires it to be able to use it: the target
+  // manifest below carries `subagent` in `tools` and allows the rule.
+  const OWNER = { ...READONLY, manifest: { ...READONLY.manifest, tools: [...READONLY.manifest.tools, 'subagent'], rules: { ...READONLY.manifest.rules, subagent: 'allow' } } };
   // `"delegate": {}` — every role the catalog resolves is a legal target (S3).
-  const flat = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, delegate: {} } });
+  const flat = validateRoleManifest({ ...OWNER, manifest: { ...OWNER.manifest, delegate: {} } });
   assert.equal(flat.ok, true, JSON.stringify(flat.ok ? [] : flat.issues));
   if (flat.ok) assert.deepEqual(flat.value.manifest.delegate, {}, 'an empty declaration is a declaration');
 
   const named = validateRoleManifest({
-    ...READONLY,
-    manifest: { ...READONLY.manifest, delegate: { spawn: ['tech-lead', 'reviewer'] } },
+    ...OWNER,
+    manifest: { ...OWNER.manifest, delegate: { spawn: ['tech-lead', 'reviewer'] } },
   });
   assert.equal(named.ok, true, JSON.stringify(named.ok ? [] : named.issues));
   if (named.ok) assert.deepEqual(named.value.manifest.delegate, { spawn: ['tech-lead', 'reviewer'] });
 
   // Absent means worker: nothing else in the manifest can grant the right to spawn.
-  const absent = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, rules: { '*': 'allow' } } });
+  const absent = validateRoleManifest({ ...OWNER, manifest: { ...OWNER.manifest, rules: { '*': 'allow' } } });
   assert.equal(absent.ok, true);
   if (absent.ok) assert.equal(absent.value.manifest.delegate, undefined, 'rules never delegate');
+});
+
+test('the graph is refused when a role loads: an unresolved edge names its file and entry, and a cycle names its path (S5)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('graph-home').path);
+  const ws = cleanup.tempDir('graph-ws').path;
+  const rolesDir = join(ws, '.piher', 'roles');
+  await mkdir(rolesDir, { recursive: true });
+  await writeFile(join(rolesDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead', 'ghost'] } },
+  }));
+  await writeFile(join(rolesDir, 'tech-lead.json'), JSON.stringify({
+    role: 'tech-lead', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+  }));
+  await writeFile(join(rolesDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+  await writeFile(join(rolesDir, 'a.json'), JSON.stringify({
+    role: 'a', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['b'] } },
+  }));
+  await writeFile(join(rolesDir, 'b.json'), JSON.stringify({
+    role: 'b', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['a'] } },
+  }));
+  await writeFile(join(rolesDir, 'half-broken.json'), '{not json');
+
+  assert.throws(() => composeForRole('project-owner', [], { loadRoleOpts: { baseDir: ws } }), (e: unknown) => {
+    const message = (e as Error).message;
+    return e instanceof ManifestError && e.code === 'INVALID_ROLE_CONFIG'
+      && message.includes(join(rolesDir, 'project-owner.json')) && message.includes('"ghost"');
+  }, 'the edge names the file and the entry, before a pane could be made');
+
+  assert.throws(() => composeForRole('a', [], { loadRoleOpts: { baseDir: ws } }), (e: unknown) => {
+    const message = (e as Error).message;
+    return e instanceof ManifestError && /a → b → a/.test(message) && /cycle/.test(message);
+  }, 'a cycle across files is a load fault, with its path');
+
+  // Only the branch that names the fault stops: tech-lead's own closure is clean, and the shipped
+  // root's open declaration names nothing at all — so no user file, broken or not, can stop a boot.
+  const lead = composeForRole('tech-lead', [], { loadRoleOpts: { baseDir: ws } });
+  assert.deepEqual(lead.role.manifest.delegate, { spawn: ['reviewer'] });
+  const root = composeForRole('master', [], { loadRoleOpts: { baseDir: ws, builtinDirect: true } });
+  assert.equal(root.role.role, 'master', 'the root loads beside a broken catalog');
+}));
+
+test('validateRoleManifest: the three contradictions of S7 are refused, each naming both keys', () => {
+  const base = { role: 'project-owner', version: '1.0.0' };
+  const cases: Array<{ what: string; manifest: Record<string, unknown>; other: Record<string, unknown>; otherKey: RegExp }> = [
+    {
+      what: 'a rule denies subagent',
+      manifest: { tools: ['read', 'subagent'], rules: { subagent: 'deny' }, delegate: {} },
+      other: {},
+      otherKey: /manifest\.rules\.subagent/,
+    },
+    {
+      what: 'the `*` rule denies subagent',
+      manifest: { tools: ['read', 'subagent'], rules: { '*': 'deny' }, delegate: {} },
+      other: {},
+      otherKey: /manifest\.rules\["\*"\]/,
+    },
+    {
+      what: 'subagent is absent from tools',
+      manifest: { tools: ['read'], delegate: {} },
+      other: {},
+      otherKey: /manifest\.tools/,
+    },
+    {
+      what: 'the lifetime is one-shot',
+      manifest: { tools: ['read', 'subagent'], delegate: {} },
+      other: { lifecycle: 'one-shot' },
+      otherKey: /lifecycle/,
+    },
+  ];
+  for (const c of cases) {
+    const result = validateRoleManifest({ ...base, ...c.other, manifest: c.manifest });
+    assert.equal(result.ok, false, `${c.what}: the contradiction must be refused at load`);
+    if (result.ok) continue;
+    const issues = result.issues.join(' | ');
+    assert.match(issues, /manifest\.delegate/, `${c.what}: the declaration is named`);
+    assert.match(issues, c.otherKey, `${c.what}: and so is the key it contradicts (${issues})`);
+  }
+  // The declaration is only contradictory WITH those keys: without it the same file is a fine worker.
+  assert.equal(validateRoleManifest({ ...base, lifecycle: 'one-shot', manifest: { tools: ['read'], rules: { subagent: 'deny' } } }).ok,
+    true, 'a worker may be one-shot and may deny subagent');
 });
 
 test('the shipped root role declares `delegate`, and an untouched catalog still spawns workers', () => {
@@ -289,6 +375,10 @@ test('toRuntimeManifest: one projection from a composed profile to the runtime s
   assert.equal(runtime.unknownTools, composed.manifest.unknownTools);
   assert.equal(runtime.guidelines, undefined, 'master ships no guidelines');
   assert.equal(runtime.instructions, undefined, 'master ships no instructions');
+  // S1/S4: the declaration travels with the role the process holds, so a child carries its own edge.
+  assert.deepEqual(runtime.delegate, {}, 'the root carries the declaration it was composed from');
+  const worker = toRuntimeManifest(composeForRole('worker-default', [], { loadRoleOpts: { builtinDirect: true } }));
+  assert.equal(worker.delegate, undefined, 'and a worker carries none: absence is the fact');
 });
 
 test('role text: guidelines and instructions both reach the runtime shape, and instructions never leaves it', () => {
@@ -358,6 +448,19 @@ test('parseRuntimeManifest: malformed env is null (fail-open), garbage stance de
   const garbage = parseRuntimeManifest(JSON.stringify({ role: 'w', tools: ['bash'], permissions: {}, unknownTools: 'maybe' }));
   assert.equal(garbage?.unknownTools, 'deny'); assert.equal(planToolGate('muse_deep_think', garbage).kind, 'deny');
   assert.deepEqual(parseRuntimeManifest(JSON.stringify({ role: 'w', tools: [], guidelines: [' ok ', 7, ''] }))?.guidelines, [' ok ']);
+
+  // S4: the declaration is sanitized on the way in, so an env value can never authorize an edge with
+  // a shape no role file could have written — and a list nothing valid survives widens nothing.
+  const declared = parseRuntimeManifest(JSON.stringify({
+    role: 'w', tools: ['read'], permissions: {}, delegate: { spawn: ['tech-lead', 'Tech Lead', 'tech-lead'] },
+  }));
+  assert.deepEqual(declared?.delegate, { spawn: ['tech-lead'] }, 'role names only, deduped');
+  assert.deepEqual(parseRuntimeManifest(JSON.stringify({ role: 'w', tools: ['read'], delegate: {} }))?.delegate, {},
+    'an open declaration is a shape of its own');
+  for (const raw of [true, 'yes', { spawn: 'tech-lead' }, { spawn: ['Tech Lead'] }, { spwan: ['a'] }, null]) {
+    assert.equal(parseRuntimeManifest(JSON.stringify({ role: 'w', tools: ['read'], delegate: raw }))?.delegate, undefined,
+      `delegate ${JSON.stringify(raw)} grants nothing`);
+  }
 });
 
 /* ── role-state: replay, change-only writes, switch planning ───────── */
@@ -390,7 +493,7 @@ test('replay: malformed fields fall back to defaults and feed manifestFromRecord
   assert.equal(manifestFromRecord(empty).guidelines, undefined);
 });
 
-test('roleRecordDiffers: writes the anchor once, then only when role or tools changed', () => {
+test('roleRecordDiffers: writes the anchor once, then only when role, tools or the declaration changed', () => {
   const state = initialRoleState(WORKER_STATE_MANIFEST);
   const record = (over: Partial<RoleManifestRecord> = {}): RoleManifestRecord => ({ version: 1 as const, role: 'worker-default', tools: [...WORKER_STATE_MANIFEST.tools], permissions: {}, unknownTools: 'deny' as const, ...over });
   const cases: Array<[string, RoleManifestRecord | null, boolean]> = [
@@ -401,6 +504,26 @@ test('roleRecordDiffers: writes the anchor once, then only when role or tools ch
   ];
   for (const [what, rec, expect] of cases) assert.equal(roleRecordDiffers(rec, state), expect, what);
   assert.equal(roleRecordDiffers(record(), initialRoleState(null)), false, 'unarmed sessions never write');
+});
+
+test('replay: the declaration rides the record, so a replayed role keeps the edges it was given (S4)', () => {
+  const entry = (delegate?: unknown): unknown => ({
+    type: 'custom', customType: 'piher.role-manifest',
+    data: { version: 1, role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, ...(delegate ? { delegate } : {}) },
+  });
+  const rec = latestRoleManifestRecord([entry({ spawn: ['tech-lead'] })]);
+  assert.deepEqual(rec?.delegate, { spawn: ['tech-lead'] });
+  assert.deepEqual(manifestFromRecord(rec!).delegate, { spawn: ['tech-lead'] }, 'the replayed role carries its edges');
+
+  // A record written before the key existed carries none — replay must not invent one.
+  const old = latestRoleManifestRecord([entry()]);
+  assert.equal(old?.delegate, undefined);
+  assert.equal(manifestFromRecord(old!).delegate, undefined);
+
+  // The declaration is part of what the anchor records: a changed one rewrites it on the next sync.
+  const state = initialRoleState({ role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, delegate: {} });
+  assert.equal(roleRecordDiffers(rec!, state), true, 'the anchor follows the declaration');
+  assert.equal(roleRecordDiffers(rec!, initialRoleState({ ...state.manifest!, delegate: { spawn: ['tech-lead'] } })), false);
 });
 
 test('planRoleSwitch: widening is "the target adds a tool", diffs are both directions', () => {
@@ -530,10 +653,11 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   await mkdir(userDir, { recursive: true });
   await writeFile(join(wsDir, 'worker.json'), JSON.stringify({ role: 'worker', version: '1.0.0', description: 'worker role', manifest: { tools: ['read'] } }));
   // Every role this session may switch INTO declares `delegate`: the runtime below mounts a master
-  // tree, and a switch that contradicted that mount is refused (see the mount-guard test).
-  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read'], delegate: {} } }));
-  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read'], delegate: {} } }));
-  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read'], delegate: {} } }));
+  // tree, and a switch that contradicted that mount is refused (see the mount-guard test). Each also
+  // carries `subagent`: a role that mounts the tree and cannot use it is refused at load (S7).
+  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
+  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
+  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read', 'subagent'], delegate: {} } }));
 
   const { runtime, sections } = await mountRoleRuntime({ mountsMaster: true, ws });
   const first = (await sections())['piher-roles'];
@@ -635,6 +759,46 @@ test('/piher-role offers exactly the names its own guard accepts (S1, S2, S10)',
   assert.match(bare, /Available: bounds-worker, worker-default/, `the worker menu: ${bare}`);
   assert.doesNotMatch(bare, /project-owner/, 'a delegating role is not offered to a process with no tree');
   assert.doesNotMatch(bare, /\bmaster\b/, 'nor the reserved root role');
+}));
+
+test('/piher-role reports the depth the catalog declares, measured from its files (S6)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-depth').path);
+  const ws = cleanup.tempDir('catalog-ws-depth').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  // A chain written down in three files, and one file whose declaration names nobody. Nothing in the
+  // code knows this catalog: the number below is measured, which is the whole promise of S5/S6.
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
+  }));
+  await writeFile(join(wsDir, 'tech-lead.json'), JSON.stringify({
+    role: 'tech-lead', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+  }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
+    role: 'ghostly', version: '1.0.0',
+    manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
+  }));
+
+  const read = async (mountsMaster: boolean): Promise<string> => {
+    const { pi } = await mountRoleRuntime({ mountsMaster, ws });
+    const seen: string[] = [];
+    await pi.commands.get('piher-role')!.handler!('', { ui: { notify: (text: string) => { seen.push(text); } } });
+    assert.equal(seen.length, 1);
+    return seen[0]!;
+  };
+  const mounted = await read(true);
+  assert.match(mounted, /Depth: 3 roles declared — project-owner → tech-lead → reviewer/,
+    `the declared chain, its length and its path: ${mounted}`);
+  assert.match(mounted, /master declares `delegate: \{\}`, so what it starts is decided at spawn/,
+    'the open declaration is stated instead of counted');
+  assert.match(mounted, /1 role\(s\) could not be counted/, 'a declaration naming nobody is counted out loud');
+
+  // A process that spawns nothing has no use for depth, and is told nothing about it.
+  assert.doesNotMatch(await read(false), /Depth:/, 'the worker surface stays what it was');
 }));
 
 test('replay guard: a replayed role record never contradicts the mounted tree (S1, S2, S10)', withCleanup(async (cleanup) => {

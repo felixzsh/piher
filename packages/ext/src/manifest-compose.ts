@@ -4,7 +4,8 @@
  */
 import type { PermissionAction, RoleManifest, UnknownToolStance } from './role-manifest.ts';
 import type { RuntimeRoleManifest } from './tool-gate.ts';
-import { loadRoleConfig } from './role-loader.ts';
+import { loadRoleConfig, roleFile } from './role-loader.ts';
+import { planRoleGraph, type RoleGraphRead } from './role-graph.ts';
 
 export interface ManifestSources {
   roleBaseline: readonly string[];
@@ -79,6 +80,7 @@ export function composeForRole(
 ): ComposedForRole {
   const load = opts?.loadRole ?? loadRoleConfig;
   const role = load(roleName, opts?.loadRoleOpts);
+  assertRoleGraph(role, load, opts?.loadRoleOpts);
   const manifest = composeManifest({
     roleBaseline: role.manifest.tools,
     modelSuggested,
@@ -86,6 +88,34 @@ export function composeForRole(
     unknownTools: role.manifest.unknownTools,
   });
   return { role, manifest };
+}
+
+/**
+ * S5: the graph a role's declaration reaches is refused when that role LOADS — the spawn, the switch
+ * and the revive all compose through here, so none of them can carry a catalog the files contradict.
+ * Only the closure reachable from this role is walked: a bare `composeForRole` never validates the
+ * whole catalog, which is why a broken file nobody names still stops nothing.
+ */
+function assertRoleGraph(
+  role: RoleManifest,
+  load: typeof loadRoleConfig,
+  loadOpts: Parameters<typeof loadRoleConfig>[1],
+): void {
+  const fileOf = load === loadRoleConfig
+    ? (name: string): string | null => roleFile(name, loadOpts)
+    : (): string | null => null; // a test-injected loader reads no files, so nothing may claim a path for it
+  const graph = planRoleGraph({
+    manifest: role,
+    file: fileOf(role.role),
+    read: (name): RoleGraphRead => {
+      try {
+        return { ok: true, manifest: load(name, loadOpts) };
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+    },
+  });
+  if (graph.kind === 'error') throw new ManifestError('INVALID_ROLE_CONFIG', graph.message);
 }
 
 /** Project a composed profile onto the runtime shape — the one place role-file fields become runtime fields. */
@@ -99,6 +129,9 @@ export function toRuntimeManifest(composed: ComposedForRole): RuntimeRoleManifes
     unknownTools: manifest.unknownTools,
     ...(role.guidelines?.length ? { guidelines: role.guidelines } : {}),
     ...(role.instructions ? { instructions: role.instructions } : {}),
+    // S1/S4: the declaration is part of the role the process holds, so a child carries its own edge
+    // and a mid-session edit of the file cannot silently change what it may spawn.
+    ...(role.manifest.delegate ? { delegate: role.manifest.delegate } : {}),
   };
 }
 

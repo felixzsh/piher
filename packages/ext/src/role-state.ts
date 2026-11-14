@@ -5,6 +5,7 @@
  * `piher.role-manifest` entry and planning the active-set transition.
  */
 import type { PermissionAction, UnknownToolStance } from './role-manifest.ts';
+import { sanitizeDelegateDeclaration } from './role-manifest.ts';
 import type { RuntimeRoleManifest } from './tool-gate.ts';
 import { filterToolsByStance } from './tool-gate.ts';
 
@@ -53,6 +54,9 @@ export function latestRoleManifestRecord(entries: readonly unknown[]): RoleManif
       ? data.guidelines.filter((g): g is string => typeof g === 'string')
       : [];
     const rawPermissions = data.permissions;
+    // S4: the declaration the session held rides the record too, so a replayed role keeps exactly the
+    // edges it was switched into — a role file edited since cannot widen or narrow it silently.
+    const delegate = sanitizeDelegateDeclaration(data.delegate);
     found = {
       version: 1,
       role: data.role,
@@ -64,6 +68,7 @@ export function latestRoleManifestRecord(entries: readonly unknown[]): RoleManif
           : {},
       unknownTools: data.unknownTools === 'allow' ? 'allow' : 'deny',
       guidelines: guidelines.length > 0 ? guidelines : undefined,
+      ...(delegate ? { delegate } : {}),
       origin: data.origin === 'switch' ? 'switch' : undefined,
       switchedBy: typeof data.switchedBy === 'string' ? data.switchedBy : undefined,
       ts: typeof data.ts === 'number' ? data.ts : undefined,
@@ -80,6 +85,7 @@ export function manifestFromRecord(rec: RoleManifestRecord): RuntimeRoleManifest
     permissions: rec.permissions,
     unknownTools: rec.unknownTools,
     ...(rec.guidelines && rec.guidelines.length > 0 ? { guidelines: rec.guidelines } : {}),
+    ...(rec.delegate ? { delegate: rec.delegate } : {}),
   };
 }
 
@@ -88,7 +94,9 @@ export function roleRecordDiffers(rec: RoleManifestRecord | null, state: RoleSta
   const m = state.manifest;
   if (!m) return false;
   if (!rec) return true;
-  return rec.role !== m.role || JSON.stringify(rec.tools) !== JSON.stringify(m.tools);
+  return rec.role !== m.role
+    || JSON.stringify(rec.tools) !== JSON.stringify(m.tools)
+    || JSON.stringify(rec.delegate ?? null) !== JSON.stringify(m.delegate ?? null);
 }
 
 /** Switch plan: widening (needs human confirm when driven by /piher-role) + diff summary. */

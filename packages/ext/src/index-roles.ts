@@ -19,6 +19,7 @@ import {
 } from './role-state.ts';
 import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig } from './role-loader.ts';
 import { catalogEntries, catalogSearchDirs, renderRoleCatalog } from './role-catalog.ts';
+import { describeCatalogDepth, planCatalogDepth, type RoleGraphRead } from './role-graph.ts';
 import { ROLE_MANIFEST_CUSTOM_TYPE } from './renderers.ts';
 
 /**
@@ -70,17 +71,26 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     }
     return catalog;
   }
-  /** Does this role's file declare `delegate`? null when the file cannot be read at all. The one
-   *  reader behind the sanitized menu, the switch guard and the replay guard, so none of the three
-   *  can disagree with another about what a role declares. */
-  function roleDeclaresDelegate(name: string): boolean | null {
+  /** Read one role's file at this process's base — the single reader behind the sanitized menu, the
+   *  switch guard, the replay guard and the depth line, so none of them can disagree with another
+   *  about what a role declares. */
+  function readRole(name: string): RoleGraphRead {
     try {
-      const builtin = RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {};
-      const opts = { baseDir: roleBase, ...builtin };
-      return loadRoleConfig(name, opts).manifest.delegate !== undefined;
-    } catch {
-      return null;
+      const opts = { baseDir: roleBase, ...(RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {}) };
+      return { ok: true, manifest: loadRoleConfig(name, opts) };
+    } catch (err) {
+      return { ok: false, reason: (err as Error).message.split('\n')[0] ?? 'unreadable role file' };
     }
+  }
+  /** Does this role's file declare `delegate`? null when the file cannot be read at all. */
+  function roleDeclaresDelegate(name: string): boolean | null {
+    const read = readRole(name);
+    return read.ok === false ? null : read.manifest.manifest.delegate !== undefined;
+  }
+  /** S6: the depth this catalog declares, measured from its files on the call that asks — the number
+   *  a person reads before anything spawns, never a constant in the code. */
+  function catalogDepthLine(names: readonly string[]): string {
+    return describeCatalogDepth(planCatalogDepth(names, readRole));
   }
 
   /**
@@ -129,6 +139,7 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
           permissions: m.permissions,
           unknownTools: m.unknownTools ?? 'deny',
           ...(m.guidelines?.length ? { guidelines: m.guidelines } : {}),
+          ...(m.delegate ? { delegate: m.delegate } : {}),
           ...(roleState.origin === 'switch'
             ? { origin: 'switch' as const, switchedBy: roleState.switchedBy ?? undefined }
             : {}),
@@ -205,6 +216,7 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         permissions: next.permissions,
         unknownTools: next.unknownTools ?? 'deny',
         ...(next.guidelines?.length ? { guidelines: next.guidelines } : {}),
+        ...(next.delegate ? { delegate: next.delegate } : {}),
         origin: 'switch' as const,
         switchedBy: 'human',
         ts: Date.now(),
@@ -255,12 +267,16 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         // switch into is not advertised, and the count says why the list looks short.
         const available = switchableRoleNames(d.mountsMaster, all, roleDeclaresDelegate);
         const hidden = all.length - available.length;
+        // S6: the depth the catalog declares, measured from its files right here — only a process that
+        // can spawn has a use for it, and only here can it be read before anything spawns.
+        const depth = d.mountsMaster ? `\n${catalogDepthLine(all)}` : '';
         notify(
           `Current role: ${current.role} (origin: ${roleState.origin}). Available: `
           + `${available.join(', ') || '(none)'}`
           + `${hidden > 0
             ? ` (${hidden} hidden: their \`delegate\` cannot be matched to this process's delegation)`
-            : ''}`,
+            : ''}`
+          + depth,
           'info',
         );
         return;

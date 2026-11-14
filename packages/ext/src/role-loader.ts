@@ -27,6 +27,15 @@ export function workspaceRolesDir(baseDir?: string): string {
 
 export const RESERVED_ROLE_NAMES: readonly string[] = ['master', 'worker-default'];
 
+/**
+ * The base this process resolves role names against (S8): what `/piher-role` reads, what a spawn
+ * composes at, and what that spawn hands its child as `PIHER_ROLE_BASE`. One expression, one answer —
+ * a child inherits the base it was started with instead of inventing the one it happens to sit in.
+ */
+export function roleBaseFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PIHER_ROLE_BASE || process.cwd();
+}
+
 const ROLE_NAME_RE = /^[a-z0-9-]+$/;
 
 export class RoleLoaderError extends Error {
@@ -96,6 +105,23 @@ export function listRoleNames(baseDir?: string, userDir?: string): string[] {
     }
   }
   return [...names].sort();
+}
+
+/**
+ * The file `loadRoleConfig` would read for `name` — the same one-layer search, without parsing it
+ * twice. Text that has to name the entry a user must fix (a graph fault, an unauthorized spawn) reads
+ * the path here instead of listing directories and hoping.
+ */
+export function roleFile(name: string, opts?: LoadRoleOptions): string | null {
+  if (typeof name !== 'string' || !ROLE_NAME_RE.test(name)) return null;
+  const fileName = `${name}.json`;
+  let layers = roleLayers({ baseDir: opts?.baseDir, userDir: opts?.userDir });
+  if (opts?.builtinDirect && RESERVED_ROLE_NAMES.includes(name)) layers = layers.slice(2);
+  const layerRead = opts?.layerRead ?? defaultLayerRead;
+  for (const layer of layers) {
+    if (layerRead(layer.dir, fileName) != null) return resolve(layer.dir, fileName);
+  }
+  return null;
 }
 
 export function loadRoleConfig(name: string, opts?: LoadRoleOptions): RoleManifest {

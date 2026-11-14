@@ -130,7 +130,7 @@ when to reach for them.
 
 | Command | Purpose |
 |---|---|
-| `/piher-role` | Without arguments: the current role and the names a switch can actually accept — a role whose `delegate` disagrees with what this process mounts is not offered, and the line says how many it left out. `/piher-role <name>` switches mid-session (widening beyond the current toolset asks for confirmation; a switch that contradicts the mount is refused) |
+| `/piher-role` | Without arguments: the current role, the names a switch can actually accept, and the depth the catalog declares — a role whose `delegate` disagrees with what this process mounts is not offered, and the line says how many it left out. `/piher-role <name>` switches mid-session (widening beyond the current toolset asks for confirmation; a switch that contradicts the mount is refused, in both directions: a process that mounts the tree cannot become a non-delegating role, and a process without one cannot become a delegating role) |
 | `/piher-config` | Read-only configuration guide: the plane index, `show [roles\|env\|all]` with effective value and source, `check`, `doc` |
 | `/piher-locks` | Write locks held by this pane and by live panes — the human view of the `piher.lock.<hash>` labels |
 
@@ -147,6 +147,18 @@ owes its own settlement to its spawner, which is why depth is what the catalog d
 constant. `"delegate": {}` accepts any role the catalog resolves; `"delegate": { "spawn": ["reviewer"] }`
 narrows that to the roles it names. A role with no `delegate` key is a worker, unchanged: no
 `subagent` tool at all, no tree, same brief, same settlement.
+
+The caller's own file authorizes the edge: a `spawn` whose `role` the caller's `delegate` does not
+name is refused, and the refusal names the caller, the target and the file it read. `rules` grants
+tools, never an edge. A spawn composes roles at the base this process was started with and hands it to
+the child, so a role name means the same thing at every depth.
+
+Two graph faults and three contradictions are refused when a role **loads**, each naming the file and
+the entry: a `delegate.spawn` entry naming a role no layer resolves, a cycle across role files (its
+path is printed), `delegate` with a rule that denies `subagent`, `delegate` while `subagent` is absent
+from `tools`, and `delegate` on a `one-shot` lifetime. Only the branch being resolved is walked, so a
+broken file nobody names still stops nothing, and the shipped root declares `"delegate": {}` — it
+names nothing, so it never walks into a user catalog at boot.
 
 Layers, in order: `<cwd>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json` → the
 bundled `src/roles/`. `master` and `worker-default` are reserved and read only from the bundle. Names

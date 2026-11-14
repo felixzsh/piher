@@ -27,6 +27,24 @@ export interface DelegateDeclaration {
   readonly spawn?: readonly string[];
 }
 
+/**
+ * The declaration as a runtime shape may carry it (an env-carried manifest, a session record): a
+ * spawn list of role names, `{}` for an open declaration, and nothing at all for anything else. The
+ * sanitizer is the only place an unknown shape becomes a declaration, so a hand-written env or an old
+ * record can never authorize an edge the file format would have refused.
+ */
+export function sanitizeDelegateDeclaration(value: unknown): DelegateDeclaration | undefined {
+  if (!isPlainObject(value)) return undefined;
+  // A key nobody knows is a typo, not an empty declaration: it must never widen an edge.
+  if (Object.keys(value).some((k) => k !== 'spawn')) return undefined;
+  const raw: unknown = value.spawn;
+  if (raw === undefined) return {};
+  if (!Array.isArray(raw)) return undefined;
+  const spawn = [...new Set(raw.filter((n): n is string => typeof n === 'string' && ROLE_NAME_RE.test(n)))];
+  // A list nothing valid survives is NOT an open declaration: garbage must never widen an edge.
+  return spawn.length > 0 ? { spawn } : undefined;
+}
+
 export interface RoleManifest {
   role: string;
   version: string;
@@ -177,13 +195,45 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     }
 
     const tools = m.tools;
-    if (!Array.isArray(tools) || tools.length === 0 || !tools.every((t) => typeof t === 'string' && TOOL_KEY_RE.test(t))) {
+    const toolList = Array.isArray(tools) && tools.every((t) => typeof t === 'string') ? (tools as string[]) : null;
+    if (!toolList || toolList.length === 0 || !toolList.every((t) => TOOL_KEY_RE.test(t))) {
       issues.push('manifest.tools must be a non-empty array of strings (tool names [a-z0-9_-])');
     } else {
       const seen = new Set<string>();
-      for (const t of tools) {
+      for (const t of toolList) {
         if (seen.has(t)) issues.push(`duplicate entry in manifest.tools "${t}"`);
         seen.add(t);
+      }
+    }
+
+    // S7: a declaration and the manifest it lives in must agree, and each disagreement names BOTH
+    // keys — one switch per fact, never a silent precedence. A role that mounts the tree but cannot
+    // use it, or a one-shot that exits while its subtree still runs, is a mistake in the file.
+    if (m.delegate !== undefined) {
+      if (input.lifecycle === 'one-shot') {
+        issues.push(
+          'manifest.delegate and lifecycle contradict each other: a `one-shot` role exits when it '
+          + 'settles, which would leave the subtree it spawned running behind nobody — use ' +
+          '`persistent`, or drop `delegate`',
+        );
+      }
+      if (toolList !== null && toolList.length > 0 && !toolList.includes('subagent')) {
+        issues.push(
+          'manifest.delegate and manifest.tools contradict each other: the role mounts the master '
+          + `tree but "subagent" is not in its tools (${toolList.join(', ')}), so it could not use it — ` +
+          'add "subagent" or drop `delegate`',
+        );
+      }
+      const rules = isPlainObject(m.rules) ? m.rules : null;
+      const denier = rules === null ? null
+        : rules.subagent === 'deny' ? 'rules.subagent'
+          : rules.subagent === undefined && rules['*'] === 'deny' ? 'rules["*"]'
+            : null;
+      if (denier !== null) {
+        issues.push(
+          `manifest.delegate and manifest.${denier} contradict each other: the rule denies "subagent", `
+          + 'so the role would mount a master tree it may never use — allow it or drop `delegate`',
+        );
       }
     }
 

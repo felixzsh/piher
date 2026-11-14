@@ -27,6 +27,7 @@ import { commandDocName } from './report-documents.ts';
 import { clearCommandDocument, planCommandApplication } from './command-documents.ts';
 import { parseRuntimeManifest } from './tool-gate.ts';
 import { planIndexMode } from './index-runtime.ts';
+import { roleBaseFromEnv } from './role-loader.ts';
 import { emptySubagentPortBox, sleepWhileSubsRunningNote } from './subagent-core.ts';
 import { writeWorkerMarker, readWorkerMarker } from './worker-marker.ts';
 import {
@@ -51,7 +52,7 @@ function agentSessionsDir(): string {
 export default async function (pi: ExtensionAPI) {
   const mode = planIndexMode();
   const isSubagent = mode.isSubagent;
-  const roleBase = process.env.PIHER_ROLE_BASE || process.cwd();
+  const roleBase = roleBaseFromEnv();
 
   let sessionId: string = process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? '';
   /** The transcript path pi itself reports for this session, cached at session_start. The settlement
@@ -560,6 +561,10 @@ export default async function (pi: ExtensionAPI) {
       deliverNotice,
       noticePending: notices.noticePending,
       getSessionId: () => sessionId,
+      // S8/S4: the base every role name resolves against, and the composed manifest this process
+      // holds — read live, because a switch replaces it and the edge must follow the role it names.
+      getRoleBase: () => roleBase,
+      getSelfManifest: () => roles.state.manifest,
       // The task view lives beside the transcript; the reported path is authoritative, and the scan by
       // id is only the fallback for a host that reports an id instead of a file.
       getSessionFile: () => ownSessionPath

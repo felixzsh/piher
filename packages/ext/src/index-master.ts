@@ -10,6 +10,7 @@ import bgJobPlugin from './plugins/bg-job.ts';
 import subagentPlugin from './plugins/subagent.ts';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
 import type { SubagentPortBox } from './subagent-core.ts';
+import type { RuntimeRoleManifest } from './tool-gate.ts';
 import type { SettlementCard } from './settlement-card.ts';
 import type { NoticeRow } from './index-notices.ts';
 
@@ -19,6 +20,10 @@ export interface MasterPluginMount {
   env: CoreEnv | null;
   extPath: string;
   port: SubagentPortBox;
+  /** S8: the base a spawn composes its target at and hands the child, the same one `/piher-role` uses. */
+  getRoleBase: () => string;
+  /** S4: this process's own composed manifest — the declaration that authorizes an edge. */
+  getSelfManifest: () => RuntimeRoleManifest | null;
   /** `onAccepted` fires only when pi took the message: the one moment a settlement may be recorded as
    *  delivered (a buffered notice is RAM, and a restarted process has to re-deliver it). */
   deliverNotice: (
@@ -79,6 +84,8 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
     noticePending: m.noticePending,
     getSessionId: m.getSessionId,
     getSessionFile: m.getSessionFile,
+    getRoleBase: m.getRoleBase,
+    getSelfManifest: m.getSelfManifest,
     terminalState: jobDeps.state,
   });
   await loadEntry(sessionRoot, useLoader, './plugins/subagent.ts', subagentPlugin);

@@ -56,6 +56,8 @@ import { composeForRole, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
 import type { Lifecycle } from '../role-manifest.ts';
+import { roleBaseFromEnv } from '../role-loader.ts';
+import { parseRuntimeManifest, type RuntimeRoleManifest } from '../tool-gate.ts';
 import { toolError, ToolError } from '../tool-error.ts';
 import { readTaskPrompt } from '../prompt-store.ts';
 import type { PaneStateSlot } from './bg-job.ts';
@@ -99,6 +101,12 @@ export interface SubagentDeps {
   getSessionId: () => string;
   /** This session's transcript path, for piher's per-session state root; null when it has none. */
   getSessionFile?: () => string | null;
+  /** S8: the base role names resolve against at this process (what `/piher-role` reads and what a
+   *  spawn hands its child). Absent means the process's own `PIHER_ROLE_BASE`, then its cwd. */
+  getRoleBase?: () => string;
+  /** S4: this process's own composed manifest — where a spawn reads the right to delegate. Live, so a
+   *  mid-session switch is answered by the role it switched into. Absent means the env-carried one. */
+  getSelfManifest?: () => RuntimeRoleManifest | null;
   /** Repository the restore reads task records from; the session's own checkout (default: cwd). */
   getCwd?: () => string;
   /** Test seam: tasks the session starts out holding, as a restore would have seeded them. */
@@ -180,7 +188,7 @@ function reviveIdentity(kind: string, recordedBase: string | undefined): {
   const role = kind === 'task' ? 'worker-default' : kind;
   // A row written before the base was recorded has only the process's own: name it, do not pretend
   // it.
-  const baseDir = recordedBase ?? process.env.PIHER_ROLE_BASE ?? process.cwd();
+  const baseDir = recordedBase ?? roleBaseFromEnv();
   try {
     const composed = composeForRole(role, [], { loadRoleOpts: { baseDir } });
     return {
@@ -330,11 +338,20 @@ export default function subagentPlugin(ctx: Context): void {
   };
   const scoped = surface.forModule(import.meta.url);
 
-  /** Every launchable profile, read at call time: workspace roles change without restarting pi. */
-  function roleCatalog(cwd: string): string {
-    const profiles = listRoleNames(cwd, undefined).map((name) => {
+  /** S8/S4: what a spawn reads from THIS process — the base every role name resolves against, and the
+   *  composed manifest that carries the right to delegate. Both are read per call, so a mid-session
+   *  switch is answered by the role the process switched into. */
+  const selfRoleBase = (): string => d.getRoleBase?.() ?? roleBaseFromEnv();
+  const selfManifest = (): RuntimeRoleManifest | null => d.getSelfManifest
+    ? d.getSelfManifest()
+    : parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
+
+  /** Every launchable profile, read at call time: workspace roles change without restarting pi.
+   *  S8: at the process's own base, so `help` lists the same catalog a spawn composes from. */
+  function roleCatalog(roleBase: string): string {
+    const profiles = listRoleNames(roleBase, undefined).map((name) => {
       try {
-        const role = loadRoleConfig(name, { baseDir: cwd });
+        const role = loadRoleConfig(name, { baseDir: roleBase });
         return {
           name,
           description: role.description ?? null,
@@ -1523,6 +1540,8 @@ export default function subagentPlugin(ctx: Context): void {
     spawn,
     poller,
     getSessionId: d.getSessionId,
+    getRoleBase: selfRoleBase,
+    getSelfManifest: selfManifest,
   });
 
   const outputActionDeps = {
@@ -1559,8 +1578,11 @@ export default function subagentPlugin(ctx: Context): void {
     output: (params, toolCtx) => executeSubagentOutput(params, toolCtx, outputActionDeps),
     close: (params, toolCtx) => executeSubagentClose(params, toolCtx),
     help: async (_params, toolCtx) => {
-      const cwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
-      return { content: [{ type: 'text' as const, text: `${SUBAGENT_MANUAL}\n\n${roleCatalog(cwd)}` }], details: {} };
+      void toolCtx;
+      return {
+        content: [{ type: 'text' as const, text: `${SUBAGENT_MANUAL}\n\n${roleCatalog(selfRoleBase())}` }],
+        details: {},
+      };
     },
   };
 

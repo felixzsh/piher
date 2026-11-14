@@ -227,5 +227,11 @@ directory, then piher's builtin roles; it declares model, thinking level, tool a
 guidelines and lifetime, and per-spawn overrides do not exist. Roles are discovered through
 the `piher-roles` prompt section; `/piher-role` lists only the roles a switch from this
 process can accept (a role whose `delegate` disagrees with the mount this process started
-with is refused and therefore not offered), and `/piher-config show all` reports every knob's
-value and its source.
+with is refused and therefore not offered — the restriction runs both ways, so changing it
+costs a restart in the role you want), reports the depth the catalog declares, and
+`/piher-config show all` reports every knob's value and its source.
+
+A `delegate` is what lets a role spawn, and its `delegate.spawn` names which roles: a target it
+does not name is refused at the call, naming the caller, the target and the file it read. A
+declaration that contradicts `tools`, `rules` or `lifecycle`, names a role no layer resolves, or
+forms a cycle across files is refused when the role loads.

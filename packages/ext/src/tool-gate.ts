@@ -3,7 +3,8 @@
  * shape; the file format lives in role-manifest.ts and the composed/persisted shapes derive from it
  * (manifest-compose.ts, role-state.ts).
  */
-import type { PermissionAction, UnknownToolStance } from './role-manifest.ts';
+import type { DelegateDeclaration, PermissionAction, UnknownToolStance } from './role-manifest.ts';
+import { sanitizeDelegateDeclaration } from './role-manifest.ts';
 
 export interface RuntimeRoleManifest {
   role: string;
@@ -16,6 +17,10 @@ export interface RuntimeRoleManifest {
   guidelines?: string[];
   /** Prose injected after the guidelines, in the same `piher-role` section. */
   instructions?: string;
+  /** S1/S4: this role may spawn (present) and which roles it may name (`spawn`). It travels WITH the
+   *  manifest — the spawn env, the session record — so the authority is the role as it was composed
+   *  when this process took it, never a role file re-read mid-session. */
+  delegate?: DelegateDeclaration;
 }
 
 /** Parse the env-carried manifest; malformed input is null (fail-open: no gate) rather than a crash. */
@@ -35,6 +40,8 @@ export function parseRuntimeManifest(envValue: string | undefined): RuntimeRoleM
     if (m.instructions !== undefined && (typeof m.instructions !== 'string' || m.instructions.trim() === '')) {
       m.instructions = undefined;
     }
+    // S4: a declaration nobody wrote is not a declaration — an env value is input, not authority.
+    m.delegate = sanitizeDelegateDeclaration(m.delegate);
     return m;
   } catch {
     return null;

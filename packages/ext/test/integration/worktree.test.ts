@@ -303,6 +303,8 @@ async function withHarness(fn: (h: WtHarness) => Promise<void>): Promise<void> {
       // A spawn whose readiness never arrives must fail fast here; the production default is 90 s and
       // this suite used to wait it out, which is why the run needed --test-force-exit to end.
       policy: { readinessTimeoutMs: 3000 },
+      // S8: role names resolve where the harness writes them, the base a spawn records for its child.
+      getRoleBase: () => repo,
       checkoutIo: new NodeCheckoutIo(),
       checkoutSpace: {
         close: async (id) => {

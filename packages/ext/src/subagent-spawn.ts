@@ -18,6 +18,9 @@ import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
 import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
 import type { Lifecycle } from './role-manifest.ts';
+import { roleBaseFromEnv, roleFile, roleLayers } from './role-loader.ts';
+import { planSpawnEdge } from './role-graph.ts';
+import { parseRuntimeManifest, type RuntimeRoleManifest } from './tool-gate.ts';
 import { runtimePolicy } from './runtime-policy.ts';
 import { toolError } from './tool-error.ts';
 import {
@@ -42,6 +45,18 @@ import type { SessionIo } from './subagent-session.ts';
 import { HRESUME_LABEL, TASK_LABEL, hresumeSessionFile, hresumeReport } from './subagent-session.ts';
 
 const statAsync = promisify(statCb);
+
+/**
+ * Where the caller's declaration was READ — the entry S4's refusal must name, so a user knows which
+ * file to edit. A role resolved from a layer names its file; one that resolves nowhere names the
+ * layers that were searched.
+ */
+function callerSource(role: string, roleBase: string): string {
+  const file = roleFile(role, { baseDir: roleBase });
+  if (file) return `read from ${file}`;
+  const searched = roleLayers({ baseDir: roleBase }).map((layer) => `${layer.dir}/${role}.json`);
+  return `no file for role "${role}" was found; searched ${searched.join(', ')}`;
+}
 
 /* ── git adapter ────────────────────────────────────────────────── */
 
@@ -747,6 +762,10 @@ interface SpawnActionHost {
   poller: Poller;
   /** Master session id for the delegation identity handed to the worker. */
   getSessionId: () => string;
+  /** S8: the base role names resolve against at this process; absent means `PIHER_ROLE_BASE`, then cwd. */
+  getRoleBase?: () => string;
+  /** S4: this process's own composed manifest — the only thing that authorizes an edge. */
+  getSelfManifest?: () => RuntimeRoleManifest | null;
 }
 
 export function createSpawnAction(h: SpawnActionHost) {
@@ -797,6 +816,21 @@ export function createSpawnAction(h: SpawnActionHost) {
     if (launch.kind === 'error') return toolError(launch.text);
     const { spec, cwdParam, worktreeParam, roleKind: kind, suggested, manifestRole, tab } = launch;
     const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
+    // S8: roles resolve at THIS process's base and nowhere else — the same base `/piher-role` reads,
+    // the same one the row records and the child is handed. A spawn placed in another checkout still
+    // speaks one catalog, and a revive reads that catalog back rather than the reviver's.
+    const roleBase = h.getRoleBase?.() ?? roleBaseFromEnv();
+    // S4: the edge comes first and costs nothing: the caller's own declaration decides it, before a
+    // role file is read or a pane is made. `rules` never authorizes a spawn, whatever it allows.
+    const self = h.getSelfManifest?.() ?? parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
+    const caller = self?.role ?? '(no role)';
+    const edge = planSpawnEdge({
+      caller,
+      delegate: self?.delegate,
+      target: manifestRole ?? 'worker-default',
+      source: callerSource(caller, roleBase),
+    });
+    if (edge.ok === false) return toolError(edge.reason);
     const taskId = randomUUID();
     // Validate the role before any pane exists: this early return has no cleanup path.
     let roleManifestEnv: Record<string, string> = {};
@@ -812,9 +846,9 @@ export function createSpawnAction(h: SpawnActionHost) {
      *  and a worker's spawn REMOVES the fact rather than leaving the spawner's behind (S2, S13). */
     let delegatePatch: Record<string, string | undefined> = {};
     try {
-      const composed = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: masterCwd } });
+      const composed = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: roleBase } });
       const { role } = composed;
-      roleManifestEnv = spawnRoleEnv(composed, masterCwd);
+      roleManifestEnv = spawnRoleEnv(composed, roleBase);
       // S9/S54: the lifetime is the role's, and the worker learns it from its own delegation record.
       roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
       delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
@@ -920,7 +954,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         ...(chainSessions ? { chainSessions } : {}),
         // S14: the base this spawn composed the role at. The revive reads exactly this, so a task
         // placed with `cwd:`/`worktree:` resumes the role it was spawned with, not the reviver's.
-        roleBase: masterCwd,
+        roleBase,
         ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         createdAt: Date.now(),
         closedAt: null,
