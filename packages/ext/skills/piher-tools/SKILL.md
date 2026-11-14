@@ -1,7 +1,7 @@
 ---
 name: piher-tools
 description: >-
-  Judgement for piher's two tools: when to delegate with subagent (spawn, send, retry,
+  Judgement for piher's two tools: when to delegate with subagent (spawn, send,
   output, list, interrupt, close, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
@@ -98,14 +98,16 @@ you missed; if you want to know what is still live instead, `list` is the answer
 
 ## Following up
 
-`retry` takes `agentId` (or `taskId`) and no message: it re-sends the prompt the task was
-spawned with, which piher kept. That is the move after a failure that says nothing about the
-task — a provider outage, a dropped stream, a rate limit that ended the turn. Rewriting the
-brief costs tokens and adds nothing, and one call covers every kind of worker: a live one
-takes the text as a follow-up, a collected task is revived on its own session, and a spent
-one-shot or a closed row starts a fresh worker with the same brief, role and checkout. If the
-task was never spawned by this piher (a resumed session, another checkout's row) there is no
-stored prompt and the call says so: send the task explicitly instead.
+`spawn` with `taskId` instead of `prompt` starts a new task from the brief piher stored for that
+task, keeping its role and checkout. That is the move after a failure that says nothing about
+the task — a provider outage that left the worker silent, a dropped stream, a rate limit that
+ended the turn. The master wrote the brief once; rewriting it costs tokens and adds no
+information. Spotting a worker is the same call whether it closed or never got going; a live
+worker in a turn is refused, because a second one on the same brief would duplicate the task —
+use `send`, or `interrupt` and then spawn with that taskId. A task this piher never spawned (a
+resumed session, another checkout's row) has no stored brief and the call says so: send the
+task explicitly instead. Continuing instead of restarting is `resume`, which revives the
+same session; `spawn` + `taskId` deliberately starts fresh.
 
 `send` takes `agentId` and `message`. To a working worker it lands at its next tool gap,
 inside the same turn — a correction, not a queue, because a worker has no mailbox of its own. To a worker with
@@ -132,7 +134,7 @@ when a worker has gone down a wrong path and you already know what to say next, 
 the correction.
 
 **`close`** is final: it reclaims a worker that already finished — pane and tab go — and the
-record keeps the decision, so later `send`, `resume` and `retry` are refused and a new subagent
+record keeps the decision, so later `send` and `resume` are refused and a new subagent
 is the only next step. A closed worker cannot be sent to or resumed. A one-shot leaves the same
 way once its verdict is consumed. Another session's live task closes the same way, with no
 adoption step.
@@ -149,7 +151,7 @@ stays until *you* decide to merge or to close it. A dirty worktree is refused, n
 pane for the same session when one exists, never the master's own; a follow-up then goes with
 `send`. A task with a turn in flight is not resumed, and a closed task is refused — as is
 another session's, which only its own session resumes. A missing transcript fails naming the
-path it expected, with `retry` as the way out.
+path it expected, with `spawn` + `taskId` as the way out.
 
 A worker you cannot reach is not always a dead end: `resume(taskId)` is the way back for an
 unfinished task, and both the interrupt and the close refusal say so. A closed task has no way

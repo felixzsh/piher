@@ -123,10 +123,10 @@ export interface SubagentDeps {
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
 const SUBAGENT_DESCRIPTION = [
   'Delegate to a subagent: a separate pi session in its own herdr pane (own context — it does NOT see this conversation; a human can talk to it there).',
-  'Actions (default spawn): spawn | send | retry | output | list | interrupt | resume | close | help.',
+  'Actions (default spawn): spawn | send | output | list | interrupt | resume | close | help.',
   'spawn: `prompt` is the COMPLETE task — it is all the worker gets; `description` labels the pane. Up to 4 run in parallel, placed by `cwd` or `worktree` (a name piher creates, with its branch).',
   'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep or poll.',
-  'retry: re-sends the spawned prompt after a fault outside the task. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId. list: yours plus other sessions\' live ones, marked.',
+  'spawn: a new task from `prompt`, or from the brief already stored for `taskId` — the recovery when a spawn never got going, so the master never retypes a long brief. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId, continuing its session. list: yours plus other sessions\' live ones, marked.',
   'help: the manual.',
 ].join(' ');
 
@@ -148,7 +148,7 @@ const SUBAGENT_MANUAL = [
   '',
   'close — `agentId`; reclaims a finished worker: pane and tab go, the record keeps the decision, close is final for every session. A turn in flight is refused — interrupt first. One-shots reclaim automatically; a `worktree` checkout goes too (dirty refused, branch survives). Another session\'s task closes the same way.',
   '',
-  'retry — `agentId` or `taskId`, no message: re-sends the prompt stored at spawn, after a fault outside the task. A closed or spent task starts a new one with the same brief, role and checkout; no stored prompt names `send`.',
+  'spawn — `prompt` (the whole task) + `description`, `cwd` or `worktree`, `role`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, role and checkout as that task, as a new task — what a spawn that failed to get going needs, without retyping the brief.',
   '',
   'resume — `taskId`; revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Closed tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
 ].join('\n');
@@ -258,15 +258,15 @@ function noSessionText(input: {
       : 'it has no settlement document';
   return `Error: task ${input.taskId} has no session to resume: ${terminal}, ${document}, and its `
     + 'record carries none — reviving it would start a fresh conversation. Use action "spawn" for new '
-    + 'work, or "retry" to start a new task from the same brief.';
+    + `work, or spawn with taskId ${input.taskId} to start a new task from the same brief.`;
 }
 
 /** The `resume` refusal for a session that was named but cannot be opened: the value the document or the
- *  label reported, resolved to the path it should be, and `retry` as the way out (tool contract). */
+ *  label reported, resolved to the path it should be, and `spawn` + `taskId` as the way out. */
 function goneTranscriptText(taskId: string, path: string): string {
   return `Error: task ${taskId} cannot be resumed: its transcript ${path} is gone, and reviving it would `
-    + 'start a fresh conversation that knows nothing of the task. Use action "retry" to start a new task '
-    + 'from the same brief, or action "spawn" for new work.';
+    + `start a fresh conversation that knows nothing of the task. Spawn with taskId ${taskId} to start a `
+    + 'new task from the same brief, or action "spawn" for new work.';
 }
 
 /** The transcript a reported session names, when this machine can read it: a bare session id is resolved
@@ -1199,38 +1199,54 @@ export default function subagentPlugin(ctx: Context): void {
     }
   }
 
-  /** Re-send the prompt this task was spawned with. An upstream failure (a provider outage, a dropped
-   *  stream) says nothing about the task, and rewriting the brief costs the master real tokens: the
-   *  stored prompt makes the retry free. A closed task or spent one-shot starts a new task with it —
-   *  there is no live turn to send into. */
-  async function executeSubagentRetry(params: ToolParams, toolCtx: unknown) {
+  /** Spawn from a stored brief: the recovery for a spawn that never got going. The master wrote the
+   *  prompt once; an upstream failure (a provider outage that left the worker silent) says nothing about
+   *  the task, so re-typing the brief would cost real tokens for no new information. Everything the new
+   *  task needs is on the record: brief, role, checkout. */
+  function reuseBrief(params: ToolParams | undefined, toolCtx: unknown): Record<string, unknown> {
     const { entry, foreign } = targetOf(params, toolCtx);
-    const spawnNew = (brief: string) => executeSubagentSpawn({
+    if (typeof params?.prompt === 'string' && params.prompt.trim() !== '') {
+      throw new ToolError(
+        'Error: spawn takes either prompt or taskId, not both — taskId reuses the stored brief of that '
+        + 'task, and a prompt would contradict it.',
+      );
+    }
+    // A finished row (closed, or a spent one-shot) has no work in flight to duplicate, whatever a
+    // stale observation still says about its pane.
+    const finished = entry.closedAt !== null || spentText(entry) !== null;
+    // A worker in a turn is doing the task: a second one on the same brief would duplicate it. Only an
+    // observation counts — a task with none is "no evidence yet", which is exactly the shape of a
+    // spawn that never got going, and refusing that would refuse the case this call exists for.
+    const observed = observations.get(entry.taskId);
+    if (!finished && observed?.paneExists && (observed.agentStatus === 'working' || observed.agentStatus === 'blocked')) {
+      throw new ToolError(
+        `Error: task ${entry.taskId} (${entry.gen.paneId}) is working — spawning again would duplicate `
+        + 'it. Use action "send" to correct it, or action "interrupt" and then spawn with this taskId.',
+      );
+    }
+    // Steering another session's live conversation is S7's refusal. A closed or spent foreign row has
+    // nothing to steer — the relaunch is this session's own new task, with its own id and record — so
+    // it stays allowed, which is what S2 says a closed row does.
+    if (foreign && !finished) throw new ToolError(foreignRefusal(entry.taskId, 'spawn'));
+    const brief = readTaskPrompt(entry.taskId);
+    if (brief === null) {
+      throw new ToolError(
+        `Error: no stored prompt for task ${entry.taskId} — piher keeps the brief of a spawn it made, and `
+        + 'this task has none (a resumed session, or a row from another checkout). Send the prompt '
+        + 'explicitly instead.',
+      );
+    }
+    return {
       prompt: brief,
-      description: entry.description,
+      description: typeof params?.description === 'string' && params.description !== ''
+        ? params.description
+        : entry.description,
       cwd: entry.cwd,
       ...(entry.kind !== 'task' ? { role: entry.kind } : {}),
       ...(entry.worktree ? { worktree: entry.worktree.branch } : {}),
-    }, toolCtx);
-    const needBrief = (): string => {
-      const brief = readTaskPrompt(entry.taskId);
-      if (brief === null) {
-        throw new ToolError(
-          `Error: no stored prompt for task ${entry.taskId} — piher keeps the brief `
-          + 'of a spawn it made, and this task has none (a resumed session, or a row from '
-          + 'another checkout). Send the task again with action "send".',
-        );
-      }
-      return brief;
+      ...(params?.tab === undefined ? {} : { tab: params.tab }),
+      ...(params?.allowed_tools === undefined ? {} : { allowed_tools: params.allowed_tools }),
     };
-    // S2, no session qualifier: a closed task or a spent one-shot starts a NEW task. The new task
-    // is this session's own — new taskId, own view and record — so a foreign closed row retries
-    // the same way, and the old row is untouched.
-    if (spentText(entry) !== null) return spawnNew(needBrief());
-    // An actionable foreign row refuses: this session may not steer another session's live
-    // conversation (S7).
-    if (foreign) return toolError(foreignRefusal(entry.taskId, 'retry'));
-    return executeSubagentSend({ ...params, message: needBrief() }, toolCtx);
   }
 
   async function executeSubagentInterrupt(params: ToolParams, toolCtx: unknown) {
@@ -1459,11 +1475,13 @@ export default function subagentPlugin(ctx: Context): void {
   };
 
   const ACTIONS: Record<string, (params: ToolParams, toolCtx: unknown, onUpdate?: (u: unknown) => void, signal?: AbortSignal) => Promise<unknown>> = {
-    spawn: (params, toolCtx) => executeSubagentSpawn(params, toolCtx),
+    spawn: (params, toolCtx) => executeSubagentSpawn(
+      params?.taskId === undefined ? params : reuseBrief(params, toolCtx),
+      toolCtx,
+    ),
     resume: (params, toolCtx) => executeSubagentResume(params, toolCtx),
     list: (_params, toolCtx) => executeSubagentList(toolCtx),
     send: (params, toolCtx, _onUpdate, signal) => executeSubagentSend(params, toolCtx, signal),
-    retry: (params, toolCtx) => executeSubagentRetry(params, toolCtx),
     interrupt: (params, toolCtx) => executeSubagentInterrupt(params, toolCtx),
     output: (params, toolCtx) => executeSubagentOutput(params, toolCtx, outputActionDeps),
     close: (params, toolCtx) => executeSubagentClose(params, toolCtx),
@@ -1491,20 +1509,19 @@ export default function subagentPlugin(ctx: Context): void {
         Type.Literal('resume'),
         Type.Literal('list'),
         Type.Literal('send'),
-        Type.Literal('retry'),
         Type.Literal('interrupt'),
         Type.Literal('output'),
         Type.Literal('close'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
       description: Type.Optional(Type.String({ description: '[spawn] Pane label' })),
-      prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task' })),
+      prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task; omit it and pass taskId to reuse that task stored brief' })),
       cwd: Type.Optional(Type.String({ description: '[spawn] Existing directory or worktree to run in (absolute or workspace-relative)' })),
       worktree: Type.Optional(Type.String({ description: '[spawn] Name of a checkout piher creates for the worker (branch of the same name); mutually exclusive with cwd' })),
       role: Type.Optional(Type.String({ description: '[spawn] Role profile name; action help lists the profiles available here (description, tools, lifecycle). Unknown names are display labels only' })),
       tab: Type.Optional(Type.String({ description: '[spawn] Task tab to join or create (default: grouped by worktree)' })),
       allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the role baseline' })),
-      taskId: Type.Optional(Type.String({ description: '[resume] Task id of a collected task, as printed by list' })),
+      taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, role and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
       agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),
       message: Type.Optional(Type.String({ description: '[send] Follow-up message' })),
       max_chars: Type.Optional(Type.Integer({ description: '[output] Output cap (default 6000, 100-16000)' })),

@@ -1290,7 +1290,7 @@ function stableRowFields(row: TaskRow) {
   };
 }
 
-test('ownership: foreign rows list marked, close final, retry starts new', async () => {
+test('ownership: foreign rows list marked, close final, a relaunch starts new', async () => {
   // Two mounts share one repository directory with different session files. Foreignness derives
   // from the view alone: a record the view does not name belongs to another session (S10 keeps
   // the durable facts fixed, so no owner field exists to read).
@@ -1349,12 +1349,12 @@ test('ownership: foreign rows list marked, close final, retry starts new', async
         assert.match(lines[i]!, new RegExp(foreignLine), `worker ${i} is marked foreign`);
       }
 
-      // Send and retry on a live foreign row refuse with ownership, not finality: steering
+      // Send and a relaunch on a live foreign row refuse with ownership, not finality: steering
       // would write a generation this session does not own.
       const bSend = { action: 'send', agentId: w1!.paneId, message: 'x' };
       assert.match(await runSubagentRejects(bMount.pi, bSend, env.cwd), /belongs to another session/);
       assert.match(
-        await runSubagentRejects(bMount.pi, { action: 'retry', agentId: w1!.paneId }, env.cwd),
+        await runSubagentRejects(bMount.pi, { action: 'spawn', taskId: w1!.taskId }, env.cwd),
         /belongs to another session/);
 
       // Foreign output answers from live probes: the row's identity and decision are
@@ -1406,9 +1406,9 @@ test('ownership: foreign rows list marked, close final, retry starts new', async
         (await runSubagent(env.pi, { action: 'list' }, env.cwd)).content[0]!.text,
         'No subagents started (from this session view).');
 
-      // A's retry on its B-closed row starts a new own task (S2): new id, same brief, and the
+      // A's relaunch of its B-closed row starts a new own task (S2): new id, same brief, and the
       // old record stays final on its original pane.
-      const aRetried = await runSubagent(env.pi, { action: 'retry', agentId: 'p2' }, env.cwd);
+      const aRetried = await runSubagent(env.pi, { action: 'spawn', taskId: w1!.taskId }, env.cwd);
       assert.match(aRetried.content[0]!.text, /^started subagent/);
       const aNewId = aRetried.details?.taskId as string;
       assert.ok(aNewId && aNewId !== w1!.taskId, 'a new task, not a resurrection');
@@ -1420,11 +1420,11 @@ test('ownership: foreign rows list marked, close final, retry starts new', async
       assert.ok(aNewRow, 'the new record exists');
       assert.equal(aNewRow.description, 'shared worker one');
 
-      // Retry on a foreign closed task starts a NEW task (S2): a new id in B's view alone,
-      // A's brief re-sent, A's row identity and decision unchanged (delivery excluded).
+      // A relaunch of a foreign closed task starts a NEW task (S2): a new id in B's view alone,
+      // the stored brief, A's row identity and decision unchanged (delivery excluded).
       const aRecordBefore = stableRowFields(readTaskRecord(env.cwd, w1!.taskId)!);
       const retried = await runSubagent(
-        bMount.pi, { action: 'retry', agentId: w1!.taskId }, env.cwd);
+        bMount.pi, { action: 'spawn', taskId: w1!.taskId }, env.cwd);
       assert.match(retried.content[0]!.text, /^started subagent/);
       const newTaskId = retried.details?.taskId as string;
       assert.ok(newTaskId !== w1!.taskId, 'a new task, not a resurrection');

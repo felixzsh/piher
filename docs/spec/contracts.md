@@ -15,20 +15,20 @@ removed concept (`settled`, the ledger, `/piher-tree`) is rewritten.
 - Resume or send on a closed task: the message above.
 - Resume on a spent one-shot:
   `Error: task <taskId> was a one-shot and already delivered its verdict; there is nothing to resume. Spawn a new one-shot for new work.`
-- Resume whose transcript is gone: names the task, the path it expected, and offers `retry` as the way out.
+- Resume whose transcript is gone: names the task, the path it expected, and offers `spawn` with that `taskId` as the way out.
 - Resume with no session anywhere (P5). Three shapes, each asserting only what its read established:
   `Error: task <taskId> cannot be checked for a session right now: the core did not answer for its
   terminal <paneId> or its settlement document, so no session could be read. Try action "resume" again
   once the core answers.` · `Error: task <taskId> has no session to resume: <what the terminal read
   established>, <what the document read established>, and its record carries none — reviving it would
-  start a fresh conversation. Use action "spawn" for new work, or "retry" to start a new task from the
-  same brief.` (the terminal clause is one of `it has no terminal left`, `its core terminal is gone`, `its
+  start a fresh conversation. Use action "spawn" for new work, or spawn with taskId <taskId> to start a
+  new task from the same brief.` (the terminal clause is one of `it has no terminal left`, `its core terminal is gone`, `its
   core terminal <paneId> is not its own (<why>)`, `its core terminal reports no session`; the document
   clause is one of `its settlement document reported no session`, `the settlement document at its address
   belongs to another task`, `the document at its address is not a report piher can read`, `it has no
   settlement document`) · `Error: task <taskId> cannot be resumed: its transcript <path> is gone, and
-  reviving it would start a fresh conversation that knows nothing of the task. Use action "retry" to
-  start a new task…`
+  reviving it would start a fresh conversation that knows nothing of the task. Spawn with taskId <taskId>
+  to start a new task from the same brief, or action "spawn" for new work.`
 - Ownership of a terminal is a fact piher wrote there: the `piher.task` label set at spawn must name the
   task. An address, and a missing `parent`, are never evidence of ownership (`S18`, `S26`).
 - Unknown id: `Error: unknown subagent id "<raw>" (see action list)` — printed only after the view, the
@@ -36,9 +36,10 @@ removed concept (`settled`, the ledger, `/piher-tree`) is rewritten.
 
 ## spawn
 
-Input: `prompt` (complete brief), `description`, `role`, `cwd` | `worktree`, `tab`. Writes one record and
-appends its id to the view, then answers with `started subagent <slug>@<paneId> (task <taskId>, …)` and
-returns. The prompt is stored beside the user's agent directory so `retry` can resend it for free.
+Input: `prompt` (complete brief) **or** `taskId` (the stored brief of that task), `description`, `role`,
+`cwd` | `worktree`, `tab`. Writes one record and appends its id to the view, then answers with
+`started subagent <slug>@<paneId> (task <taskId>, …)` and returns. The prompt is stored beside the user's
+agent directory, so a relaunch after a failure carries the brief without the master writing it again.
 
 ## list
 

@@ -20,6 +20,12 @@ the history.
 - **S2.** Every later action (`send`, `output`, `interrupt`, `retry`, `close`, `resume`) acts on the same
   task. The one exception: `retry` of a closed task or of a spent one-shot starts a **new** task with a new
   `taskId`, keeping the brief, the role and the checkout.
+- **S2b.** *(Sustituye la excepción de S2; S2 queda como registro de lo acordado primero.)* `retry` ya no
+  existe como acción. Lo que hacía vive en `spawn`: con `prompt` arranca una tarea desde un brief nuevo, y
+  con `taskId` en lugar de `prompt` arranca una tarea **nueva** desde el brief guardado de esa tarea, con
+  su rol y su checkout. Reiniciar es `spawn` + `taskId`; continuar es `resume` + `taskId`. Se rechaza
+  `prompt` y `taskId` juntos, se rechaza cuando la tarea observada está trabajando (nombrando `send` o
+  `interrupt`), y se rechaza cuando no hay brief guardado, diciendo por qué.
 - **S3.** A task has exactly one *current generation*: `paneId`, `sessionFile`, `launchCommand`, `slug`,
   tab identity and `startedAt`. A revive replaces it wholesale. Earlier generations leave no durable trace.
 - **S4.** A *session view* is the ordered set of `taskId`s one session delegated. A fork inherits its

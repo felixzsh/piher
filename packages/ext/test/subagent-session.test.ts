@@ -791,7 +791,7 @@ test('resume: a task with no session anywhere is refused, and the refusal names 
       refused,
       `task ${taskId} has no session to resume: its core terminal reports no session, it has no `
       + 'settlement document, and its record carries none — reviving it would start a fresh conversation. '
-      + 'Use action "spawn" for new work, or "retry" to start a new task from the same brief.',
+      + `Use action "spawn" for new work, or spawn with taskId ${taskId} to start a new task from the same brief.`,
     );
   } finally {
     await root.fiber.dispose();
@@ -831,7 +831,7 @@ test('resume: the contract\'s canonical refusal is what a gone terminal and a re
       refused,
       `task ${taskId} has no session to resume: its core terminal is gone, its settlement `
       + 'document reported no session, and its record carries none — reviving it would start a fresh '
-      + 'conversation. Use action "spawn" for new work, or "retry" to start a new task from the same brief.',
+      + `conversation. Use action "spawn" for new work, or spawn with taskId ${taskId} to start a new task from the same brief.`,
     );
   } finally {
     await root.fiber.dispose();

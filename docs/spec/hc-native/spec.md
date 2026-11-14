@@ -102,10 +102,17 @@ task's state comes from.
   `pi.sendUserMessage(text, {deliverAs})`. `terminal.send` alone is not the steering channel: it pastes
   into the TUI, and the semantics belong to pi's input handling. (Measured: `send --if idle` refuses with
   `status_mismatch` when the worker is working; `--if working` accepts.)
-- **S16.** `interrupt`, `close`, `resume`, `retry`, `list`, `output`, every refusal and its text are
+- **S16.** `interrupt`, `close`, `resume`, `list`, `output`, every refusal and its text are
   unchanged; `docs/spec/contracts.md` is the contract. `output` stays screen-based because
   `terminal.read` takes only `caller`, `lines`, `terminal` (no cursor), so its deltas remain — but they
   never feed a decision (S5).
+- **S30.** `retry` is withdrawn: a relaunch is `spawn` with `taskId` instead of `prompt` — the stored
+  brief, the role and the checkout of that task, as a new task. The master writes a brief once; an
+  upstream failure that left the worker silent says nothing about the task, so re-typing it would cost
+  tokens for no new information. `resume` keeps meaning *continue this session*, so the pair is
+  restart (`spawn` + `taskId`) against continue (`resume` + `taskId`). Refusals: `prompt` and `taskId`
+  together; a task observed working (a second worker would duplicate it — `send`, or `interrupt` first);
+  no stored brief (a resumed session or another checkout's row).
 - **S17.** What the core says about an ending is authoritative: `reason` (`killed`, `exit`, `lost`)
   decides how a worker ended. `exit_code` does not: a killed worker's record showed `exit_code: 0` with
   `reason:"killed"`.

@@ -72,13 +72,12 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 
 | Action | What it does |
 |---|---|
-| `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Several spawns in one message run in parallel (cap four) |
+| `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Pass `taskId` instead of `prompt` to start a new task from the brief piher stored for it — the recovery when a spawn never got going, with no brief to retype. Several spawns in one message run in parallel (cap four) |
 | `send` | Follow-up steered between tool calls; a task with no pane revives first, a closed or spent one is refused |
 | `output` | What the worker printed since the previous `output` call, plus the final report once it has one — the one read for a single report |
 | `list` | Every actionable task with state, handle, role and last activity, plus another session's live ones marked |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
-| `retry` | Re-send the stored spawn prompt after a fault outside the task; a closed task starts a new one |
-| `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists |
+| `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists — it continues the session; `spawn` + `taskId` restarts from the brief |
 | `close` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
 | `help` | The full manual: placement, role profiles, the two documents, every parameter |
 

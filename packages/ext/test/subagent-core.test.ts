@@ -1083,36 +1083,31 @@ test('subagent plugin: a cancelled send stops waiting and still re-arms the row'
   }
 });
 
-test('subagent plugin: retry re-sends the stored prompt instead of asking the master to write it again', async () => {
-  // An upstream failure says nothing about the task: rewriting the brief costs real tokens. The stored
-  // prompt is the retry, and a row without one must say so instead of sending nothing.
-  const home = new TempHome('prompt-retry');
+test('subagent plugin: spawn with taskId reuses the stored brief, and names the reason when there is none', async () => {
+  // An upstream failure says nothing about the task: rewriting the brief costs real tokens. The brief
+  // piher stored is what a relaunch carries, and a row without one must say so instead of spawning
+  // something empty.
+  const home = new TempHome('prompt-reuse');
   try {
-    const taskId = 'task-retry-1';
+    const taskId = 'task-reuse-1';
     saveTaskPrompt(taskId, 'the original brief');
     assert.equal(readTaskPrompt(taskId), 'the original brief');
-    const written: Array<{ name: string; value: unknown }> = [];
     const { root, pi } = await mountSubagent({
-      client: {
-        getTerminal: async (id: string) => terminalInfo({ id, state: 'live', status: 'idle' }),
-        docSet: async (name: string, value: unknown, version: number) => {
-          written.push({ name, value });
-          return version + 1;
-        },
-      },
-      tasks: [taskRow({ paneId: 't-retry', taskId, cwd: '/test/no-pipe' })],
-      deps: { policy: { commandPickupMs: 0 } },
+      client: { available: false },
+      tasks: [taskRow({ paneId: 't-reuse', taskId, cwd: '/test/no-pipe' })],
     });
     try {
-      // The command document is what the retry carries, and its text is the stored brief: the row's
-      // own prompt, not a fresh one the master would have to pay for again (spec S15).
-      await runSubagent(pi, { action: 'retry', agentId: 't-retry' });
-      assert.deepEqual(written.map((w) => w.name), ['piher.cmd.t-retry'], 'one command, named by the address');
-      assert.equal((written[0]!.value as { text?: string }).text, 'the original brief');
+      const relaunch = await runSubagentRejects(pi, { action: 'spawn', taskId });
+      assert.doesNotMatch(relaunch, /no stored prompt/, 'the stored brief was found');
+      assert.match(relaunch, /herdr-core/, 'it went to spawn, carrying that brief');
+
+      // A prompt beside the reference would contradict it: one source of truth per spawn.
+      const both = await runSubagentRejects(pi, { action: 'spawn', taskId, prompt: 'another brief' });
+      assert.match(both, /either prompt or taskId, not both/);
 
       forgetTaskPrompt(taskId);
-      const missing = await runSubagentRejects(pi, { action: 'retry', agentId: 't-retry' });
-      assert.match(missing, /no stored prompt/, 'a row without a brief names the reason instead of sending nothing');
+      const missing = await runSubagentRejects(pi, { action: 'spawn', taskId });
+      assert.match(missing, /no stored prompt/, 'a row without a brief names the reason instead of spawning nothing');
     } finally {
       await root.fiber.dispose();
     }
@@ -1121,9 +1116,9 @@ test('subagent plugin: retry re-sends the stored prompt instead of asking the ma
   }
 });
 
-test('subagent plugin: retry on a spent one-shot spawns the same brief instead of refusing like resume', async () => {
+test('subagent plugin: spawn with taskId relaunches a spent one-shot instead of refusing like resume', async () => {
   // A one-shot reviewer that already reported has no pane and no resumable session, which is exactly
-  // what `resume` refuses. The retry must still happen: same brief, same role, same checkout.
+  // what `resume` refuses. Relaunching must still happen: same brief, same role, same checkout.
   const home = new TempHome('prompt-oneshot');
   try {
     const taskId = 'task-shot-1';
@@ -1136,10 +1131,10 @@ test('subagent plugin: retry on a spent one-shot spawns the same brief instead o
       })],
     });
     try {
-      const text = await runSubagentRejects(pi, { action: 'retry', agentId: 't-shot' });
-      assert.doesNotMatch(text, /already delivered its verdict/, 'resume refuses a spent one-shot; retry must not');
+      const text = await runSubagentRejects(pi, { action: 'spawn', taskId });
+      assert.doesNotMatch(text, /already delivered its verdict/, 'resume refuses a spent one-shot; spawn must not');
       assert.doesNotMatch(text, /no stored prompt/, 'the stored brief was found');
-      assert.match(text, /herdr-core/, 'it went to spawn, which is the only way to retry a spent one-shot');
+      assert.match(text, /herdr-core/, 'it went to spawn, which is how a spent one-shot comes back');
     } finally {
       await root.fiber.dispose();
     }
@@ -1148,7 +1143,7 @@ test('subagent plugin: retry on a spent one-shot spawns the same brief instead o
   }
 });
 
-test('subagent plugin: retry works from a closed row too, by starting a new worker', async () => {
+test('subagent plugin: spawn with taskId works from a closed row too, by starting a new worker', async () => {
   // A row can be closed by the master or by housekeeping. `send` and `resume` refuse it, but a retry
   // is a request for the work, not a resurrection: it starts a fresh worker with the same brief.
   const home = new TempHome('prompt-closed');
@@ -1162,7 +1157,7 @@ test('subagent plugin: retry works from a closed row too, by starting a new work
       })],
     });
     try {
-      const text = await runSubagentRejects(pi, { action: 'retry', agentId: 't-closed' });
+      const text = await runSubagentRejects(pi, { action: 'spawn', taskId });
       assert.doesNotMatch(text, /close is final/);
       assert.doesNotMatch(text, /no stored prompt/);
       assert.match(text, /herdr-core/, 'it went to spawn with the stored brief');
