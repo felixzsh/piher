@@ -80,19 +80,21 @@ number is meant, it is `height` or `level`.
   no exemption for the first spawn.
 - **S2.** A *worker* is any role without `delegate`. Workers are unchanged in every respect: no
   `subagent` tool, no master tree, same brief, same settlement.
-- **S3.** `delegate.spawn` names the roles this role may spawn. With no `spawn` list —
-  `"delegate": {}` — the only targets are roles that **do not** delegate. Growing the graph past
-  two levels therefore always costs writing the delegating child's name in the parent's file: flat
-  by default, deep on purpose, and the growth point is a line somebody wrote.
+- **S3.** `delegate.spawn` **narrows** the roles this role may spawn. With no `spawn` list —
+  `"delegate": {}` — every role the catalog resolves is a legal target, delegating or not. Flat by
+  default is kept by a different rule: nothing delegates unless a role file says `delegate`, so the
+  graph grows only where a human wrote the capability down, and S6's belt bounds what it grows into.
 - **S4.** The edge is authorized **by the caller's own file, at spawn**. The refusal names the
   caller role, the target role and the entry that was read. Nothing else authorizes: `rules`
   grants tools, `delegate` grants the right to spawn, and a role with `rules: {"*": "allow"}` and
   no `delegate` spawns nothing.
 - **S5.** Two graph faults are refused **when roles load**, naming the file and the entry that
   caused it: a **cycle** (naming its path) and an edge naming a role no catalog layer resolves. Both
-  are answered by the same walk, so a typo dies when its file is read rather than at the first
-  spawn. The consequence is the point: the catalog is a DAG, so a role's **height** is finite,
-  computable and displayable before anything is spawned. **No number in the code decides height.**
+  are answered by the same walk, and that walk covers the closure reachable from the role being
+  resolved: a broken file stops the branch that names it and nothing else, so no builtin file may
+  name a role only a user catalog could provide. The consequence is the point: the catalog is a
+  DAG, so a role's **height** is finite, computable and displayable before anything is spawned. **No
+  number in the code decides height.**
 - **S6.** The **belt**: a **level** ceiling the operator may set, defaulting to the root's height —
   the tallest chain its catalog permits. A spawn is refused when the child's level would exceed the
   ceiling, naming the ceiling, the chain so far and the target. A second belt, never the only one —
@@ -106,9 +108,12 @@ number is meant, it is `height` or `level`.
   role name means the same thing at every depth. The spike found the spawner resolving roles from
   the spawning process's own working directory while `/piher-role` uses the passed base; the phase
   that touches spawn makes them agree, and this promise says which wins.
-- **S9.** **Levels do not leak.** A process lists and accounts for its own children only: the
-  root's `list` never shows a grandchild, the root's ledger holds no row for one, and a
-  grandchild's settlement is never delivered upwards past its own parent.
+- **S9.** **Levels do not leak.** A process lists and accounts for its own children only: the root's
+  `list` never shows a grandchild, the root's ledger holds no row for one, and a grandchild's
+  settlement is never delivered upwards past its own parent. Every delegation record lives in one
+  directory per repository, so a listing must tell three cases apart — my children, my subtree
+  (shown by its own parent, never by me), and another session's live work, which stays visible as it
+  is today — and the delegation record therefore carries the chain that produced it.
 
 ## One process, two facts
 
@@ -184,8 +189,8 @@ not.
 
 ## Words this spec keeps
 
-- "solo ese podria llamar a otros agentes roles que no sean leads" → S3, S4: an edge is written
-  down, and the default writes no delegating targets.
+- "solo ese podria llamar a otros agentes roles que no sean leads" → S3, S4: an edge is authorized
+  by a written declaration, and the default writes none of its own.
 - "cada agente ... sigue siendo master" → S10, S11: the root is unchanged and needs no new mode.
 - "otras personas ... pudieran definir su config para depths mas profundos" → S3, S5, S6: depth
   is the catalog's, the belt is the operator's, and the code holds no number.
@@ -217,7 +222,7 @@ not.
   proves it at one level and S16 states it for all of them.
 - **A3.** No user's catalog changes shape by upgrading: every role file that exists today declares
   no `delegate` and stays a worker, and the one file that gains the key is the builtin root's, which
-  selects exactly the behaviour it has today (workers only).
+  selects exactly the behaviour it has today (it may spawn any role it can resolve).
 
 ## Seams these promises are tested at
 
