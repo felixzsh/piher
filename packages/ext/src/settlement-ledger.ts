@@ -80,8 +80,7 @@ export interface SettlementEvent {
 }
 
 /** The delivery key: one settlement, one identity, across restarts. */
-export function settlementKey(taskId: string, at: number): string {
-  return `${taskId}:${at}`;
+export function settlementKey(taskId: string, at: number): string {  return `${taskId}:${at}`;
 }
 
 /** One ledger line. Field order is fixed so the file stays readable and diffable. */
@@ -169,16 +168,26 @@ export function parseSettlementLedger(text: string): LedgerParse {
  *  that was accepted but never recorded comes back at most once each, because a batch is one
  *  cursor step and not a run of them. */
 export function parseSettlementCursor(text: string): number {
+  return parseSettlementCursorFile(text).deliveredSeq;
+}
+
+/** The whole cursor file: the rows' cursor, and the bodies' when the build that wrote it had one
+ *  (absent means every body it owed went out inline, so it starts level with `deliveredSeq`). */
+export function parseSettlementCursorFile(text: string): { deliveredSeq: number; bodySeq?: number } {
+  const none = { deliveredSeq: 0 };
   try {
     const parsed: unknown = JSON.parse(text);
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return 0;
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return none;
     const rec = parsed as Record<string, unknown>;
-    if (rec.version !== 1) return 0;
-    return typeof rec.deliveredSeq === 'number' && Number.isInteger(rec.deliveredSeq) && rec.deliveredSeq > 0
-      ? rec.deliveredSeq
-      : 0;
+    if (rec.version !== 1) return none;
+    const seq = (value: unknown): number =>
+      typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
+    const deliveredSeq = seq(rec.deliveredSeq);
+    if (deliveredSeq === 0) return none;
+    const bodySeq = seq(rec.bodySeq);
+    return bodySeq === 0 ? { deliveredSeq } : { deliveredSeq, bodySeq };
   } catch {
-    return 0;
+    return none;
   }
 }
 
@@ -239,6 +248,14 @@ export interface SettlementLedger {
    *  judged under: a seq minted for a previous file is not a fact about this one (the pane id, and
    *  the seq with it, may already belong to another task), so a stale acceptance is ignored. */
   markDelivered(seq: number, epoch?: number): void;
+  /** Every report body up to this seq has reached the master, inline or in a later delivery: the
+   *  half of the truth the rows do not carry. A cursor from a build that predates it reads as
+   *  `deliveredSeq`, because every body it owes was delivered inline by construction. */
+  bodiesDeliveredSeq(): number;
+  /** Move the body cursor to `seq`, the last seq this delivery finished with (whether or not it had a
+   *  body). Call it after pi accepted, in the same `finally` as {@link markDelivered}. Declared apart
+   *  from the row cursor because a delivery can be complete in rows and incomplete in bodies. */
+  markBodiesDelivered(seq: number): void;
   /** Which file this object currently reads and writes: it changes on every {@link repoint}. An
    *  acceptance captures it when the fact is announced and hands it back to `markDelivered`, so a
    *  notice buffered against the previous file cannot mark a seq of the new one delivered. */
@@ -254,16 +271,46 @@ export interface SettlementLedger {
 }
 
 /** tmp + rename: a crash mid-write leaves the previous cursor intact, like the task documents. */
-function writeCursor(file: string, value: number): void {
+function writeCursor(file: string, value: number, bodyValue: number): void {
   try {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, deliveredSeq: value })}\n`);
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, deliveredSeq: value, bodySeq: bodyValue })}\n`);
     renameSync(tmp, file);
   } catch (err) {
     // A cursor left behind only costs a duplicate on the next start; it never drops a settlement.
     console.error(`[piher] settlement cursor write failed: ${file}: ${(err as Error).message}`);
   }
+}
+
+/**
+ * A body that owes the master: its ledger fact, whose report it is, and the text read from the core.
+ * The delivery carries what fits and the rest stays owed, so this is the unit of the debt.
+ */
+export interface OwedBody {
+  seq: number;
+  /** The pane / agent id whose report this is. */
+  id: string;
+  text: string;
+}
+
+/**
+ * The facts whose report body still owes the master, in the order they must arrive: settlement facts
+ * above the body cursor that name a payload. Bodies are delivered in `seq` order, so the cursor is a
+ * prefix like `deliveredSeq` is, and a body is never reordered to fill a gap in a delivery.
+ */
+export function planOwedBodies(input: {
+  events: readonly SettlementEvent[];
+  bodySeq: number;
+}): SettlementEvent[] {
+  const out: SettlementEvent[] = [];
+  for (const event of input.events) {
+    if (event.seq <= input.bodySeq) continue;
+    if (!isSettlementFact(event.kind)) continue;
+    if (event.payloadRef === undefined) continue;
+    out.push(event);
+  }
+  return out;
 }
 
 /**
@@ -278,6 +325,9 @@ export function openSettlementLedger(opts: { file: string | null }): SettlementL
   /** A torn tail left no terminator, so the next append must start a fresh line before its own. */
   let needsSeparator = false;
   let delivered = 0;
+  /** Bodies: the prefix of facts whose report already reached the master. Same discipline as
+   *  `delivered`, one cursor further back in the pipeline. */
+  let bodies = 0;
   /** What the last `load` read: the file's size, and whether its last line was unfinished. */
   let loadedBytes = 0;
   let loadedTorn = false;
@@ -299,7 +349,7 @@ export function openSettlementLedger(opts: { file: string | null }): SettlementL
   function flushCursor(): void {
     if (batches > 0 || !cursorDirty || cursorFile === null) return;
     cursorDirty = false;
-    writeCursor(cursorFile, delivered);
+    writeCursor(cursorFile, delivered, bodies);
   }
 
   function load(next: string | null): void {
@@ -321,9 +371,14 @@ export function openSettlementLedger(opts: { file: string | null }): SettlementL
     loadedTorn = parsed.torn;
     needsSeparator = parsed.torn;
     delivered = 0;
+    bodies = 0;
     if (cursorFile !== null) {
       try {
-        delivered = parseSettlementCursor(readFileSync(cursorFile, 'utf8'));
+        const raw = parseSettlementCursorFile(readFileSync(cursorFile, 'utf8'));
+        delivered = raw.deliveredSeq;
+        // No `bodySeq` means the cursor predates deferred delivery, and in that build every body was
+        // delivered inline or pointed at: starting at `delivered` re-sends nothing already read.
+        bodies = raw.bodySeq ?? raw.deliveredSeq;
       } catch (err) {
         swallow('settlement-ledger.read-cursor', err);
       }
@@ -331,6 +386,7 @@ export function openSettlementLedger(opts: { file: string | null }): SettlementL
     // A cursor ahead of the file is not a fact about the file: the ledger was truncated or replaced,
     // so trust the events that are actually there.
     delivered = Math.min(delivered, lastSeq);
+    bodies = Math.min(bodies, delivered);
     accepted.clear();
     cursorDirty = false;
     facts.clear();
@@ -389,7 +445,18 @@ export function openSettlementLedger(opts: { file: string | null }): SettlementL
       if (next <= delivered) return;
       delivered = next;
       if (batches > 0) cursorDirty = true;
-      else if (cursorFile !== null) writeCursor(cursorFile, next);
+      else if (cursorFile !== null) writeCursor(cursorFile, next, bodies);
+    },
+    bodiesDeliveredSeq: () => bodies,
+    markBodiesDelivered(seq) {
+      if (!Number.isInteger(seq) || seq < 1) return;
+      // Bodies drain in order and in one run, so no gap can open under this cursor: a max is the
+      // whole rule. It never passes the row cursor — a body is not owed before its row is delivered.
+      const next = Math.min(Math.max(bodies, seq), delivered);
+      if (next <= bodies) return;
+      bodies = next;
+      if (batches > 0) cursorDirty = true;
+      else if (cursorFile !== null) writeCursor(cursorFile, delivered, next);
     },
     epoch: () => epochValue,
     openBatch() {

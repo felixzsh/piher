@@ -5,6 +5,7 @@
  * The row itself lives in task-row.ts; the documents in task-store.ts.
  */
 import { normalizeEntryKind, taskRef } from './task-row.ts';
+import type { OwedBody } from './settlement-ledger.ts';
 import { CORE_REQUIRED } from './core-client.ts';
 import type { WorkerWidgetRow } from './tree-view.ts';
 import { Type } from 'typebox';
@@ -537,6 +538,15 @@ export interface SubagentPort {
   sessionReportBytes?(): number;
   /** E6: add what pi accepted, once it took the message — the same moment the cursor moves. */
   recordReportBytes?(bytes: number): void;
+  /** E14: the report bodies still owed to the master, oldest first, read from the core. A document the
+   *  core no longer holds answers as such, so a debt can always end — the fact is already recorded. */
+  owedBodies?(): Promise<OwedBody[]>;
+  /** After the buffer carried them: advance the body cursor to this seq. Called only once pi took the
+   *  message, like every other acceptance. */
+  markBodiesDelivered?(seq: number): void;
+  /** The session ceiling ended report text: every fact delivered so far has its body settled or
+   *  abandoned, so the cursor can move to the row cursor instead of holding a debt nobody can pay. */
+  abandonOwedBodies?(): void;
   /** E8b: what a compaction re-states, from the records: who is running, what settled and is unread,
    *  what failed. Null when this host holds no records to state. */
   compactRoster?(): string | null;

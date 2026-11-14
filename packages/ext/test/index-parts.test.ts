@@ -201,10 +201,10 @@ test('planNoticeBatch: the budget spends report bodies, and one call reads what 
     { content: 'b', row: { id: 'w2', description: 'two', outcome: 'settled', body: 'b'.repeat(3000) } },
   ];
   const plan = planNoticeBatch(rows, 4096)!;
-  assert.deepEqual(plan.inline, ['w1'], 'first fit wins, in arrival order');
+  assert.deepEqual(plan.inline, ['w1'], 'the prefix that fits is carried, in arrival order');
   assert.deepEqual(plan.withheld, ['w2']);
-  assert.match(plan.text, /full report: subagent\(action:"output", agentId:"w2"\)/);
-  assert.match(plan.text, /1 report withheld above, in one call: subagent\(action:"reports", ids:\["w2"\]\)/);
+  assert.match(plan.text, /1 report body withheld above: the next delivery brings it in arrival order/);
+  assert.doesNotMatch(plan.text, /action:"reports"/, 'a withheld body names no call: the extension pays it');
 });
 
 /** Busy buffer whose send is observable: the batch is only visible through the collapsed send. */

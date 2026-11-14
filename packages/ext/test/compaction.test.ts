@@ -155,7 +155,9 @@ test('E8: the roster names a live worker and a settled-unread one, and counts wh
   assert.match(text, /t2 · settled-unread 4m · mira el contrato — its settlement is waiting, not lost/);
   assert.match(text, /t3 · failed 4m · lanza la suite — it failed; its report names why/);
   assert.match(text, /t1 · running 4m · implementa el gate — still running/);
-  assert.match(text, /subagent\(action:"inbox"\)/, 'the master is told how to read what is waiting');
+  assert.match(text, /the waiting settlements arrive with the next delivery/,
+    'the master is told the bodies come by themselves');
+  assert.doesNotMatch(text, /action:"inbox"/, 'the action that read them is gone');
 });
 
 test('E8: a settled-unread worker whose record was swept is still named — the ledger outlives records', () => {

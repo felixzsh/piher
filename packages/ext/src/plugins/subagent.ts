@@ -73,15 +73,13 @@ import {
   type CheckoutSpace,
 } from '../worktree.ts';
 import { createPoller, replaySettlements, type PollerHost } from '../subagent-poller.ts';
-import { openSettlementLedger, settlementLedgerPath, type SettlementLedger } from '../settlement-ledger.ts';
+import { openSettlementLedger, planOwedBodies, settlementLedgerPath, type OwedBody, type SettlementLedger } from '../settlement-ledger.ts';
 import { openSessionReportBytes, sessionReportBytesPath } from '../session-budget.ts';
 import { collectRosterTasks, planCompactRoster } from '../compact-roster.ts';
 import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommandDocument, type CommandPickup } from '../command-documents.ts';
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
 import { createGcController, restoreTasks, retirePane, seedForkView } from '../subagent-gc.ts';
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
-import { executeSubagentReports } from '../subagent-reports.ts';
-import { executeSubagentInbox } from '../subagent-inbox.ts';
 import type { NoticeRow } from '../index-notices.ts';
 import type { WorkerWidgetRow } from '../tree-view.ts';
 
@@ -125,10 +123,10 @@ export interface SubagentDeps {
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
 const SUBAGENT_DESCRIPTION = [
   'Delegate to a subagent: a separate pi session in its own herdr pane (own context — it does NOT see this conversation; a human can talk to it there).',
-  'Actions (default spawn): spawn | send | retry | output | reports | inbox | list | interrupt | resume | close | help.',
+  'Actions (default spawn): spawn | send | retry | output | list | interrupt | resume | close | help.',
   'spawn: `prompt` is the COMPLETE task — it is all the worker gets; `description` labels the pane. Up to 4 run in parallel, placed by `cwd` or `worktree` (a name piher creates, with its branch).',
   'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep or poll.',
-  'retry: re-sends the spawned prompt after a fault outside the task. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded; reports: the reports a batch notice withheld, by `ids`, in one call. inbox: the facts after `since` (default: the delivered cursor), `limit` at a time — how a lost notice is recovered. resume: revive an unfinished task by taskId. list: yours plus other sessions\' live ones, marked.',
+  'retry: re-sends the spawned prompt after a fault outside the task. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId. list: yours plus other sessions\' live ones, marked.',
   'help: the manual.',
 ].join(' ');
 
@@ -144,11 +142,7 @@ const SUBAGENT_MANUAL = [
   '',
   'list — every actionable task, one line per row: `<slug>@<paneId> [<state>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`. Another session\'s live task is marked `[otra sesión]`; its gone pane never shows, and closed or spent rows never print.',
   '',
-  'output — `agentId`; the state plus the finalized report or, while it runs, the latest lines (`max_chars`; the whole pane with `full: true`). Normally unneeded: the notice carries the words, or names the rows that did not.',
-  '',
-  'reports — `ids` + `max_chars`: the reports a batch notice withheld, from their `piher.rep.<address>` documents, in one call; whole reports only, the tail counting the rest.',
-  '',
-  'inbox — `since` + `limit`: the settlement facts after `since` (default: the delivered cursor), `limit` per call, each row with its seq. The body is read from `piher.rep.<pane>`, and a swept record still answers.',
+  'output — `agentId`; the state plus the finalized report or, while it runs, the latest lines (`max_chars`; the whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
   '',
   'send — `agentId` + `message`: steered into a working worker at its next tool gap. A task whose pane is gone revives first, then takes the text. A closed or spent task is refused; `Message sent` means it was applied.',
   '',
@@ -519,6 +513,28 @@ export default function subagentPlugin(ctx: Context): void {
     // ceiling instead of starting from zero.
     sessionReportBytes: () => reportBytes.delivered(),
     recordReportBytes: (bytes) => reportBytes.record(bytes),
+    // E14: what still owes the master a body, oldest first. A report the core no longer holds is
+    // stated as such instead of staying owed forever: the fact is already in the ledger, and a debt
+    // that can never be paid would wedge the cursor behind it for the rest of the session.
+    owedBodies: async () => {
+      const owed = planOwedBodies({ events: ledger.events(), bodySeq: ledger.bodiesDeliveredSeq() });
+      const out: OwedBody[] = [];
+      for (const fact of owed) {
+        const read = await readReportDocument(client, fact.pane);
+        out.push({
+          seq: fact.seq,
+          id: fact.pane,
+          text: read.kind === 'read'
+            ? read.value.text ?? `${fact.pane} · its report carried no text`
+            : `${fact.pane} · its report is no longer in the core (${read.kind})`,
+        });
+      }
+      return out;
+    },
+    markBodiesDelivered: (seq) => ledger.markBodiesDelivered(seq),
+    // E6: the ceiling is a promise to the context, so it wins over the body debt. Everything delivered
+    // has its body settled here; the facts stay, and `output` still reads one report on request.
+    abandonOwedBodies: () => ledger.markBodiesDelivered(ledger.deliveredSeq()),
     // E8b: the state a compaction re-states, from the ledger and the records — never from what the
     // conversation said before the summary replaced it.
     compactRoster: () => buildCompactRoster(),
@@ -1450,16 +1466,6 @@ export default function subagentPlugin(ctx: Context): void {
     retry: (params, toolCtx) => executeSubagentRetry(params, toolCtx),
     interrupt: (params, toolCtx) => executeSubagentInterrupt(params, toolCtx),
     output: (params, toolCtx) => executeSubagentOutput(params, toolCtx, outputActionDeps),
-    reports: (params) => executeSubagentReports(params, { client }),
-    // E1/E5: the master's own read of its ledger — what it missed when a notice was lost, readable
-    // after a `/reload` and after the record was swept, because the ledger is the source and the
-    // document only carries the body.
-    inbox: (params, toolCtx) => executeSubagentInbox(params, {
-      ledger: ledgerFor((toolCtx as { cwd?: string } | undefined)?.cwd ?? d.getCwd?.() ?? process.cwd()),
-      client,
-      description: (taskId: string) => tasks.get(taskId)?.description ?? '',
-      paneOwner: (pane: string) => panes.get(pane),
-    }),
     close: (params, toolCtx) => executeSubagentClose(params, toolCtx),
     help: async (_params, toolCtx) => {
       const cwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
@@ -1488,8 +1494,6 @@ export default function subagentPlugin(ctx: Context): void {
         Type.Literal('retry'),
         Type.Literal('interrupt'),
         Type.Literal('output'),
-        Type.Literal('reports'),
-        Type.Literal('inbox'),
         Type.Literal('close'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
@@ -1503,10 +1507,7 @@ export default function subagentPlugin(ctx: Context): void {
       taskId: Type.Optional(Type.String({ description: '[resume] Task id of a collected task, as printed by list' })),
       agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),
       message: Type.Optional(Type.String({ description: '[send] Follow-up message' })),
-      ids: Type.Optional(Type.Array(Type.String(), { description: '[reports] Pane ids whose reports to read, as a batch notice printed them' })),
-      since: Type.Optional(Type.Integer({ description: '[inbox] Return the facts after this seq (default: this session\'s delivered cursor; 0 = the whole ledger)' })),
-      limit: Type.Optional(Type.Integer({ description: '[inbox] How many facts one answer may carry (default 50, at most 200); the rest wait for the next call' })),
-      max_chars: Type.Optional(Type.Integer({ description: '[output|reports] Output cap (default 6000, 100-16000)' })),
+      max_chars: Type.Optional(Type.Integer({ description: '[output] Output cap (default 6000, 100-16000)' })),
       full: Type.Optional(Type.Boolean({ description: '[output] Return the whole pane buffer instead of the latest lines (default false)' })),
     }),
     outputSchema: SUBAGENT_OUTPUT_SCHEMA,

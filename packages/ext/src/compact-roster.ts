@@ -147,7 +147,7 @@ export function planCompactRoster(tasks: readonly RosterTask[]): string {
   const rest = ordered.length - lines.length;
   // The actions are named because the roster is where the master learns the vocabulary again.
   const trailer = rest > 0
-    ? `  and ${rest} more unsettled: subagent(action:"list") names every one, action:"inbox" the unread`
-    : '  subagent(action:"inbox") reads the waiting settlements; action:"list" the whole picture';
+    ? `  and ${rest} more unsettled: subagent(action:"list") names every one, and their bodies arrive with the next delivery`
+    : '  the waiting settlements arrive with the next delivery; action:"list" is the whole picture';
   return [header, ...lines, trailer].join('\n');
 }

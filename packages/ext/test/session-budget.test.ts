@@ -106,8 +106,8 @@ test('E6: remaining room never counts backwards, and the line states the numbers
   assert.equal(remainingReportBytes({ deliveredBytes: 500, ceilingBytes: 100 }), 0, 'an overshoot spends the rest');
   const line = sessionBudgetLine({ deliveredBytes: 40960, ceilingBytes: 32768 });
   assert.match(line, /^session report budget: 40960 B of 32768 B of report text already delivered in this session/);
-  assert.match(line, /travel as pointers here/, 'the delivery says why, in its own words');
-  assert.match(line, /subagent\(action:"reports"\)/, 'and names the call that reads them');
+  assert.match(line, /report bodies wait: each one arrives with a later delivery/, 'the delivery says why');
+  assert.match(line, /"output" reads a single report at once/, 'and names the one read that remains');
 });
 
 /* ── the delivery: under the ceiling nothing changes ────────────── */
@@ -132,25 +132,28 @@ test('E6: under the ceiling a delivery is byte for byte what it always was', () 
 });
 
 test('E6: a session with room left inlines what fits and names the budget that withheld the rest', () => {
-  // 500 B of room and ten median bodies: one fits, nine become pointers.
+  // 500 B of room and ten median bodies: one fits, nine stay owed to the next delivery.
   const budget: SessionReportBudget = { deliveredBytes: SESSION_REPORT_BUDGET_BYTES - 500, ceilingBytes: SESSION_REPORT_BUDGET_BYTES };
   const plan = planNoticeBatch(noticesFor(10, BODY_MEDIAN), NOTICE_BODY_BUDGET_BYTES, budget)!;
-  assert.equal(plan.inline.length, 1, 'first-fit against the room the session has left');
+  assert.equal(plan.inline.length, 1, 'the prefix the room allows is carried');
   assert.equal(plan.withheld.length, 9);
   assert.equal(plan.inlineBytes, BODY_MEDIAN);
-  assert.match(plan.text, /9 reports withheld above, in one call/);
+  assert.match(plan.text, /9 report bodies withheld above: the next delivery brings them in arrival order/);
+  assert.doesNotMatch(plan.text, /bodiesAbandoned/);
   assert.match(plan.text, new RegExp(`session report budget: ${budget.deliveredBytes} B of ${budget.ceilingBytes} B`),
     'the delivery says the SESSION budget withheld them, with the numbers');
 });
 
-test('E6: once the ceiling is spent every body is a pointer, and the text says why', () => {
+test('E6: once the ceiling is spent the debt is abandoned, and the text says why', () => {
   const spent: SessionReportBudget = { deliveredBytes: SESSION_REPORT_BUDGET_BYTES, ceilingBytes: SESSION_REPORT_BUDGET_BYTES };
   const plan = planNoticeBatch(noticesFor(10, BODY_MEDIAN), NOTICE_BODY_BUDGET_BYTES, spent)!;
   assert.equal(plan.inline.length, 0);
   assert.equal(plan.withheld.length, 10, 'identity is never budgeted: all ten are still named');
   assert.equal(carried(plan.text, bodiesFor(10, BODY_MEDIAN)), 0);
   assert.equal(plan.inlineBytes, 0);
-  assert.match(plan.text, /subagent\(action:"reports", ids:\[/);
+  // A debt nobody can pay would hold the cursor and its panes for the rest of the session.
+  assert.equal(plan.bodiesAbandoned, true, 'the ceiling ends the debt instead of queueing it forever');
+  assert.equal(plan.bodiesThrough, undefined, 'and no body cursor moves to a seq it did not carry');
   assert.match(plan.text, /session report budget: 32768 B of 32768 B of report text already delivered in this session/);
 });
 

@@ -10,13 +10,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import {
   formatSettlementEvent, openSettlementLedger, parseSettlementCursor, parseSettlementLedger,
-  planLedgerReplay, settlementKey, settlementLedgerPath, type SettlementEvent, type SettlementLedger,
+  planLedgerReplay, planOwedBodies, settlementKey, settlementLedgerPath, type SettlementEvent, type SettlementLedger,
 } from '../src/settlement-ledger.ts';
 import { createNoticeBuffer, type NoticeBuffer } from '../src/index-notices.ts';
 import { createPoller, replaySettlements, type Poller, type PollerHost } from '../src/subagent-poller.ts';
@@ -89,6 +89,53 @@ test('ledger file: a fact appended is a fact a new process reads back, with its 
     assert.equal(reopened.lastSeq(), 2);
     assert.equal(reopened.deliveredSeq(), 0, 'nothing was accepted, so nothing is delivered');
     assert.equal(reopened.append({ at: 3_000, taskId: 'task-b', pane: 'pB', turn: 1, kind: 'pane-gone' }).seq, 3);
+  } finally {
+    tmp.dispose();
+  }
+});
+
+test('E14 body cursor: it lags the row cursor, survives a reopen, and never passes a row not delivered', () => {
+  const tmp = tempFile();
+  try {
+    const ledger = openSettlementLedger({ file: tmp.path });
+    for (let i = 1; i <= 3; i += 1) {
+      ledger.append({ at: i * 1_000, taskId: `task-${i}`, pane: `p${i}`, turn: 1, kind: 'settled', payloadRef: `piher.rep.p${i}` });
+    }
+    assert.equal(ledger.bodiesDeliveredSeq(), 0, 'nothing has been paid yet');
+    // A body is not owed before its row went out: the two cursors are one pipeline.
+    ledger.markBodiesDelivered(3);
+    assert.equal(ledger.bodiesDeliveredSeq(), 0, 'a row nobody delivered cannot have its body paid');
+    ledger.markDelivered(3);
+    assert.equal(ledger.deliveredSeq(), 0, 'a gap below the accepted seq keeps the prefix still');
+    for (const seq of [1, 2, 3]) ledger.markDelivered(seq);
+    ledger.markBodiesDelivered(2);
+    assert.equal(ledger.bodiesDeliveredSeq(), 2);
+    const reopened = openSettlementLedger({ file: tmp.path });
+    assert.equal(reopened.deliveredSeq(), 3);
+    assert.equal(reopened.bodiesDeliveredSeq(), 2, 'the debt survives a restart, cursor and all');
+    assert.deepEqual(
+      planOwedBodies({ events: reopened.events(), bodySeq: reopened.bodiesDeliveredSeq() }).map((e) => e.seq),
+      [3],
+      'exactly the fact still owing a body, and nothing already paid',
+    );
+  } finally {
+    tmp.dispose();
+  }
+});
+
+test('E14 body cursor: a cursor written before bodies existed starts level with the rows', () => {
+  const tmp = tempFile();
+  try {
+    const ledger = openSettlementLedger({ file: tmp.path });
+    ledger.append({ at: 1_000, taskId: 'task-a', pane: 'pA', turn: 1, kind: 'settled', payloadRef: 'piher.rep.pA' });
+    ledger.append({ at: 2_000, taskId: 'task-b', pane: 'pB', turn: 1, kind: 'settled', payloadRef: 'piher.rep.pB' });
+    ledger.markDelivered(2);
+    // The old build's cursor: a version-1 file with no `bodySeq`. Those bodies went out inline, so an
+    // upgrade must not re-send the session's whole history as a debt.
+    writeFileSync(`${tmp.path}.seq`, `${JSON.stringify({ version: 1, deliveredSeq: 2 })}\n`);
+    const reopened = openSettlementLedger({ file: tmp.path });
+    assert.equal(reopened.bodiesDeliveredSeq(), 2, 'no flood of old reports on the first delivery');
+    assert.deepEqual(planOwedBodies({ events: reopened.events(), bodySeq: reopened.bodiesDeliveredSeq() }), []);
   } finally {
     tmp.dispose();
   }

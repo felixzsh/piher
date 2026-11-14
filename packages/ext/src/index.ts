@@ -189,6 +189,11 @@ export default async function (pi: ExtensionAPI) {
     // as it always was.
     sessionBudget: () => portSessionBudget(subagentPort.current, sessionCeilingBytes),
     recordDeliveryBytes: (bytes) => subagentPort.current?.recordReportBytes?.(bytes),
+    // E14: a body the notice could not carry is a debt the extension pays, not a read the master must
+    // remember to ask for (S27). The port owns the ledger, so the debt and its cursor live there.
+    owedBodies: () => subagentPort.current?.owedBodies?.() ?? Promise.resolve([]),
+    onBodiesDelivered: (seq) => subagentPort.current?.markBodiesDelivered?.(seq),
+    onBodiesAbandoned: () => subagentPort.current?.abandonOwedBodies?.(),
   });
   const deliverNotice = notices.deliverNotice;
 

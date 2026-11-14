@@ -74,9 +74,7 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 |---|---|
 | `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Several spawns in one message run in parallel (cap four) |
 | `send` | Follow-up steered between tool calls; a task with no pane revives first, a closed or spent one is refused |
-| `output` | What the worker printed since the previous `output` call, plus the final report once it has one |
-| `reports` | The bodies a notice withheld, by the `ids` that notice printed — one turn instead of ten |
-| `inbox` | The facts after `since` (default: this session's delivered cursor), `limit` at a time — how a lost notice is recovered without guessing |
+| `output` | What the worker printed since the previous `output` call, plus the final report once it has one — the one read for a single report |
 | `list` | Every actionable task with state, handle, role and last activity, plus another session's live ones marked |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
 | `retry` | Re-send the stored spawn prompt after a fault outside the task; a closed task starts a new one |
@@ -175,14 +173,16 @@ so.
 The ledger (`settlement-<sessionId>.jsonl`) is append-only, one line per fact, and its cursor is
 written **only after pi accepted the message**: a crash, a `/reload` or a compaction re-delivers
 what was never read instead of losing it, and every fact carries its (`taskId`, `turn`) so a repeat
-is recognisable rather than silent. `inbox` reads those facts, `reports` reads the withheld bodies
-from the same documents, and a report outlives its pane, its record and a core restart.
+is recognisable rather than silent. A report outlives its pane, its record and a core restart, and
+`output` reads one on request.
 
 On the parent side, a finished worker's result arrives as a notice that names the worker and marks
 its text as that worker's output; while the parent is busy, notices are buffered and the batch shows
 the first few plus a tail that says how many were withheld. Report text is budgeted twice — 4 KiB
-inline per delivery, 32 KiB across a session with a durable counter — and past either ceiling a row
-arrives with a pointer instead of a body, saying which budget withheld it. A compaction pauses the
+inline per delivery, 32 KiB across a session with a durable counter — and past the per-delivery
+budget a body is **owed, not lost**: the row always arrives, and the body follows in the next delivery,
+in arrival order, until the debt is paid. Only the session ceiling ends it, and the delivery says so.
+A compaction pauses the
 buffer, so a settlement that lands mid-cut is delivered after it, with a roster of running,
 settled-unread and failed tasks riding the same message.
 

@@ -63,11 +63,11 @@ export function portSessionBudget(
 }
 
 /** The one line a delivery adds when the session ceiling — and not the per-delivery budget — is why
- *  its bodies are pointers. It states the numbers it used, so the master can see what it is paying. */
+ *  its bodies are withheld. It states the numbers it used, so the master can see what it is paying. */
 export function sessionBudgetLine(budget: SessionReportBudget): string {
   return `session report budget: ${budget.deliveredBytes} B of ${budget.ceilingBytes} B of report text `
-    + 'already delivered in this session, so report bodies travel as pointers here '
-    + '(subagent(action:"reports") or "output" reads them in full)';
+    + 'already delivered in this session, so report bodies wait: each one arrives with a later '
+    + 'delivery, and "output" reads a single report at once';
 }
 
 /** The sidecar: beside the cursor the ledger writes (`<ledger>.jsonl.seq`), so one session's

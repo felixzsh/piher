@@ -17,6 +17,7 @@
  */
 
 import type { SettlementCard } from './settlement-card.ts';
+import type { OwedBody } from './settlement-ledger.ts';
 import { integerOption } from './options.ts';
 import { remainingReportBytes, sessionBudgetLine, type SessionReportBudget } from './session-budget.ts';
 
@@ -61,27 +62,43 @@ export interface NoticeDelivery {
   row?: NoticeRow;
 }
 
-/** What one delivery decided: the text, and which reports travelled (`inline`) against which became
- *  pointers (`withheld`) — the tests assert completeness through these, not by parsing the text. */
+/** What one delivery decided: the text, and which reports travelled (`inline`) against which are now
+ *  owed to the next delivery (`withheld`) — the tests assert completeness through these, not by
+ *  parsing the text. */
 export interface NoticeBatchPlan {
   text: string;
   inline: string[];
   withheld: string[];
   /** Report bytes this delivery carried inline: the only number the session ceiling may spend. */
   inlineBytes: number;
+  /** The last owed seq this delivery carried: the body cursor may advance to it, and no further. */
+  bodiesThrough?: number;
+  /** The session ceiling has no room left for report text, so this delivery carried no body and none
+   *  can arrive later in this session. The debt is abandoned (the facts stay, and `output` still reads
+   *  a single report): a debt that can never be paid would hold the cursor and its panes for good. */
+  bodiesAbandoned?: true;
 }
 
-/** The one call that reads a report whose body is not in the delivery. The address is the pane id, so
+/** One call that reads a report whose body is not in the delivery. The address is the pane id, so
  *  the call needs no search: the same `output` path a lone settlement already uses (G10). */
 export function reportPointer(id: string, indent = '  '): string {
   return `${indent}full report: subagent(action:"output", agentId:"${id}")`;
 }
 
-/** One call for every withheld report: N pointers must not cost N turns. */
-export function batchReportPointer(ids: readonly string[]): string {
-  const list = ids.map((id) => `"${id}"`).join(',');
-  return `${ids.length} report${ids.length === 1 ? '' : 's'} withheld above, in one call: `
-    + `subagent(action:"reports", ids:[${list}])`;
+/** A body that owes the master: `seq` is its ledger fact, and the order it arrives in is `seq` order. */
+export type { OwedBody };
+
+/** How a delivery that could not carry every body answers for them. It names no call, because there
+ *  is nothing to call: the next delivery brings them (S27/S28). The count is the promise. */
+export function pendingBodiesLine(withheld: readonly string[]): string {
+  const n = withheld.length;
+  return `${n} report${n === 1 ? ' body' : ' bodies'} withheld above: the next delivery brings`
+    + `${n === 1 ? ' it' : ' them'} in arrival order.`;
+}
+
+/** One owed body as its own block: the row already went out, so this only has to say whose text it is. */
+function formatOwedBody(body: OwedBody): string {
+  return `${body.id} · report sent earlier\n${body.text}`;
 }
 
 /** How a batch describes one row: identity first, then what the delivery did with its report. A row
@@ -96,36 +113,60 @@ export function formatNoticeRow(row: NoticeRow): string {
 
 /** Plan one delivery: empty → null (nothing to send); a batch of one → its own text, byte for byte.
  *
- *  For a real batch the budget is first-fit in arrival order — arrival order is the order the master
- *  will act on, and a reordering by size would make the same batch deliver differently on a retry. */
+ *  Bodies travel as a **strict prefix** in arrival order: once one does not fit, none behind it does.
+ *  First-fit would fill the remaining space with a smaller later body, and then the body cursor could
+ *  not be a prefix — an earlier body would still be owed below a later one already delivered. Bodies
+ *  owed from earlier deliveries go first, because they are older and must not be starved by a stream
+ *  of new settlements. */
 export function planNoticeBatch(
   notices: readonly NoticeDelivery[],
   bodyBudget: number = NOTICE_BODY_BUDGET_BYTES,
   session?: SessionReportBudget | null,
+  owed: readonly OwedBody[] = [],
 ): NoticeBatchPlan | null {
-  if (notices.length === 0) return null;
+  if (notices.length === 0 && owed.length === 0) return null;
   const inline: string[] = [];
   const withheld: string[] = [];
-  const [only] = notices;
-  if (notices.length === 1) {
-    const row = only?.row;
+  const blocks: string[] = [];
+  // A lone settlement is not a batch: it keeps the text (and the card) it has always had, and the
+  // per-delivery budget does not cut it. With bodies owed from before it is no longer lone.
+  const lone = notices.length === 1 && owed.length === 0 ? notices[0] : undefined;
+  if (lone !== undefined) {
+    const row = lone.row;
     const bytes = row?.body == null ? 0 : Buffer.byteLength(row.body, 'utf8');
-    // A lone settlement is not a batch: it keeps the text (and the card) it has always had, and the
-    // per-delivery budget does not cut it. The session ceiling is the one budget it cannot outrun,
-    // and spending it on one report would silence the rest of the session's settlements.
+    // The session ceiling is the one budget a lone report cannot outrun, and spending it on one report
+    // would silence the rest of the session's settlements.
     if (row?.body != null && session != null && bytes > remainingReportBytes(session)) {
       withheld.push(row.id);
       const text = [formatNoticeRow(row), reportPointer(row.id), sessionBudgetLine(session)].join('\n');
       return { text, inline, withheld, inlineBytes: 0 };
     }
     if (row?.body != null) inline.push(row.id);
-    return { text: only?.content ?? '', inline, withheld, inlineBytes: bytes };
+    return { text: lone.content, inline, withheld, inlineBytes: bytes };
   }
   // The stricter of the two ceilings: a delivery never gets more than its own budget, and never more
   // than the session has left.
-  const allowance = session == null ? bodyBudget : Math.min(bodyBudget, remainingReportBytes(session));
-  const blocks: string[] = [];
+  const remaining = session == null ? Number.POSITIVE_INFINITY : remainingReportBytes(session);
+  const allowance = Math.min(bodyBudget, remaining);
   let spent = 0;
+  /** Once a body fails to fit, every later body waits: the cursor is a prefix, not a set. */
+  let sealed = false;
+  let bodiesThrough: number | undefined;
+  // No room left for the whole session: nothing is owed that could ever be delivered, so the debt is
+  // abandoned with a line that says why. The rows carry the facts; `output` reads a report on demand.
+  const abandoned = remaining <= 0;
+  for (const body of owed) {
+    if (abandoned) break;
+    const bytes = Buffer.byteLength(body.text, 'utf8');
+    if (spent + bytes > allowance) {
+      sealed = true;
+      break;
+    }
+    spent += bytes;
+    blocks.push(formatOwedBody(body));
+    bodiesThrough = body.seq;
+  }
+  if (abandoned) sealed = true;
   for (const notice of notices) {
     const row = notice.row;
     // A notice with no row (a pane-closed or blind-watch warning) is one line of identity already.
@@ -136,13 +177,13 @@ export function planNoticeBatch(
     const lines = [formatNoticeRow(row)];
     if (row.body !== null) {
       const bytes = Buffer.byteLength(row.body, 'utf8');
-      if (spent + bytes <= allowance) {
+      if (!sealed && spent + bytes <= allowance) {
         spent += bytes;
         inline.push(row.id);
         lines.push(row.body);
       } else {
+        sealed = true;
         withheld.push(row.id);
-        lines.push(reportPointer(row.id));
       }
     } else {
       // No body in this row: name the read that gets what the worker did, whatever the ending was.
@@ -151,11 +192,18 @@ export function planNoticeBatch(
     if (row.note !== undefined) lines.push(row.note);
     blocks.push(lines.join('\n'));
   }
-  if (withheld.length > 0) blocks.push(batchReportPointer(withheld));
+  if (withheld.length > 0) blocks.push(pendingBodiesLine(withheld));
   // E6: when the session ceiling — not the per-delivery budget — shaped this delivery, the delivery
   // says so with its own numbers. Under the ceiling the text is byte for byte what it always was.
   if (session != null && allowance < bodyBudget) blocks.push(sessionBudgetLine(session));
-  return { text: blocks.join('\n\n'), inline, withheld, inlineBytes: spent };
+  return {
+    text: blocks.join('\n\n'),
+    inline,
+    withheld,
+    inlineBytes: spent,
+    ...(bodiesThrough === undefined ? {} : { bodiesThrough }),
+    ...(abandoned ? { bodiesAbandoned: true as const } : {}),
+  };
 }
 
 export interface NoticeBuffer {
@@ -200,6 +248,13 @@ export function createNoticeBuffer(opts: {
   sessionBudget?: () => SessionReportBudget | null;
   /** Record report bytes pi accepted. Called only after the send was taken, like `onAccepted`. */
   recordDeliveryBytes?: (bytes: number) => void;
+  /** E14: the bodies still owed from earlier deliveries, oldest first. The buffer carries what fits
+   *  and leaves the rest queued — a withheld body is delivered, never fetched by the master. */
+  owedBodies?: () => Promise<readonly OwedBody[]>;
+  /** After pi took the message: advance the body cursor to the last owed body that travelled. */
+  onBodiesDelivered?: (seq: number) => void;
+  /** E6/E14: the session ceiling ended report text, so the debt is abandoned rather than held. */
+  onBodiesAbandoned?: () => void;
 }): NoticeBuffer {
   const bodyBudget = opts.bodyBudgetBytes ?? noticeBodyBudgetBytes();
   const sessionOf = (): SessionReportBudget | null => opts.sessionBudget?.() ?? null;
@@ -217,6 +272,42 @@ export function createNoticeBuffer(opts: {
   };
   const pending: PendingNotice[] = [];
   const pendingPaneIds = new Set<string>();
+  /** Panes whose report body is still owed: GC must not reap them before the body is delivered, or
+   *  the debt could never be paid. Rebuilt from the ledger's owed list on every delivery. */
+  const owedPaneIds = new Set<string>();
+  /** Ask for the debt, then mark what this delivery settled. A missing reader (a test without a
+   *  ledger) simply means nothing is owed. */
+  const readOwed = async (): Promise<readonly OwedBody[]> => {
+    try {
+      return (await opts.owedBodies?.()) ?? [];
+    } catch (err) {
+      console.error(`piher: owed-body read failed: ${(err as Error)?.message ?? err}`);
+      return [];
+    }
+  };
+  const trackOwed = (owed: readonly OwedBody[], through: number | undefined, withheld: readonly string[]): void => {
+    owedPaneIds.clear();
+    for (const body of owed) if (through === undefined || body.seq > through) owedPaneIds.add(body.id);
+    // A body this delivery withheld is owed from now on, whether or not the ledger already says so.
+    for (const id of withheld) owedPaneIds.add(id);
+  };
+  const settleBodies = (plan: NoticeBatchPlan | null): void => {
+    if (plan?.bodiesAbandoned) {
+      try {
+        opts.onBodiesAbandoned?.();
+      } catch (err) {
+        console.error(`piher: body cursor abandon failed: ${(err as Error)?.message ?? err}`);
+      }
+      owedPaneIds.clear();
+      return;
+    }
+    if (plan?.bodiesThrough === undefined) return;
+    try {
+      opts.onBodiesDelivered?.(plan.bodiesThrough);
+    } catch (err) {
+      console.error(`piher: body cursor advance failed: ${(err as Error)?.message ?? err}`);
+    }
+  };
   /** E8: while a compaction is cutting its prefix, nothing is handed to pi. */
   let paused = false;
   /** A refused send is not a delivered settlement: keep the batch and its panes for the next flush. */
@@ -248,10 +339,12 @@ export function createNoticeBuffer(opts: {
         return;
       }
       // Even a lone notice is planned: under the session ceiling it is byte for byte what it always
-      // was, and over it the plan is the row and the pointer that say why (E6).
-      const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, sessionOf());
+      // was, and over it the plan is the row and the pointer that say why (E6). A body owed from an
+      // earlier delivery rides first, so a stream of settlements cannot starve it.
+      const owed = await readOwed();
+      const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, sessionOf(), owed);
       const text = plan?.text ?? content;
-      const keepsCard = text === content ? card ?? undefined : undefined;
+      const keepsCard = text === content && owed.length === 0 ? card ?? undefined : undefined;
       let accepted: boolean | void;
       try {
         accepted = await opts.send(text, 'followUp', keepsCard);
@@ -268,9 +361,17 @@ export function createNoticeBuffer(opts: {
       }
       if (content !== '' && paneId !== undefined) pendingPaneIds.delete(paneId);
       acceptAll([notice]);
+      settleBodies(plan);
+      trackOwed(owed, plan?.bodiesThrough, plan?.withheld ?? []);
       recordBytes(plan?.inlineBytes ?? 0);
     },
-    noticePending: () => pendingPaneIds,
+    noticePending: () => {
+      // A pane whose body is owed must stay GC-exempt: reaping it would lose the report the next
+      // delivery has promised.
+      const all = new Set(pendingPaneIds);
+      for (const id of owedPaneIds) all.add(id);
+      return all;
+    },
     pause() {
       paused = true;
     },
@@ -280,12 +381,19 @@ export function createNoticeBuffer(opts: {
     paused: () => paused,
     async flush(mode) {
       // A flush inside a compaction would put the batch into the prefix being summarized (E8).
-      if (paused || pending.length === 0) return;
+      if (paused) return;
+      // Take the batch synchronously, before any await: a notice that arrives while this send is in
+      // flight belongs to the next delivery, not to the message already being built.
       const flushed = pending.splice(0);
+      const owed = await readOwed();
+      // A debt with nothing new behind it is still a delivery: otherwise the bodies withheld by the
+      // last notice would wait for a settlement that may never come.
+      if (flushed.length === 0 && owed.length === 0) return;
       const plan = planNoticeBatch(
         flushed.map((n) => ({ content: n.content, ...(n.row ? { row: n.row } : {}) })),
         bodyBudget,
         sessionOf(),
+        owed,
       );
       if (plan && plan.text !== '') {
         let accepted: boolean | void;
@@ -312,13 +420,19 @@ export function createNoticeBuffer(opts: {
         const batch = opts.openBatch?.() ?? null;
         try {
           acceptAll(flushed);
+          // Both cursors move inside the same step, and only for what pi took: a crash between them
+          // would otherwise re-deliver a row whose body was already paid for (or the reverse).
+          settleBodies(plan);
+          trackOwed(owed, plan?.bodiesThrough, plan?.withheld ?? []);
         } finally {
           batch?.end();
         }
         // E6: what pi took is what the session has carried. Recorded after acceptance, like the
         // cursor, so a refused send or a notice still in RAM adds nothing.
         recordBytes(plan.inlineBytes);
-      }
-    },
+      } else {
+        // Nothing was sent: every body that was owed is still owed.
+        trackOwed(owed, undefined, []);
+      }    },
   };
 }

@@ -18,6 +18,7 @@ import {
   NOTICE_BODY_BUDGET_BYTES,
   type NoticeDelivery,
   type NoticeRow,
+  type OwedBody,
 } from '../src/index-notices.ts';
 import { formatSettlementNotice } from '../src/vocab.ts';
 
@@ -93,18 +94,17 @@ test('ten settlements in one delivery: ten rows, none missing, every median body
     `ten median reports stay inside a small delivery (${Buffer.byteLength(text)} B)`);
 });
 
-test('ten p90 settlements: ten rows, ten pointers, no bodies — and one call reads them all', async () => {
+test('ten p90 settlements: ten rows, no bodies — and the rest promised, not pointed', async () => {
   const text = await deliverBatch(10, BODY_P90);
   for (let i = 1; i <= 10; i += 1) {
     assert.ok(text.includes(`w${i} · fase ${i} · settled · ${BODY_P90} B`), `w${i} is still named`);
-    assert.ok(text.includes(`full report: subagent(action:"output", agentId:"w${i}")`),
-      `w${i}'s pointer names the exact call`);
   }
   assert.equal(carriedVerbatim(text, bodiesFor(10, BODY_P90)), 0, 'no 8 KB body fits the budget');
-  // One pointer per worker would cost ten turns: the batch line names them all in a single call.
-  const ids = Array.from({ length: 10 }, (_, i) => `"w${i + 1}"`).join(',');
-  assert.ok(text.includes(`10 reports withheld above, in one call: subagent(action:"reports", ids:[${ids}])`),
-    'the batch pointer is one call, with every withheld id in it');
+  assert.ok(text.includes('10 report bodies withheld above: the next delivery brings them in arrival order'),
+    'the withheld bodies name no call: the extension delivers them next');
+  assert.ok(!text.includes('action:"reports"'), 'the action that asked for them is gone');
+  // Ten pointers would be ten turns: a withheld body gets no per-row call, only the promise.
+  assert.ok(!text.includes('full report:'), 'no per-row call for a body the extension owes');
   // The rows are what a delivery is: cheap, complete, and honest about what it left behind.
   assert.ok(Buffer.byteLength(text) < 2000, `ten pointer rows cost ${Buffer.byteLength(text)} B`);
 });
@@ -123,7 +123,7 @@ test('a batch of fifty still names fifty settlements: identity is never budgeted
 test('the body budget is a knob: a smaller one withholds more, and says how many', async () => {
   const text = await deliverBatch(10, BODY_MEDIAN, 5 * BODY_MEDIAN);
   assert.equal(carriedVerbatim(text, bodiesFor(10, BODY_MEDIAN)), 5, 'the budget decides, not the count');
-  assert.match(text, /5 reports withheld above, in one call/);
+  assert.match(text, /5 report bodies withheld above: the next delivery brings them in arrival order/);
   assert.doesNotMatch(text, /not shown individually|own transcript/, 'and never withholds silently');
 });
 
@@ -186,10 +186,50 @@ test('measured: what a delivery costs at ten, and what the budget buys', async (
 
 /** The candidate shape is now the shipped one: the test above is the acceptance, this keeps the
  *  measured identity rule visible where the numbers are. */
-test('every withheld body names its own id twice: once in the row, once in the exact call', async () => {
-  const text = await deliverBatch(3, BODY_P90);
+test('a withheld body still names its worker: the promise in the notice, and the id on the body itself', async () => {  const text = await deliverBatch(3, BODY_P90);
   for (let i = 1; i <= 3; i += 1) {
-    const occurrences = text.split(`"w${i}"`).length - 1;
-    assert.ok(occurrences >= 2, `w${i} appears in its row and in the call that reads it (${occurrences})`);
+    assert.ok(text.includes(`w${i} · fase ${i} · settled`), `w${i} is named by its row, once`);
   }
+  // The body arrives later, and it has to say whose it is when it does.
+  const plan = planNoticeBatch([], 4096, null, [{ seq: 7, id: 'w9', text: 'the verdict' }])!;
+  assert.match(plan.text, /^w9 · report sent earlier\nthe verdict$/, 'the owed body carries its own id');
+  assert.equal(plan.bodiesThrough, 7, 'and the cursor may advance to it');
+});
+
+test('E14: the bodies a notice withheld arrive by themselves, in arrival order, once each', async () => {
+  const sent: string[] = [];
+  const advanced: number[] = [];
+  /** What the ledger still owes: the test plays the ledger, the buffer plays the extension. */
+  let owed: OwedBody[] = [];
+  /** The body cursor: what the delivery already carried, exactly as the ledger holds it. */
+  let bodySeq = 0;
+  let busy = true;
+  const budget = 3 * BODY_MEDIAN;
+  const buf = createNoticeBuffer({
+    isBusy: () => busy,
+    bodyBudgetBytes: budget,
+    send: async (content) => { sent.push(content); },
+    owedBodies: async () => owed.filter((body) => body.seq > bodySeq),
+    onBodiesDelivered: (seq) => { advanced.push(seq); bodySeq = seq; },
+  });
+  // Ten settlements in one turn, each with its own fact: three bodies fit, seven are owed.
+  for (let i = 1; i <= 10; i += 1) {
+    const body = closingMessage(`w${i}`, BODY_MEDIAN);
+    await buf.deliverNotice(formatSettlementNotice(`w${i}`, body), `w${i}`, null, undefined, rowFor(i, BODY_MEDIAN));
+  }
+  busy = false;
+  await buf.flush('followUp');
+  assert.equal(carriedVerbatim(sent[0]!, bodiesFor(10, BODY_MEDIAN)), 3, 'the budget carried the first three');
+  owed = Array.from({ length: 7 }, (_, i) => ({
+    seq: i + 4,
+    id: `w${i + 4}`,
+    text: closingMessage(`w${i + 4}`, BODY_MEDIAN),
+  }));
+  // Nothing new settles: the debt alone is still a delivery, or those bodies would never arrive.
+  for (let turn = 0; turn < 3; turn += 1) await buf.flush('followUp');
+  const drained = sent.slice(1).join('\n');
+  assert.equal(carriedVerbatim(drained, bodiesFor(10, BODY_MEDIAN).slice(3)), 7, 'every owed body arrived');
+  // Order is information: the oldest body is in the first draining delivery, not shuffled.
+  assert.ok(sent[1]!.indexOf('w4:') < sent[1]!.indexOf('w5:'), 'arrival order, not size order');
+  assert.deepEqual(advanced, [6, 9, 10], 'the cursor advances only over what travelled');
 });
