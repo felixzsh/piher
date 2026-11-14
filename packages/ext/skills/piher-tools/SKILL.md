@@ -2,7 +2,8 @@
 name: piher-tools
 description: >-
   Judgement for piher's two tools: when to delegate with subagent (spawn, send, retry,
-  output, list, interrupt, close, resume, help), what a good prompt contains, how to read
+  output, reports, inbox, list, interrupt, close, resume, help), what a good prompt
+  contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
   contract, and when a background job (start, status, log, stop, list) beats bash. It also
   holds the `hc` recipes for the one thing no tool owns: driving a live interactive program.
@@ -112,7 +113,8 @@ task was never spawned by this piher (a resumed session, another checkout's row)
 stored prompt and the call says so: send the task explicitly instead.
 
 `send` takes `agentId` and `message`. To a working worker it lands at its next tool gap,
-inside the same turn — a correction, not a queue, because there is no inbox. To a worker with
+inside the same turn — a correction, not a queue, because a worker has no mailbox of its own
+(`inbox` is your reader of the ledger, never its mailbox). To a worker with
 no turn in flight it wakes a new one, and a task whose pane is gone revives first. A closed
 or spent task is refused. `output` answers with what the worker has to say: its
 finalized report once it has finished, the latest lines while it runs (bounded by
