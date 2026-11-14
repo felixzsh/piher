@@ -65,6 +65,11 @@ export interface TaskRow {
    *  children, its subtree (shown by its own parent) and another session's live work apart. Absent on
    *  a row written before the chain existed: such a row cannot be attributed, so it stays visible. */
   chainSessions?: string[];
+  /** S14: the base the spawn composed the role at, and handed the child as `PIHER_ROLE_BASE`. A
+   *  revive reads exactly this, so a task whose checkout is not the spawning process's cwd still
+   *  resumes the role it was spawned with. Absent on a row written before it was recorded; the revive
+   *  then falls back to the process's role base and says nothing it cannot prove. */
+  roleBase?: string;
   /** The checkout the spawn created, if any. */
   worktree?: WorktreeRecord;
   createdAt: number;
@@ -110,18 +115,25 @@ export function toTaskRow(entry: TaskEntry): TaskRow {
  * - `subtree` — descended from me through another session: its own parent lists it, never I do;
  * - `other` — another session's live work: visible and marked, as it always was. A row with no chain
  *   (written before the chain existed) cannot be attributed, so it is `other`, never hidden.
+ *
+ * `ownSessionIds` is every session this PROCESS has run under, not just the live one: a resume or a
+ * branch switch inside one process re-derives the current id while the chain a row carries was
+ * frozen at spawn, so comparing against the live id alone would hand my own subtree to `other` after
+ * a switch. The set only grows, so a row of an earlier run stays attributable to me.
  */
 export type ForeignRowKind = 'mine' | 'subtree' | 'other';
 
 export function classifyForeignRow(
   row: Pick<TaskRow, 'chainSessions'>,
-  mySessionId: string,
+  ownSessionIds: ReadonlySet<string>,
 ): ForeignRowKind {
   const chain = row.chainSessions ?? [];
   const spawner = chain.at(-1);
-  if (mySessionId === '' || spawner === undefined) return 'other';
-  if (spawner === mySessionId) return 'mine';
-  return chain.includes(mySessionId) ? 'subtree' : 'other';
+  if (ownSessionIds.size === 0 || spawner === undefined) return 'other';
+  if (ownSessionIds.has(spawner)) return 'mine';
+  return chain.some((session) => session !== '' && ownSessionIds.has(session))
+    ? 'subtree'
+    : 'other';
 }
 
 export function isClosed(row: Pick<TaskRow, 'closedAt'>): boolean {
@@ -184,6 +196,9 @@ export function parseTaskRow(value: unknown): TaskRow | null {
   const chainSessions = Array.isArray(rec.chainSessions)
     ? rec.chainSessions.filter((s): s is string => typeof s === 'string' && s !== '')
     : [];
+  const roleBase = typeof rec.roleBase === 'string' && rec.roleBase.trim() !== ''
+    ? rec.roleBase
+    : null;
   return {
     taskId: rec.taskId,
     description: asString(rec.description),
@@ -191,6 +206,7 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     lifecycle,
     cwd: asString(rec.cwd),
     ...(chainSessions.length > 0 ? { chainSessions } : {}),
+    ...(roleBase ? { roleBase } : {}),
     ...(worktree ? { worktree } : {}),
     createdAt: asTime(rec.createdAt) ?? 0,
     closedAt: asTime(rec.closedAt),

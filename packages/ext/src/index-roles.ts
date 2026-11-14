@@ -10,12 +10,14 @@ import {
   latestRoleManifestRecord,
   manifestFromRecord,
   planMountSwitch,
+  planReplayAdoption,
   planRoleSwitch,
   planSwitchActiveTools,
   roleRecordDiffers,
+  switchableRoleNames,
   type RoleState,
 } from './role-state.ts';
-import { RESERVED_ROLE_NAMES, listRoleNames } from './role-loader.ts';
+import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig } from './role-loader.ts';
 import { catalogEntries, catalogSearchDirs, renderRoleCatalog } from './role-catalog.ts';
 import { ROLE_MANIFEST_CUSTOM_TYPE } from './renderers.ts';
 
@@ -68,12 +70,31 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     }
     return catalog;
   }
+  /** Does this role's file declare `delegate`? null when the file cannot be read at all. The one
+   *  reader behind the sanitized menu, the switch guard and the replay guard, so none of the three
+   *  can disagree with another about what a role declares. */
+  function roleDeclaresDelegate(name: string): boolean | null {
+    try {
+      const builtin = RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {};
+      const opts = { baseDir: roleBase, ...builtin };
+      return loadRoleConfig(name, opts).manifest.delegate !== undefined;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Same-origin sync (RFC docs/rfc-pi-0.86-dynamic-tools.md §4.3): reconcile roleState against the CURRENT
    * branch point on session_start (resume) and session_tree — pi's tool deltas revert the loadout at the
    * branch point, so the gate manifest must follow or it would keep the post-switch tools. Replay only
    * when the last record names a DIFFERENT role (name equality tolerates on-disk drift and keeps the env
-   * value authoritative on resume); the anchor entry is written only on change so resume replay still works. */
+   * value authoritative on resume); the anchor entry is written only on change so resume replay still
+   * works.
+   *
+   *  S1/S2/S10: the replay is a role switch by another name, so the mount guard applies to it
+   *  too — a record naming a role that contradicts the mount is NOT adopted, and the refusal is
+   *  stated once rather than swallowed. */
+  let lastReplayRefusal: string | null = null;
   function syncFromBranch(ctx: unknown): void {
     if (!roleState.manifest) return;
     try {
@@ -81,11 +102,22 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         (ctx as { sessionManager?: { getBranch?: () => readonly unknown[] } }).sessionManager?.getBranch?.() ?? [];
       const record = latestRoleManifestRecord(branchEntries);
       if (record && record.role !== roleState.manifest.role) {
-        roleState.manifest = manifestFromRecord(record);
-        roleState.origin = record.origin === 'switch' ? 'switch' : 'env';
-        roleState.switchedBy = record.switchedBy ?? null;
-        roleState.switchedAt = record.ts ?? null;
-        console.error(`[piher] role replay: ${record.role} (origin ${record.origin ?? 'env'}, switchedBy ${record.switchedBy ?? '?'})`);
+        const adoption = planReplayAdoption({
+          mountsMaster: d.mountsMaster,
+          recordRole: record.role,
+          recordDeclares: roleDeclaresDelegate(record.role),
+        });
+        if (adoption.adopt === false) {
+          if (adoption.reason !== lastReplayRefusal) console.error(`[piher] ${adoption.reason}`);
+          lastReplayRefusal = adoption.reason;
+        } else {
+          lastReplayRefusal = null;
+          roleState.manifest = manifestFromRecord(record);
+          roleState.origin = record.origin === 'switch' ? 'switch' : 'env';
+          roleState.switchedBy = record.switchedBy ?? null;
+          roleState.switchedAt = record.ts ?? null;
+          console.error(`[piher] role replay: ${record.role} (origin ${record.origin ?? 'env'}, switchedBy ${record.switchedBy ?? '?'})`);
+        }
       }
       if (roleRecordDiffers(record, roleState)) {
         const m = roleState.manifest;
@@ -218,8 +250,17 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
       if (name === '') {
         const names = new Set<string>(RESERVED_ROLE_NAMES);
         for (const n of listRoleNames(roleBase)) names.add(n);
+        const all = [...names].sort();
+        // S1/S2/S10: the menu offers exactly what the guard accepts. A name this process could not
+        // switch into is not advertised, and the count says why the list looks short.
+        const available = switchableRoleNames(d.mountsMaster, all, roleDeclaresDelegate);
+        const hidden = all.length - available.length;
         notify(
-          `Current role: ${current.role} (origin: ${roleState.origin}). Available: ${[...names].sort().join(', ')}`,
+          `Current role: ${current.role} (origin: ${roleState.origin}). Available: `
+          + `${available.join(', ') || '(none)'}`
+          + `${hidden > 0
+            ? ` (${hidden} hidden: their \`delegate\` cannot be matched to this process's delegation)`
+            : ''}`,
           'info',
         );
         return;

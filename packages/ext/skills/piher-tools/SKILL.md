@@ -225,5 +225,7 @@ hc interrupt db                              # stop the current job, keep the pr
 A role is a JSON manifest read from `<workspace>/.piher/roles/`, then the user-global
 directory, then piher's builtin roles; it declares model, thinking level, tool allowlist,
 guidelines and lifetime, and per-spawn overrides do not exist. Roles are discovered through
-the `piher-roles` prompt section; `/piher-config show all` reports every knob's value and its
-source.
+the `piher-roles` prompt section; `/piher-role` lists only the roles a switch from this
+process can accept (a role whose `delegate` disagrees with the mount this process started
+with is refused and therefore not offered), and `/piher-config show all` reports every knob's
+value and its source.

@@ -596,6 +596,93 @@ test('mount guard: a switch that contradicts the process’s delegation is refus
   assert.equal(mounted.runtime.state.manifest?.role, 'project-owner');
 }));
 
+test('/piher-role offers exactly the names its own guard accepts (S1, S2, S10)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-menu').path);
+  const ws = cleanup.tempDir('catalog-ws-menu').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
+    role: 'bounds-worker', version: '1.0.0', description: 'worker profile', manifest: { tools: ['read'] },
+  }));
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', description: 'own a project',
+    manifest: { tools: ['read', 'subagent'], delegate: {} },
+  }));
+  await writeFile(join(wsDir, 'half-broken.json'), '{not json');
+
+  /** The `Available:` line the command notifies (the surface a person reads before typing a name). */
+  const menu = async (mountsMaster: boolean): Promise<string> => {
+    const { pi } = await mountRoleRuntime({ mountsMaster, ws });
+    const seen: string[] = [];
+    const ctx = { ui: { notify: (text: string) => { seen.push(text); } } };
+    await pi.commands.get('piher-role')!.handler!('', ctx);
+    assert.equal(seen.length, 1, `one notification: ${JSON.stringify(seen)}`);
+    return seen[0]!;
+  };
+
+  // A process that mounts the tree may only switch into roles that declare `delegate`: the menu
+  // offers those, and says how many it left out instead of listing names the switch would refuse.
+  const mounted = await menu(true);
+  assert.match(mounted, /Available: master, project-owner/, `the mounted menu: ${mounted}`);
+  assert.doesNotMatch(mounted, /bounds-worker/, 'a worker role is not offered to a mounting process');
+  assert.doesNotMatch(mounted, /half-broken/, 'and an unreadable role is offered to nobody');
+  assert.match(mounted, /\(3 hidden: their `delegate` cannot be matched to this process's delegation\)/,
+    'the short list says why it is short');
+
+  // ...and a worker pane is offered the worker roles, never a delegating one.
+  const bare = await menu(false);
+  assert.match(bare, /Available: bounds-worker, worker-default/, `the worker menu: ${bare}`);
+  assert.doesNotMatch(bare, /project-owner/, 'a delegating role is not offered to a process with no tree');
+  assert.doesNotMatch(bare, /\bmaster\b/, 'nor the reserved root role');
+}));
+
+test('replay guard: a replayed role record never contradicts the mounted tree (S1, S2, S10)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-replay').path);
+  const ws = cleanup.tempDir('catalog-ws-replay').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
+    role: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
+  }));
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+  }));
+  const record = (role: string): unknown => ({
+    type: 'custom',
+    customType: 'piher.role-manifest',
+    data: { version: 1, role, manifestVersion: '1.0.0', tools: ['read'], permissions: { '*': 'allow' }, unknownTools: 'allow', origin: 'switch' },
+  });
+  const branchOf = (...roles: string[]): unknown => ({ sessionManager: { getBranch: () => roles.map(record) } });
+
+  const { runtime } = await mountRoleRuntime({ mountsMaster: true, ws });
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+  try {
+    // A branch that recorded a worker role would hand a mounting process a manifest that hides the
+    // tool its live subtree answers to. The mount wins, and the refusal is stated rather than swallowed.
+    runtime.syncFromBranch(branchOf('bounds-worker'));
+    assert.equal(runtime.state.manifest?.role, 'worker', 'the mounted role stands');
+    const refusals = logged.filter((line) => /replayed role not adopted/.test(line));
+    assert.equal(refusals.length, 1, `stated once: ${JSON.stringify(logged)}`);
+    assert.match(refusals[0]!, /bounds-worker/, 'naming the record it refused');
+    assert.match(refusals[0]!, /fixed when it starts/, 'and why');
+
+    // A second sync of the same contradicting branch repeats nothing: the reason is stated once.
+    runtime.syncFromBranch(branchOf('bounds-worker'));
+    assert.equal(logged.filter((line) => /replayed role not adopted/.test(line)).length, 1);
+    assert.equal(runtime.state.manifest?.role, 'worker');
+
+    // A record that agrees with the mount is adopted, as it always was.
+    runtime.syncFromBranch(branchOf('project-owner'));
+    assert.equal(runtime.state.manifest?.role, 'project-owner', 'an agreeing record still replays');
+  } finally {
+    console.error = original;
+  }
+}));
+
 test('role runtime: a session that cannot spawn carries no piher-roles section', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-worker').path);

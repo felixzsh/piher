@@ -51,7 +51,7 @@ import {
   writeTaskView,
 } from '../task-store.ts';
 import { platformPaths } from '../platform-paths.ts';
-import { listRoleNames, loadRoleConfig } from '../role-loader.ts';
+import { listRoleNames, loadRoleConfig, roleLayers } from '../role-loader.ts';
 import { composeForRole, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
@@ -159,14 +159,18 @@ const SUBAGENT_MANUAL = [
 const SUBAGENT_CONCURRENCY = 4;
 
 /**
- * S14: what a revive must know about the task's role, re-derived from the stored file — never from
- * the launch, and never from the reviving process's own environment, which the child inherits.
+ * S14: what a revive must know about the task's role, re-derived from the stored role at the base
+ * the SPAWN used — never from the launch, and never from this process's own cwd or environment (the
+ * child inherits them). `roleBase` comes from the task row for exactly this reason: a task placed
+ * with `cwd:`/`worktree:` was composed at the spawner's base, and re-resolving anywhere else could
+ * hand the revived pane a different manifest, lifetime and `delegate` than the worker was spawned
+ * with.
  *
  * A role nobody can read is REFUSED here rather than degraded: reviving a delegating pane as a
- * worker would leave a live subtree behind a manifest that hides the tool that reaches it, and
- * reviving it with this process's own manifest would enforce the wrong role (S2, S13).
+ * worker would leave a live subtree behind a manifest that hides the tool that reaches it (S2,
+ * S13).
  */
-function reviveIdentity(kind: string): {
+function reviveIdentity(kind: string, recordedBase: string | undefined): {
   role: string;
   lifecycle: Lifecycle;
   delegate: boolean;
@@ -174,7 +178,9 @@ function reviveIdentity(kind: string): {
 } {
   // A "task" pane was spawned with no role of its own: the same substitution the spawn made.
   const role = kind === 'task' ? 'worker-default' : kind;
-  const baseDir = process.env.PIHER_ROLE_BASE || process.cwd();
+  // A row written before the base was recorded has only the process's own: name it, do not pretend
+  // it.
+  const baseDir = recordedBase ?? process.env.PIHER_ROLE_BASE ?? process.cwd();
   try {
     const composed = composeForRole(role, [], { loadRoleOpts: { baseDir } });
     return {
@@ -184,11 +190,14 @@ function reviveIdentity(kind: string): {
       env: spawnRoleEnv(composed, baseDir),
     };
   } catch (err) {
+    // The files it searched, exactly as the loader searched them: the recovery is to fix the one
+    // that holds the mistake and resume again. Re-spawning the same role name would fail for the
+    // same cause.
+    const files = roleLayers({ baseDir }).map((layer) => `${layer.dir}/${role}.json`);
     throw new ToolError(
-      `cannot revive this task: its role "${role}" could not be read from ${baseDir} — `
-      + `${(err as Error).message}. Fix that role file and resume again, or start the work again `
-      + 'from the stored brief with subagent(action:"spawn", taskId:"<this task>"). A reviving pane '
-      + 'never quietly becomes a different role than the worker was spawned with.',
+      `cannot revive this task: its role "${role}" could not be read — ${(err as Error).message}. `
+      + `Fix ${files.join(' or ')}, then resume this task again. A reviving pane never quietly `
+      + 'becomes a different role than the worker was spawned with.',
     );
   }
 }
@@ -349,6 +358,17 @@ export default function subagentPlugin(ctx: Context): void {
   /* In-memory session view: the task ids this session delegated, in order (S4). Spawn appends;
    * without a transcript path it stays in memory only (S25). */
   const viewIds: string[] = [];
+  /** Every session id this PROCESS has run under (S9). A resume or a branch switch inside one
+   *  process re-derives the live id while the `chainSessions` a row carries were frozen at spawn, so
+   *  a listing that compared against the live id alone would hand this process's own subtree to the
+   *  "another session" case after a switch. The set only grows: a row of an earlier run stays mine.
+   *  A RESTARTED process starts empty, and honestly treats the previous run's rows as another
+   *  session's work — they are that session's view and ledger, shown as `[otra sesión]` while live. */
+  const ownSessions = new Set<string>();
+  function noteOwnSession(): void {
+    const id = bareSessionId(d.getSessionId());
+    if (id !== '') ownSessions.add(id);
+  }
   /* Observation cache: the last liveness core reported per task. It feeds only the state text
    *  surfaces print; an action never reads it to decide (S26). */
   const observations = new Map<string, TaskObservation>();
@@ -680,6 +700,8 @@ export default function subagentPlugin(ctx: Context): void {
   }
 
   scoped.on('session_start', async (event: unknown, eventCtx: unknown) => {
+    // S9: the id this run will use joins the set the listing attributes rows to (it only grows).
+    noteOwnSession();
     // The reason is core's own word for it (`startup`, `reload`, `new`, `resume`, `fork`): a fork is
     // the only one that lands on a session file with no state of its own, so it inherits the parent's
     // view document before the restore reads it.
@@ -694,6 +716,8 @@ export default function subagentPlugin(ctx: Context): void {
     await recoverRunningPollers('session_start');
   });
   scoped.on('session_tree', async (_event: unknown, eventCtx: unknown) => {
+    // S9: a branch navigation may land on a session file with another id: both stay mine.
+    noteOwnSession();
     const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
     restoreTasks(board, typeof ctxCwd === 'string' ? ctxCwd : undefined);
     await replaySettlementLedger(typeof ctxCwd === 'string' ? ctxCwd : undefined);
@@ -755,9 +779,10 @@ export default function subagentPlugin(ctx: Context): void {
     // D86 trust matches spawn; revive has no tool context, so use the process cwd.
     const approve = await approveFor(entry.cwd, process.cwd());
     const argv = launchParts(resumeFile, null, null, approve);
-    // S14: the role's facts come from its file at the base the spawn would have read, and a file
-    // nobody can read refuses the revive here — before a pane exists to carry the wrong role.
-    const identity = reviveIdentity(entry.kind);
+    // S14: the role's facts come from its file at the base the SPAWN used (recorded on the row),
+    // and a file nobody can read refuses the revive here — before a pane exists to carry the wrong
+    // role.
+    const identity = reviveIdentity(entry.kind, latest.roleBase ?? entry.roleBase);
     const lifecycle = identity.lifecycle;
     // Admission, not readiness: the slot is held only while the pane is created, so a revive still
     // waiting for its agent to report ready cannot starve a spawn (S50). The wait below runs outside
@@ -1436,10 +1461,10 @@ export default function subagentPlugin(ctx: Context): void {
     for (const row of rows) refreshFromRecord(row);
     const visible = rows.filter(isActionable);
     const cwd = (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
-    const mySession = bareSessionId(d.getSessionId());
+    noteOwnSession();
     const outside = listTaskRecords(cwd)
       .filter((row) => isActionable(row) && !viewIds.includes(row.taskId) && !tasks.has(row.taskId))
-      .map((row) => ({ row, kind: classifyForeignRow(row, mySession) }))
+      .map((row) => ({ row, kind: classifyForeignRow(row, ownSessions) }))
       // A descendant of mine that another session spawned is that session's to show: hiding it is
       // the whole point of S9 (the root never reads below its child).
       .filter((entry) => entry.kind !== 'subtree')

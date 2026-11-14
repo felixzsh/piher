@@ -75,7 +75,7 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 | `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Pass `taskId` instead of `prompt` to start a new task from the brief piher stored for it — the recovery when a spawn never got going, with no brief to retype. Several spawns in one message run in parallel (cap four) |
 | `send` | Follow-up steered between tool calls; a task with no pane revives first, a closed or spent one is refused |
 | `output` | What the worker printed since the previous `output` call, plus the final report once it has one — the one read for a single report |
-| `list` | Every actionable task with state, handle, role and last activity, plus another session's live ones marked |
+| `list` | Every actionable task this session holds, with state, handle, role and last activity — plus another session's live ones marked `[otra sesión]`. A grandchild is never here: the level that spawned it lists it, so a master reads only its own children |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
 | `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists — it continues the session; `spawn` + `taskId` restarts from the brief |
 | `close` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
@@ -130,7 +130,7 @@ when to reach for them.
 
 | Command | Purpose |
 |---|---|
-| `/piher-role` | Without arguments: the current role and the available names. `/piher-role <name>` switches mid-session (widening beyond the current toolset asks for confirmation) |
+| `/piher-role` | Without arguments: the current role and the names a switch can actually accept — a role whose `delegate` disagrees with what this process mounts is not offered, and the line says how many it left out. `/piher-role <name>` switches mid-session (widening beyond the current toolset asks for confirmation; a switch that contradicts the mount is refused) |
 | `/piher-config` | Read-only configuration guide: the plane index, `show [roles\|env\|all]` with effective value and source, `check`, `doc` |
 | `/piher-locks` | Write locks held by this pane and by live panes — the human view of the `piher.lock.<hash>` labels |
 

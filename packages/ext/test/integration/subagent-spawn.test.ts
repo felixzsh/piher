@@ -33,6 +33,8 @@ test('list: my children, my subtree and another session, three cases in one task
   // The session id a record's chain names is this session's bare id (the timestamp prefix is not it).
   const mySession = join(cwd, '2026-01-01T00-00-00-000Z_sess-me.jsonl');
   writeFileSync(mySession, '{}\n');
+  /** The live id the plugin reads: a resume or a branch switch re-derives it inside one process. */
+  let liveSession = 'sess-me';
   try {
     // Four records, one directory: the shape a repository has once a chain is three levels deep.
     seedTaskDocuments(null, [
@@ -43,7 +45,7 @@ test('list: my children, my subtree and another session, three cases in one task
     ]);
     const mounted = await mountSubagent({
       client: { getTerminal: async (id: string) => terminalInfo({ id, state: 'live', status: 'working' }) },
-      deps: { getSessionId: () => 'sess-me', getSessionFile: () => mySession, getCwd: () => cwd },
+      deps: { getSessionId: () => liveSession, getSessionFile: () => mySession, getCwd: () => cwd },
     });
     try {
       await fire(mounted.pi, 'session_start', { reason: 'startup' }, { sessionManager: { getBranch: () => [] }, cwd });
@@ -57,8 +59,34 @@ test('list: my children, my subtree and another session, three cases in one task
       assert.match(listed, /^\[otra sesión\] p-other \[/m, 'another session is marked, not hidden');
       // A record written before the chain existed cannot be attributed: visible, not silently hidden.
       assert.match(listed, /^\[otra sesión\] p-legacy \[/m, 'an unattributable row stays visible');
+
+      // A resume or a branch switch inside this process moves the live session id, while the chain a
+      // row carries was frozen at spawn: the previous run's subtree must stay mine, not become another
+      // session's (which would hand the root a channel to its grandchild, and list it as foreign).
+      liveSession = 'sess-next';
+      await fire(mounted.pi, 'session_tree', {}, { sessionManager: { getBranch: () => [] }, cwd });
+      const afterSwitch = (await runSubagent(mounted.pi, { action: 'list' }, cwd)).content[0]!.text;
+      assert.match(afterSwitch, /^p-mine \[/m, `my older child is still mine: ${afterSwitch}`);
+      assert.doesNotMatch(afterSwitch, /p-grand/, `and my subtree is still mine to hide: ${afterSwitch}`);
+      assert.match(afterSwitch, /^\[otra sesión\] p-other \[/m, 'another session still lists as one');
     } finally {
       await mounted.root.fiber.dispose();
+    }
+
+    // A RESTARTED process is a new session with no memory of the previous run's ids: those rows are
+    // that session's work, so they stay visible and marked rather than becoming this process's.
+    liveSession = 'sess-restarted';
+    const restarted = await mountSubagent({
+      client: { getTerminal: async (id: string) => terminalInfo({ id, state: 'live', status: 'working' }) },
+      deps: { getSessionId: () => liveSession, getSessionFile: () => mySession, getCwd: () => cwd },
+    });
+    try {
+      await fire(restarted.pi, 'session_start', { reason: 'new' }, { sessionManager: { getBranch: () => [] }, cwd });
+      const listed = (await runSubagent(restarted.pi, { action: 'list' }, cwd)).content[0]!.text;
+      assert.match(listed, /^\[otra sesión\] p-mine \[/m, `a previous run's child is another session's: ${listed}`);
+      assert.match(listed, /^\[otra sesión\] p-grand \[/m, 'and so is its subtree, visible rather than mine');
+    } finally {
+      await restarted.root.fiber.dispose();
     }
   } finally {
     home.dispose();
@@ -1006,97 +1034,91 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
   });
 });
 
-test('revive: the second fact is re-derived from the role file, never from the launch (S14)', async () => {
-  // The role base a real master carries: the root's checkout, which is where the revive resolves the
-  // role file (the spawn path resolves the same one through its tool context).
-  const previousBase = process.env.PIHER_ROLE_BASE;
-  try {
-    await withWorkerEnv(async (env) => {
-      process.env.PIHER_ROLE_BASE = env.cwd;
-      env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'roles');
-      mkdirSync(rolesDir, { recursive: true });
-      const ownerFile = join(rolesDir, 'project-owner.json');
-      const ownerRole = (delegate: boolean) => JSON.stringify({
-        role: 'project-owner', version: '1.0.0',
-        manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, ...(delegate ? { delegate: {} } : {}) },
-      });
-      writeFileSync(ownerFile, ownerRole(true));
+test('revive: the second fact is re-derived from the role file, at the base the SPAWN used (S14)', async () => {
+  // No PIHER_ROLE_BASE here on purpose: the base is the one the spawn recorded on the row. This test
+  // therefore fails if the revive resolves anywhere else (the process cwd holds no such role).
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const rolesDir = join(env.cwd, '.piher', 'roles');
+    mkdirSync(rolesDir, { recursive: true });
+    const ownerFile = join(rolesDir, 'project-owner.json');
+    const ownerRole = (delegate: boolean) => JSON.stringify({
+      role: 'project-owner', version: '1.0.0',
+      manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, ...(delegate ? { delegate: {} } : {}) },
+    });
+    writeFileSync(ownerFile, ownerRole(true));
 
-      const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
-      const paneId = spawned.details?.paneId as string;
-      const taskId = spawned.details?.taskId as string;
-      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1');
-      await waitFor(() => env.frames.length === 1);
-      await env.settle(paneId, taskId, 'REPORT: still here');
+    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1');
+    // The row records the base the spawn composed at, which is also what the child was handed.
+    assert.equal(readTaskRecord(env.cwd, taskId)?.roleBase, env.cwd, 'the spawn records its role base');
+    assert.equal(env.spawnEnvs[0]!.PIHER_ROLE_BASE, env.cwd, 'and hands the child the same one');
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: still here');
 
-      // A delegating role keeps its subtree across a revive: the fact comes back with the process.
-      env.paneGone = true;
-      const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
-      assert.match(sent.content[0]!.text, /Message sent to subagent/);
-      assert.equal(env.spawnEnvs.length, 2, 'a second terminal carries the revive');
-      assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
-      assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'and it still delegates: nobody re-declared it at the gate');
-      const revived = JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { taskId?: string; role?: string; chain?: string[] };
-      assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
-      assert.equal(revived.role, 'project-owner');
-      assert.equal(revived.chain?.at(-1), 'project-owner');
+    // A delegating role keeps its subtree across a revive: the fact comes back with the process.
+    env.paneGone = true;
+    const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
+    assert.match(sent.content[0]!.text, /Message sent to subagent/);
+    assert.equal(env.spawnEnvs.length, 2, 'a second terminal carries the revive');
+    assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
+    assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'and it still delegates: nobody re-declared it at the gate');
+    assert.equal(env.spawnEnvs[1]!.PIHER_ROLE_BASE, env.cwd, 'and it resolves the role at the spawn\'s base');
+    const revived = JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { taskId?: string; role?: string; chain?: string[] };
+    assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
+    assert.equal(revived.role, 'project-owner');
+    assert.equal(revived.chain?.at(-1), 'project-owner');
 
-      // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
-      // worker, which is the same rule read the other way.
-      writeFileSync(ownerFile, ownerRole(false));
-      const revivedPane = sent.details?.paneId as string;
-      await waitFor(() => env.frames.length === 2);
-      await env.settle(revivedPane, taskId, 'REPORT: second round');
-      env.paneGone = true;
-      await runSubagent(env.pi, { action: 'send', agentId: revivedPane, message: 'again' }, env.cwd);
-      assert.equal(env.spawnEnvs.length, 3);
-      assert.equal(env.spawnEnvs[2]!.PIHER_SUBAGENT, '1');
-      assert.equal(env.spawnEnvs[2]!.PIHER_DELEGATE, undefined, 'no declaration in the file, no master tree');
-    }, { paneSeq: true });
-  } finally {
-    if (previousBase === undefined) delete process.env.PIHER_ROLE_BASE;
-    else process.env.PIHER_ROLE_BASE = previousBase;
-  }
+    // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
+    // worker, which is the same rule read the other way.
+    writeFileSync(ownerFile, ownerRole(false));
+    const revivedPane = sent.details?.paneId as string;
+    await waitFor(() => env.frames.length === 2);
+    await env.settle(revivedPane, taskId, 'REPORT: second round');
+    env.paneGone = true;
+    await runSubagent(env.pi, { action: 'send', agentId: revivedPane, message: 'again' }, env.cwd);
+    assert.equal(env.spawnEnvs.length, 3);
+    assert.equal(env.spawnEnvs[2]!.PIHER_SUBAGENT, '1');
+    assert.equal(env.spawnEnvs[2]!.PIHER_DELEGATE, undefined, 'no declaration in the file, no master tree');
+  }, { paneSeq: true });
 });
 
-test('revive: a role file nobody can read refuses the revive instead of demoting the pane', async () => {
+test('revive: a role file nobody can read refuses the revive, naming the file and the way out', async () => {
   // S14: the fact is the role's, so the file decides it — and a file that cannot be read is not a
   // worker. Reviving as one would leave a live subtree behind a manifest that hides its tool.
-  const previousBase = process.env.PIHER_ROLE_BASE;
-  try {
-    await withWorkerEnv(async (env) => {
-      process.env.PIHER_ROLE_BASE = env.cwd;
-      env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'roles');
-      mkdirSync(rolesDir, { recursive: true });
-      const ownerFile = join(rolesDir, 'project-owner.json');
-      writeFileSync(ownerFile, JSON.stringify({
-        role: 'project-owner', version: '1.0.0',
-        manifest: { tools: ['read', 'subagent'], delegate: {} },
-      }));
-      const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
-      const paneId = spawned.details?.paneId as string;
-      const taskId = spawned.details?.taskId as string;
-      await waitFor(() => env.frames.length === 1);
-      await env.settle(paneId, taskId, 'REPORT: still here');
-      env.paneGone = true;
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const rolesDir = join(env.cwd, '.piher', 'roles');
+    mkdirSync(rolesDir, { recursive: true });
+    const ownerFile = join(rolesDir, 'project-owner.json');
+    writeFileSync(ownerFile, JSON.stringify({
+      role: 'project-owner', version: '1.0.0',
+      manifest: { tools: ['read', 'subagent'], delegate: {} },
+    }));
+    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: still here');
+    env.paneGone = true;
 
-      // The role disappears between the spawn and the revive (a rename, a broken edit, a deletion).
-      rmSync(ownerFile);
-      const refused = await runSubagentRejects(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
-      assert.match(refused, /cannot revive this task/, 'the revive is refused, not downgraded');
-      assert.match(refused, /role "project-owner" could not be read from /, 'naming the role it could not read');
-      assert.match(refused, /Fix that role file and resume again/, 'and the first way out');
-      assert.match(refused, /taskId:"<this task>"/, 'and the second: the stored brief');
-      assert.equal(env.spawnEnvs.length, 1, 'no pane was made for a role nobody could read');
-      assert.equal(env.retired.length, 0, 'and nothing had to be retired');
-      assert.equal(readTaskRecord(env.cwd, taskId)?.gen.paneId, paneId, 'the row still points at its last generation');
-    });
-  } finally {
-    if (previousBase === undefined) delete process.env.PIHER_ROLE_BASE;
-    else process.env.PIHER_ROLE_BASE = previousBase;
-  }
+    // The role disappears between the spawn and the revive (a rename, a broken edit, a deletion).
+    rmSync(ownerFile);
+    const refused = await runSubagentRejects(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
+    assert.match(refused, /cannot revive this task/, 'the revive is refused, not downgraded');
+    assert.match(refused, /role "project-owner" could not be read/, 'naming the role it could not read');
+    // The recovery has to be one that works: re-spawning the same role name would fail identically, so
+    // the message names the files the loader searched and the fix-and-resume that clears the cause.
+    assert.ok(refused.includes(join(rolesDir, 'project-owner.json')),
+      `the file that holds the mistake is named: ${refused}`);
+    assert.match(refused, /then resume this task again/);
+    assert.doesNotMatch(refused, /taskId:"<this task>"/, 'and it offers no recovery that fails the same way');
+    assert.equal(env.spawnEnvs.length, 1, 'no pane was made for a role nobody could read');
+    assert.equal(env.retired.length, 0, 'and nothing had to be retired');
+    assert.equal(readTaskRecord(env.cwd, taskId)?.gen.paneId, paneId, 'the row still points at its last generation');
+  });
 });
 
 test('P3: a send steers a worker that is mid-turn, and the result reports the delivery', async (t) => {

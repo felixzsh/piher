@@ -918,6 +918,9 @@ export function createSpawnAction(h: SpawnActionHost) {
         cwd,
         description: spec.description,
         ...(chainSessions ? { chainSessions } : {}),
+        // S14: the base this spawn composed the role at. The revive reads exactly this, so a task
+        // placed with `cwd:`/`worktree:` resumes the role it was spawned with, not the reviver's.
+        roleBase: masterCwd,
         ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         createdAt: Date.now(),
         closedAt: null,

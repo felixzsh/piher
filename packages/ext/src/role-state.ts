@@ -149,3 +149,51 @@ export function planMountSwitch(input: {
       + 'Whether this process may delegate is fixed when it starts: restart pi in that role to switch.',
   };
 }
+
+/**
+ * The names a switch could actually accept: the menu that offers a name and the guard that refuses
+ * it read the same fact (`planMountSwitch`). Offering a role the switch then refuses is a surface
+ * that disagrees with itself, and it is what a person reads before typing the command.
+ *
+ * A role whose file cannot be read is left out: it cannot be switched to either, and the switch names
+ * the error.
+ */
+export function switchableRoleNames(
+  mountsMaster: boolean,
+  names: readonly string[],
+  declaresDelegate: (name: string) => boolean | null,
+): string[] {
+  return names.filter((name) => declaresDelegate(name) === mountsMaster);
+}
+
+/**
+ * Whether a replayed role record is adopted (S1, S2, S10).
+ *
+ * A resume or a branch navigation replays the role the session had at that point, and the file that
+ * recorded it is not the process: the mount is. So the record is adopted only when its role agrees
+ * with the mount already registered — otherwise the mount wins, the record is not adopted, and the
+ * reason is stated (once, by the caller) instead of being swallowed. An unreadable role file cannot
+ * be verified at all, which is the same answer for the same reason.
+ */
+export function planReplayAdoption(input: {
+  mountsMaster: boolean;
+  recordRole: string;
+  /** Does the record's role declare `delegate`? null when its file cannot be read. */
+  recordDeclares: boolean | null;
+}): { adopt: true } | { adopt: false; reason: string } {
+  if (input.recordDeclares === null) {
+    return {
+      adopt: false,
+      reason:
+        `replayed role "${input.recordRole}" could not be read, so it cannot be checked against `
+        + 'this process\'s delegation; the mounted role stands',
+    };
+  }
+  const mount = planMountSwitch({
+    mountsMaster: input.mountsMaster,
+    targetRole: input.recordRole,
+    targetDeclares: input.recordDeclares,
+  });
+  if (mount.ok === true) return { adopt: true };
+  return { adopt: false, reason: `replayed role not adopted (the mount wins): ${mount.reason}` };
+}

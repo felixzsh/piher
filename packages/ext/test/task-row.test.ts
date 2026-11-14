@@ -22,7 +22,8 @@ test('predicates: closed, spent and actionable derive from the durable facts alo
   assert.equal(isActionable(row({ lifecycle: 'one-shot', consumedAt: 1 })), false);
 });
 
-test('describeTaskState: the four state texts from predicates plus observation', () => {  const live = { paneExists: true, agentStatus: 'working' };
+test('describeTaskState: the four state texts from predicates plus observation', () => {
+  const live = { paneExists: true, agentStatus: 'working' };
   const blocked = { paneExists: true, agentStatus: 'blocked' };
   const idleAgent = { paneExists: true, agentStatus: 'idle' };
   const gone = { paneExists: false, agentStatus: null };
@@ -38,25 +39,38 @@ test('describeTaskState: the four state texts from predicates plus observation',
 });
 
 test('classifyForeignRow: my children, my subtree and another session, told apart by the chain (S9)', () => {
-  const me = 'sess-root';
+  const me = new Set(['sess-root']);
   // My own child whose view entry is missing: it is mine, not a stranger's.
-  assert.equal(classifyForeignRow({ chainSessions: [me] }, me), 'mine');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root'] }, me), 'mine');
   // A child of my child: its own parent lists it, never I do.
-  assert.equal(classifyForeignRow({ chainSessions: [me, 'sess-mid'] }, me), 'subtree');
-  assert.equal(classifyForeignRow({ chainSessions: [me, 'sess-mid', 'sess-granchild'] }, me), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', 'sess-mid'] }, me), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', 'sess-mid', 'sess-leaf'] }, me), 'subtree');
   // Another session's work stays visible, as it always was.
   assert.equal(classifyForeignRow({ chainSessions: ['sess-other'] }, me), 'other');
   assert.equal(classifyForeignRow({ chainSessions: ['sess-other', 'sess-deeper'] }, me), 'other');
   // A row written before the chain existed cannot be attributed: never hidden.
   assert.equal(classifyForeignRow({}, me), 'other');
   assert.equal(classifyForeignRow({ chainSessions: [] }, me), 'other');
-  // A process with no session of its own cannot own a row either.
-  assert.equal(classifyForeignRow({ chainSessions: [''] }, ''), 'other');
+  // A process that knows no session of its own cannot own a row either.
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root'] }, new Set()), 'other');
   // A middle level: its subtree is below it, a sibling's work is not its own.
-  const mid = 'sess-mid';
-  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', mid] }, mid), 'mine');
-  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', mid, 'sess-leaf'] }, mid), 'subtree');
-  assert.equal(classifyForeignRow({ chainSessions: [me] }, mid), 'other', 'the sibling stays visible');
+  const mid = new Set(['sess-mid']);
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', 'sess-mid'] }, mid), 'mine');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root', 'sess-mid', 'sess-leaf'] }, mid), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-root'] }, mid), 'other', 'the sibling stays visible');
+});
+
+test('classifyForeignRow: every id this process ran under counts, not only the live one', () => {
+  // A resume or a branch switch inside one process re-derives the live id, while the chain a row
+  // carries was frozen at spawn: the set only grows, so the previous run's subtree stays mine.
+  const switched = new Set(['sess-old', 'sess-new']);
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-old'] }, switched), 'mine',
+    'a child of the earlier run is still my child');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-old', 'sess-mid'] }, switched), 'subtree',
+    'and its child is still my subtree, not another session\'s');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-new', 'sess-mid'] }, switched), 'subtree');
+  assert.equal(classifyForeignRow({ chainSessions: ['sess-stranger'] }, switched), 'other',
+    'a session this process never ran under stays visible');
 });
 
 test('parseTaskRow: a row without a taskId is not a row; the rest defaults, never raises', () => {
