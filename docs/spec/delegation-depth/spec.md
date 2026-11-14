@@ -1,38 +1,67 @@
-# Depth two: a role that may delegate, children that cannot
+# Delegation is a graph the roles declare: depth is what the catalog says
 
-purpose: **delegation is a declaration in a role's manifest**, not a role called `lead`: any role the
-user names may carry it, and a role that carries it may only spawn roles that do not — so the
-delegation graph has two levels and can never grow a third.
+purpose: **delegation is a declaration in a role's manifest**, and the roles it may spawn are
+written there too — including roles that themselves delegate. So depth is whatever the operator's
+catalog declares, never a constant in the code, and a two-level setup and a five-level one are the
+same mechanism with different files.
 
-done when: with the suite green, a live session spawns a delegating role **named by the user** (not
-`lead`), that role spawns two workers and the root receives one settlement per delegating role stating
-its subtree (children spawned, settled, failed); `close` on it leaves no descendant pane alive; a role
-file whose `delegate.spawn` names another delegating role is refused by name when roles load; and a
-5 × 3 run finishes with 0 false failures and the RSS and delivery numbers recorded in the plan's log.
+done when: with the suite green, a three-level chain declared **only in role files** runs live — a
+worker settles into the role that spawned it, that role's settlement reaches the root stating its
+own subtree, and the root's `list` and ledger show nothing below its child; a role file that spawns
+a role nobody declared is refused at spawn, naming caller, target and file; a cycle across role
+files is refused when roles load, naming the cycle; a role declaring `delegate` together with a
+denied `subagent` tool or a one-shot lifetime is refused naming both keys; and the same catalogs
+with a two-level chain behave exactly as they do today, with no configuration at all.
 
-Ground: best-practice research on nested delegation, 2026-11-14. Two schools exist and they disagree
-only about the gate. **openclaw** gates spawning by a target allowlist (`subagents.allowAgents`) plus
-the requester's operator role, strips orchestration tools from agents that reach the depth cap, and
-says why: "Limits exist to prevent runaway fan-out from a single orchestrator". **Claude Code** has no
-role allowlist at all — only `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` — and the failure it documents is
-exactly the one a gate prevents: "an auth module refactor became an eleven-agent tree with an
-unexpected bill", under its own rule "flat by default, deep on purpose". This spec takes the gate, and
-makes it a property of the role file rather than of a privileged name.
+Ground: three sources, in the order they bind.
 
-The user's words, verbatim:
+**1. The research (2026-11-14).** Two schools disagree only about the gate. **openclaw** gates
+spawning by a target allowlist (`subagents.allowAgents`) plus the requester's operator role, strips
+orchestration tools from agents that reach the depth cap, and says why: "Limits exist to prevent
+runaway fan-out from a single orchestrator". **Claude Code** has no role allowlist at all — only a
+spawn-depth environment cap — and the failure it documents is exactly the one a gate prevents: "an
+auth module refactor became an eleven-agent tree with an unexpected bill", under its own rule
+"flat by default, deep on purpose". This spec takes **both**: the allowlist as the model, the
+numeric cap as a second belt.
+
+**2. The spike, measured (2026-11-14).** The expensive question was whether a process can be a
+child and a master at once. It can, and cheaply: the split is **additive**, not a redistribution of
+the eight `isSubagent` sites. `index-runtime.ts:16` keeps meaning *I am a child* — settlement,
+delegation marker, prompt section, command watch, one-shot exit all stay exactly as they are — and
+the mount decision (`index-runtime.ts:21`) gains one axis. Measured by making that change and
+running the whole suite: **625 of 625 tests stayed green**, the only failures being the two
+contract drifts a new spawn-carried key owes on purpose (the env catalog, and four `IndexMode`
+literals in a test). Three of the eight sites are master-side and follow the new axis:
+`index.ts:134`, `index.ts:487`, `index.ts:531`. N levels need no further mechanism: settlements are
+named per pane (`report-documents.ts:253`) and ledgers and reaping are per session, so levels
+cannot collide. The mechanism does not get more expensive with depth; accounting and reaping do,
+and they are one formula applied recursively.
+
+**3. The user's words, verbatim.**
 
 > "me interesria un scenario de profunidad 2 ... yo hablo con un agente orquestador de proyectos
-> relacionados y cada subagente de este orquestador o master tiene como responsabilidad un proyecto y
-> el dependiendo lo que le pida el master root, podria lanzar subagente para implementar cosas, hacer
-> reviews, etc"
+> relacionados y cada subagente de este orquestador o master tiene como responsabilidad un
+> proyecto y el dependiendo lo que le pida el master root, podria lanzar subagente para implementar
+> cosas, hacer reviews, etc"
 
-> "tal vez lead no sea un rol si no una especie de flag en el manifest del rol o bool ... para que asi
-> quien use piher pueda definir roles de tipo leed con sus propios nombres"
+> "tal vez lead no sea un rol si no una especie de flag en el manifest del rol o bool ... para que
+> asi quien use piher pueda definir roles de tipo leed con sus propios nombres"
 
-What already survives unchanged, and is not restated here: the settlement transport, the per-session
-ledger, the rows and the batch pointer (`docs/spec/hc-native/spec.md`), and the `subagent` surface
-(`docs/spec/contracts.md`). This spec adds one manifest declaration and the rules of the graph it
-forms.
+> "que tanto yo con mis scenarios de 2 depth piher me permita eso a travez de la config de piher y
+> otras personas digamos con un monton de recursos en su pc o modelos super inteligentes y capaces
+> pudieran definir su config para depths mas profundos"
+
+> "podemos evitar que se cuelte y que la unica razon de colgarse sea por limitaciones de recursos
+> de la propia pc donde corran lso pcs o capacidades de inteligencia de los modelos?"
+
+The third and fourth are what this spec is for: depth is a configuration, and the ceilings that
+remain are the operator's, the machine's and the model's — named in S5, S6 and the non-goals
+rather than implied.
+
+What already survives unchanged, and is not restated here: the settlement transport, the
+per-session ledger, the rows and the batch pointer (`docs/spec/hc-native/spec.md`), and the
+`subagent` surface (`docs/spec/contracts.md`). This spec adds one manifest key, the graph rules
+that key forms, and the second axis the mount needs.
 
 ## Domain
 
@@ -41,119 +70,162 @@ forms.
   requires. `project-owner`, `tech-lead`, `coordinator` are all valid.
 - **S2.** A *worker* is any role without `delegate`. Workers are unchanged in every respect: no
   `subagent` tool, no cordis tree, same brief, same settlement.
-- **S3.** The gate is the **role graph**, not a number: a delegating role may spawn **only roles that do
-  not delegate**. `delegate.spawn`, when present, narrows that set further, and a file naming a
-  delegating role there is refused when roles load, with a message naming the file and the entry.
-  Consequence, and the reason to prefer it: depth three is *unrepresentable*, not merely refused.
-- **S4.** Delegation cannot be smuggled in through tool permissions. `rules` grants tools; `delegate`
-  grants the right to spawn. A role file with `rules: {"*": "allow"}` and no `delegate` cannot spawn
-  anything, and a file that declares `delegate` while denying `subagent` is refused as contradictory,
-  naming both keys. One switch, and no silent precedence.
-- **S5.** A counter is the second belt, never the only one: every spawned process carries its depth in
-  the environment (root `0`, delegating role `1`, child `2`), and a spawn that would exceed `2` is
-  refused whatever the role files say. Editing a role file must not be enough to grow a third level;
-  the variable itself is declared when P1 gives it a reader.
-- **S6.** Role resolution is inherited: a delegating role resolves its children's role files from the
-  same `roleBase` the root passed at spawn, so a role name means the same thing at both levels. Two
-  catalogs in one graph would let the same name be a worker upstairs and a delegator downstairs.
+- **S3.** `delegate.spawn` names the roles this role may spawn. With no `spawn` list —
+  `"delegate": {}` — the only targets are roles that **do not** delegate. Growing the graph past
+  two levels therefore always costs writing the delegating child's name in the parent's file: flat
+  by default, deep on purpose, and the growth point is a line somebody wrote.
+- **S4.** The edge is authorized **by the caller's own file, at spawn**. The refusal names the
+  caller role, the target role and the entry that was read. Nothing else authorizes: `rules`
+  grants tools, `delegate` grants the right to spawn, and a role with `rules: {"*": "allow"}` and
+  no `delegate` spawns nothing.
+- **S5.** A **cycle** across role files is refused when roles load, naming the cycle path. The
+  consequence is the point: the catalog is a DAG, so a role's depth — one plus the deepest of its
+  spawn targets — is finite, computable and displayable before anything is spawned. **No number in
+  the code decides depth.**
+- **S6.** The **belt**: a depth ceiling the operator may set, defaulting to the derived depth. A
+  spawn that would exceed it is refused, naming the ceiling, the chain so far and the target. A
+  second belt, never the only one — the first is the graph itself.
+- **S7.** Two contradictions are refused at load, naming both keys: `delegate` while denying the
+  `subagent` tool, and `delegate` with a `one-shot` lifetime (a role that exits while its subtree
+  runs is a leak, not a choice). One switch per fact, and no silent precedence.
+- **S8.** **One catalog.** Role resolution at every level uses the same base the root passed, so a
+  role name means the same thing at every depth. The spike found the spawner resolving roles from
+  the spawning process's own working directory while `/piher-role` uses the passed base; the phase
+  that touches spawn makes them agree, and this promise says which wins.
+- **S9.** **Levels do not leak.** A process lists and accounts for its own children only: the
+  root's `list` never shows a grandchild, the root's ledger holds no row for one, and a
+  grandchild's settlement is never delivered upwards past its own parent.
 
-The shape this asks of a role file — the only new key is `delegate`:
+## One process, two facts
+
+- **S10.** Two **independent** facts travel with a spawn and are never folded into one flag: *I am
+  a child* (I owe a settlement and carry delegation identity) and *I may delegate* (I mount the
+  master tree). Both can be true at once, and that is the whole mechanism of depth.
+- **S11.** A delegating child keeps **every** child meaning it has today — settlement document,
+  delegation marker, `piher-delegation` prompt section, command watch, one-shot exit — and gains
+  the master tree. There is no third mode and no new process kind: a role that delegates is a
+  master and a worker at the same time.
+- **S12.** A role that may delegate has the complete master surface at any depth: `spawn`, `send`,
+  `resume`, `output`, `reports`, `inbox`, `list`, `interrupt`, `close`, `bg_job`, and the role
+  catalog it picks from.
+- **S13.** A child whose own role declares no `delegate` has **no `subagent` tool at all** —
+  absent, not a tool that refuses. The capability is missing, so it cannot be argued into trying.
+- **S14.** The two facts are carried to the child at spawn, alongside the chain that produced it
+  (the root's session, the pane that delegated it, the roles from the root down). The keys are
+  declared in the environment catalog in the same phase that gives them a reader; until then no
+  document may name them, and the docs guard enforces that.
+
+## Accounting
+
+- **S15.** Every level's settlement states **its own subtree**: children spawned, settled, failed.
+  The parent's row for that role carries those numbers, so a root's accounting stays honest at any
+  depth without reading below its child. The same formula, applied once per level — a number never
+  claims what it did not verify.
+- **S16.** The ledger stays per session. Every delegating level writes its own settlement file
+  beside the same `.piher/tasks/`, which resolves to the **main checkout** for every worktree of
+  the repository (`task-store.ts:29`), so two masters at any depth share the directory and never a
+  cursor.
+
+## Lifecycle
+
+- **S17.** `close` and `interrupt` on a delegating role reach its **whole subtree**: after
+  `close`, no pane below it is running. Whether that cascades one level at a time or enumerates
+  the descendants is an implementation choice, not a promise; the scarce resource is memory, and
+  piher owns the enumeration.
+- **S18.** A level that ends without settling leaves its subtree accounted for: its parent's row
+  states the subtree as failed or unknown rather than dropping it.
+
+## The shape this asks of a role file
+
+The only new key is `delegate`, and a three-level chain is three files, not a configuration:
 
 ```json
 {
   "role": "project-owner",
   "manifest": {
-    "tools": ["read", "bash", "edit", "write", "ffgrep", "fffind", "subagent", "bg_job"],
+    "tools": ["read", "bash", "edit", "write", "ffgrep", "subagent", "bg_job"],
     "rules": { "subagent": "allow", "terminal": "deny" },
-    "delegate": { "spawn": ["worker", "reviewer", "recon"] }
+    "delegate": { "spawn": ["tech-lead", "reviewer", "recon"] }
   }
 }
 ```
 
-`"delegate": {}` is enough — with no `spawn` list, any non-delegating role is allowed. A role with
-no `delegate` key is a worker, whether it says so or not.
+```json
+{
+  "role": "tech-lead",
+  "manifest": {
+    "tools": ["read", "bash", "edit", "write", "subagent"],
+    "rules": { "subagent": "allow" },
+    "delegate": { "spawn": ["worker-default", "reviewer"] }
+  }
+}
+```
 
-## Spawning
-
-- **S7.** From the root, spawning a delegating role behaves like any other role: model and manifest come
-  from the role file, the pane is a real visible hc terminal, the brief is queued exactly as today.
-- **S8.** A delegating role's `subagent` surface is the master's, complete: `spawn`, `send`, `retry`,
-  `resume`, `output`, `reports`, `inbox`, `list`, `interrupt`, `close`, and `bg_job`.
-- **S9.** A child of a delegating role is a plain worker: it has **no `subagent` tool at all**, not a
-  tool that refuses. The capability is absent, so a child cannot be talked into trying.
-- **S10.** Levels do not leak. The root's `list` shows only its own children; a delegating role's
-  children never appear there, and a grandchild's settlement is never delivered to the root.
-
-## Accounting
-
-- **S11.** A delegating role's settlement states its subtree: how many children it spawned, how many
-  settled, how many failed. The root's row for that role carries those numbers, so the root's
-  accounting stays honest without reading grandchildren — the same principle the ledger settled for
-  delivery: a number must not claim what was not verified.
-- **S12.** The ledger stays per session. Each delegating role writes its own
-  `settlement-<sessionId>.jsonl` beside the same `.piher/tasks/`, which resolves to the **main
-  checkout** for every worktree of the repository (`task-store.ts:29`), so two masters in one
-  repository share the directory and never a cursor.
-
-## Lifecycle
-
-- **S13.** `close` and `interrupt` on a delegating role reach its descendants: after `close`, no pane of
-  its subtree is still running. Orphan panes are what this prevents, and the scarce resource is
-  memory — 212 MB per `pi` process, measured on this machine. piher owns this enumeration; the core's
-  own reaping, if it happens, is a harmless idempotent second pass.
-- **S14.** A delegating role that ends without settling leaves its subtree accounted for: the root's row
-  states the subtree as failed or unknown rather than dropping it silently (the rule E11 already holds
-  one level down).
+`project-owner` reaches `worker-default` only through `tech-lead`, so the depth of this catalog is
+three, and it says so in two lines that a reviewer can read. A role with `"delegate": {}` spawns
+workers and stops there; a role with no `delegate` key at all is a worker, whether it says so or
+not.
 
 ## Words this spec keeps
 
-- "solo ese podria llamar a otros agentes roles que no sean leads" → S3, as a graph rule rather than a
-  role name.
-- "cada agente ... sigue siendo master" → S1: the root is unchanged; it gains roles it can pick, not a
-  new mode.
+- "solo ese podria llamar a otros agentes roles que no sean leads" → S3, S4: an edge is written
+  down, and the default writes no delegating targets.
+- "cada agente ... sigue siendo master" → S10, S11: the root is unchanged and needs no new mode.
+- "otras personas ... pudieran definir su config para depths mas profundos" → S3, S5, S6: depth
+  is the catalog's, the belt is the operator's, and the code holds no number.
+- "la unica razon de colgarse sea por limitaciones de recursos ... o capacidades de inteligencia" →
+  the non-goals: what a deep chain still costs is latency and rolled-up numbers, not mechanism.
 
 ## Non-goals
 
-- **N1.** Depth three or more. 40 workers is a *shape* question (5 × 8), not a depth question.
-- **N2.** No direct root↔grandchild channel: no messaging shortcut, no shared ledger, no exception to
-  S10 for "urgent" cases.
+- **N1.** No depth constant in the code. Depth three or more is not a non-goal any more: it is one
+  written edge per level.
+- **N2.** No direct root↔grandchild channel: no messaging shortcut, no shared ledger, no exception
+  to S9 for "urgent" cases. Latency of the chain is accepted, not optimized: a settlement climbs
+  one level per process.
 - **N3.** No new transport. Settlements, rows, batch pointers and `inbox` are reused as they stand.
-- **N4.** No change to checks and worktrees: a worktree still never runs the suite, and the artifact
-  slot rule is untouched by nesting.
-- **N5.** No per-level role catalogs: one `roleBase`, inherited (S6).
-- **N6.** No sandbox or tool-policy inheritance design beyond the manifest the child already receives.
+- **N4.** No change to checks and worktrees: a worktree still never runs the suite, and the
+  artifact slot rule is untouched by nesting.
+- **N5.** No per-level role catalogs: one base, inherited (S8).
+- **N6.** No breadth budget in this spec. Depth does not bound fan-out — 5 levels of 8 children is
+  a width question, and it already exists at depth two. A descendant budget is added only if P4's
+  measurement says the depth belt is not the number that protects a machine.
+- **N7.** No sandbox or tool-policy inheritance beyond the manifest the child already receives.
 
 ## Assumptions
 
-- **A1.** A delegating role both coordinates and does its own project work. The research's warning is
-  about cost and context, not correctness: each level spends a fresh context window, so a coordinator
-  that also implements is a master with a loaded head. Recorded, measured at P4, not designed around.
-- **A2.** Two masters in one repository are safe because every ledger is keyed by session. P1 proves
-  it.
+- **A1.** A delegating role both coordinates and does its own work. The research's warning is
+  about cost and context, not correctness: each level spends a fresh context window. Recorded,
+  measured at P4, not designed around.
+- **A2.** Two masters in one repository are safe because every ledger is keyed by session; P1
+  proves it at one level and S16 states it for all of them.
+- **A3.** Nobody's existing setup changes shape by upgrading: `"delegate": {}` still means workers
+  only, so a two-level catalog stays two levels until its owner names a delegating child.
 
 ## Seams these promises are tested at
 
 Fewer is better; these are the highest available.
 
-1. **Role manifest loading** (pure, exists: `role-manifest.ts`): S1–S4, the refusals and their messages.
-2. **Mount decision** (pure, exists as a plan function): which tools a process gets, by declaration and
-   depth (S5, S7–S9).
-3. **Settlement content** (pure, exists): a delegating role's subtree counts ride today's row builder
-   (S11).
-4. **Reaping** (fake core, exists): `close` on a delegating role produces the descendant closes (S13).
-5. **Live run** (manual, P4): 5 × 3, numbers into the plan's log.
+1. **The role graph** (new, pure): S3–S6 — edges, cycles with their path, derived depth, both
+   contradictions of S7.
+2. **The mount decision** (pure, exists as a plan function): S10–S13, which facts a process gets
+   by declaration and by depth.
+3. **Settlement content** (pure, exists): S15 — a level's subtree counts ride today's row builder.
+4. **Reaping** (fake core, exists): S17, S18 — `close` on a delegating role produces the
+   descendant closes in order.
+5. **Live chain** (manual, P4): three levels, then a 5 × 3 run, numbers into the plan's log.
 
 ## Open questions
 
-- **U1.** *Resolved by reading the code*, not a spike: `repoTasksDir` uses `mainWorktreeRoot`, so every
-  worktree shares the main checkout's `.piher/tasks/` (`task-store.ts:29`). P1 only needs a test
-  confirming the ledger uses that same resolver.
-- **U2.** Narrowed to two one-line questions against a live core: is `children_of` transitive or direct
-  children only, and does `close` on a parent return before or after its children die? Decides nothing
-  about ownership — S13 says it is ours either way — only how many calls S13 takes. → spike, before P3.
-- **U3.** Is `plugins/subagent.ts` mountable outside the master tree, or does it depend on
-  `mountMasterPlugins`? Decides P1's size, and the answer must not be "mount the whole tree" (see P1).
-  → recon, before P1.
-- **U4.** What does a 5 × 3 run cost in RSS and in the root's attention? → measured at P4, never
-  assumed. Attention is recorded as an observation ("the root acted on N of 5 rows"), not as a pass or
-  a fail.
+- **U1.** Is the core's child enumeration transitive, and does `close` on a parent return before or
+  after its children die? Decides nothing about ownership — S17 says it is ours either way — only
+  how many calls it takes. → spike, before the reaping phase.
+- **U2.** Cascade one level at a time, or enumerate the subtree from the closing level? The
+  spike's answer to U1 decides the cheaper one; either satisfies S17.
+- **U3.** Does a nested worktree resolve a different catalog than the root, now that the spawner
+  uses its own working directory? → decided in the phase that touches spawn, with S8 as the
+  answer.
+- **U4.** What does a three-level chain cost in RSS and in the root's attention, and a 5 × 3 run?
+  → measured at P4, never assumed. Attention is recorded as an observation ("the root acted on N
+  of 5 rows"), not as a pass or a fail.
+- **U5.** Is a descendant budget worth its own knob? → P4's measurement (N6).
