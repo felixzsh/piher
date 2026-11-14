@@ -89,16 +89,20 @@ number is meant, it is `height` or `level`.
   grants tools, `delegate` grants the right to spawn, and a role with `rules: {"*": "allow"}` and
   no `delegate` spawns nothing.
 - **S5.** Two graph faults are refused **when roles load**, naming the file and the entry that
-  caused it: a **cycle** (naming its path) and an edge naming a role no catalog layer resolves. Both
-  are answered by the same walk, and that walk covers the closure reachable from the role being
-  resolved: a broken file stops the branch that names it and nothing else, so no builtin file may
-  name a role only a user catalog could provide. The consequence is the point: the catalog is a
-  DAG, so a role's **height** is finite, computable and displayable before anything is spawned. **No
-  number in the code decides height.**
-- **S6.** The **belt**: a **level** ceiling the operator may set, defaulting to the root's height —
-  the tallest chain its catalog permits. A spawn is refused when the child's level would exceed the
-  ceiling, naming the ceiling, the chain so far and the target. A second belt, never the only one —
-  the first is the graph itself.
+  caused it: a **cycle over written edges** (naming its path) and an edge naming a role no catalog
+  layer resolves. Both are answered by the same walk, and that walk covers the closure reachable
+  from the role being resolved: a broken file stops the branch that names it and nothing else, so no
+  builtin file may name a role only a user catalog could provide. An **open** declaration
+  (`"delegate": {}`) contributes no edge to that walk — it would send the walk into catalogs that
+  need not exist — so a role's **height** is the height of the written graph, and a role declaring
+  `{}` reports height 1 with its chain decided at spawn. **No number in the code decides height.**
+- **S5b.** The cycle that walk cannot see is refused **at spawn**: a target whose role already
+  appears in the chain it would join is refused, naming the chain. That is a rule with no number in
+  it, and it is what stops an open declaration from looping forever.
+- **S6.** The **belt**: a **level** ceiling the operator may set. It defaults to the height of the
+  written graph from the root; when any declaration on the chain is open, no derived bound exists,
+  so the default is no ceiling and the operator's number is the only one. A spawn is refused when
+  the child's level would exceed the ceiling, naming the ceiling, the chain so far and the target.
 - **S7.** Three contradictions are refused at load, each naming both keys: `delegate` while a rule
   denies `subagent`; `delegate` while `subagent` is absent from `tools` (a role that mounts the tree
   and cannot use it is a mistake, not a configuration); and `delegate` with a `one-shot` lifetime (a
