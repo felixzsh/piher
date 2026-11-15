@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { cordisProvide } from '../src/cordis-services.ts';
 import type { CoreClientLike, CoreEnv, TerminalInfo, WorkerWatch } from '../src/core-client.ts';
-import { CoreError } from '../src/core-client.ts';
+import { CoreError, subtreeOf } from '../src/core-client.ts';
 import { PiSurface } from '../src/pi-surface.ts';
 import type { DisposeLedger } from '../src/ledger.ts';
 import subagentPlugin from '../src/plugins/subagent.ts';
@@ -273,12 +273,13 @@ function timeout(ms: number): Promise<boolean> {
 export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
   const noop = async () => undefined;
   const docs = new Map<string, { value: unknown; version: number }>();
-  return {
+  const client: CoreClientLike = {
     available: true,
     setLabels: noop,
     placementLabels: async () => ({ 'herdr.space': 'sp0', 'herdr.tab': 'tb0' }),
     getTerminal: async () => null,
     listTerminals: async () => [],
+    descendants: async () => [],
     run: async (opts) => terminalInfo({ id: 't2', cwd: opts.cwd ?? '/test/cwd', labels: { ...opts.labels } }),
     send: async () => ({ started: null, status: null, turn: 0 }),
     keys: noop,
@@ -301,6 +302,12 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
     serverVersion: async () => '0.1.16',
     ...over,
   };
+  // S17: a fake that provides `listTerminals` gets the real enumeration over those parent edges, so a
+  // close test exercises the same walk the core client does instead of a second implementation.
+  if (over.descendants === undefined && over.listTerminals !== undefined) {
+    client.descendants = async (paneId) => subtreeOf(await client.listTerminals(), paneId);
+  }
+  return client;
 }
 
 /** Flat overrides for a resident task row: generation identity stays top-level so seeds read
@@ -317,6 +324,8 @@ export type TaskSeed = Partial<Omit<TaskRow, 'gen' | 'lifecycle' | 'closedAt'>> 
   startedAt?: number;
   consumedAt?: number | null;
   reportDelivered?: { fingerprint: string; at: number } | null;
+  /** S15: how the delivered fact arrived, alongside `consumedAt` (which says when). */
+  outcome?: TaskRow['gen']['outcome'];
 };
 
 export function taskRow(over: TaskSeed = {}): TaskEntry {
@@ -329,6 +338,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
     launchCommand = [],
     consumedAt = null,
     reportDelivered = null,
+    outcome = null,
     lifecycle = 'persistent',
     taskId = 'task-1',
     kind = 'task',
@@ -355,6 +365,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
       launchCommand,
       startedAt: over.startedAt ?? createdAt,
       consumedAt,
+      ...(outcome ? { outcome } : {}),
       reportDelivered,
     },
     ...rest,

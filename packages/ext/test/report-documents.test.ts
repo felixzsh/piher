@@ -34,6 +34,14 @@ test('isReportDocumentValue: only a full report value qualifies', () => {
   assert.equal(isReportDocumentValue('REPORT: done'), false);
 });
 
+test('isReportDocumentValue: the subtree counts ride the document, and half an account is not one (S15)', () => {
+  const counts = { spawned: 2, settled: 2, failed: 0, unaccounted: 0 };
+  assert.equal(isReportDocumentValue(value({ subtree: counts })), true);
+  assert.equal(isReportDocumentValue(value({ subtree: { ...counts, spawned: -1 } })), false);
+  assert.equal(isReportDocumentValue(value({ subtree: { spawned: 2, settled: 2, failed: 0 } } as never)), false);
+  assert.equal(isReportDocumentValue(value({ subtree: 'two' } as never)), false);
+});
+
 test('planReportDelivery: one notice per settlement; another task is foreign, an earlier turn stale', () => {
   const base = { taskId: 'task-1', address: 'p2', sinceTs: value().at, deliveredKeys: new Set<string>() };
   assert.deepEqual(planReportDelivery({ ...base, value: value() }), { kind: 'deliver' });
@@ -204,6 +212,20 @@ const settle = (over: Partial<Parameters<typeof planSettleWrite>[0]> = {}) => pl
   session: '/w/s.jsonl',
   at: 1_700_000_000_000,
   ...over,
+});
+
+test('planSettleWrite: a delegating level states its own subtree; a worker states none (S15)', () => {
+  const counts = { spawned: 2, settled: 2, failed: 0, unaccounted: 0 };
+  const level = settle({ subtree: counts });
+  assert.ok(level.kind === 'write');
+  assert.deepEqual(level.value.subtree, counts);
+  assert.equal(isReportDocumentValue(level.value), true, 'the master reads it back through the same guard');
+
+  // A worker cannot have a subtree (S2/S13), so silence is the honest report — three zeroes would read
+  // as a level that spawned nothing, which is a different fact.
+  const worker = settle({ subtree: null });
+  assert.ok(worker.kind === 'write');
+  assert.equal('subtree' in worker.value, false);
 });
 
 test('planSettleWrite: every settle with a channel writes, and nothing-to-say writes too', () => {

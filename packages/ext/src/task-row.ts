@@ -36,6 +36,31 @@ export function describeTaskState(
   return row.gen.consumedAt !== null ? 'idle' : obs ? 'no report' : 'running';
 }
 
+/** What one level verified about the subtree below it (spec S15): the numbers a delegating role
+ *  states in its own settlement, rolled up one level at a time. Every count is something the level
+ *  itself established — a child's numbers ride in that child's settlement, and a level that never
+ *  settled contributes no number at all, only `unaccounted` (S18). */
+export interface SubtreeCounts {
+  /** Descendants this level created, at every depth below it (its own children included). */
+  spawned: number;
+  /** Of those, the ones whose own settlement reached their parent. */
+  settled: number;
+  /** Of those, the ones that ended without settling: a failure notice, a silent timeout, a kill. */
+  failed: number;
+  /** Levels below that ended without settling, so their own subtree numbers are missing rather
+   *  than zero. The one honest answer to "how many grandchildren?" when a child was killed
+   *  mid-flight. */
+  unaccounted: number;
+}
+
+/** What a parent's row states about the subtree below one child (S15, S18).
+ *
+ *  `unaccounted` is a row written for a delegating child that has not settled yet — the spawner
+ *  knows the role may have descendants and has verified none of them. It survives a child that is
+ *  killed mid-flight, which is exactly how S18's "its subtree as failed or unknown" reaches the
+ *  parent without the parent reading below its child (N2). */
+export type SubtreeAccount = ({ kind: 'counted' } & SubtreeCounts) | { kind: 'unaccounted' };
+
 /** One generation: the pane, tab and transcript a revive replaces wholesale (S3). Earlier
  *  generations leave no durable trace. */
 export interface TaskGeneration {
@@ -49,6 +74,10 @@ export interface TaskGeneration {
   startedAt: number;
   /** The report reached the master (S10). */
   consumedAt: number | null;
+  /** How that reached it (S15): the worker's own settlement (`settled`) or the master's finding
+   *  that it ended without one (`failed`). `consumedAt` says when, this says what. Absent while
+   *  nothing was delivered, and on rows written before it existed. */
+  outcome?: 'settled' | 'failed' | null;
   reportDelivered: { fingerprint: string; at: number } | null;
 }
 
@@ -70,6 +99,10 @@ export interface TaskRow {
    *  resumes the role it was spawned with. Absent on a row written before it was recorded; the revive
    *  then falls back to the process's role base and says nothing it cannot prove. */
   roleBase?: string;
+  /** S15/S18: what this row states about the subtree below the child it names. Absent on a
+   *  worker's row (a worker has no subtree to account for, S2) and on rows written before the field
+   *  existed. */
+  subtree?: SubtreeAccount;
   /** The checkout the spawn created, if any. */
   worktree?: WorktreeRecord;
   createdAt: number;
@@ -136,6 +169,46 @@ export function classifyForeignRow(
     : 'other';
 }
 
+/* ── accounting (S15, S18) ────────────────────────────────────── */
+
+/**
+ * One level's own subtree, from the rows it holds: its children, each one a child of its own with
+ * the numbers that child stated. This is the whole formula, applied once per level (S15) — the
+ * parent never reads below its child, so a depth costs one document per level and no transport
+ * (N2, N3).
+ *
+ * A child counts as `settled` only when its own settlement arrived (`gen.outcome`), and as
+ * `failed` only when it ended without one — closed before delivering anything, a failure notice,
+ * or a kill. A child still in flight is counted in `spawned` alone: the number never claims what
+ * did not happen.
+ */
+export function subtreeCountsOf(
+  rows: ReadonlyArray<Pick<TaskRow, 'subtree' | 'closedAt' | 'gen'>>,
+): SubtreeCounts {
+  const counts: SubtreeCounts = { spawned: 0, settled: 0, failed: 0, unaccounted: 0 };
+  for (const row of rows) {
+    counts.spawned += 1;
+    const below = row.subtree;
+    if (below?.kind === 'counted') {
+      counts.spawned += below.spawned;
+      counts.settled += below.settled;
+      counts.failed += below.failed;
+      counts.unaccounted += below.unaccounted;
+    } else if (below?.kind === 'unaccounted') {
+      // The child may have started a tree of its own and never told us about it.
+      counts.unaccounted += 1;
+    }
+    if (row.gen.outcome === 'settled') counts.settled += 1;
+    else if (row.gen.outcome === 'failed') counts.failed += 1;
+    // A row written before the word existed says only THAT a report reached the master, which is what
+    // `consumedAt` meant then too. It is counted as what it says it verified, not dropped from both
+    // numbers and left reading as a level still in flight.
+    else if (row.gen.consumedAt !== null) counts.settled += 1;
+    else if (row.closedAt !== null) counts.failed += 1;
+  }
+  return counts;
+}
+
 export function isClosed(row: Pick<TaskRow, 'closedAt'>): boolean {
   return row.closedAt !== null;
 }
@@ -173,6 +246,30 @@ function asTime(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function asCount(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+const SUBTREE_KEYS = ['spawned', 'settled', 'failed', 'unaccounted'] as const;
+
+/** A subtree account out of an unknown value: half a record is no record (S6's tolerance, applied
+ *  to the one field whose numbers a parent repeats upwards), so an unreadable one reads as absent —
+ *  the parent then counts that child's subtree as unaccounted rather than inventing numbers. */
+function foldSubtree(value: unknown): SubtreeAccount | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rec = value as Record<string, unknown>;
+  if (rec.kind === 'unaccounted') return { kind: 'unaccounted' };
+  if (rec.kind !== 'counted') return null;
+  if (!SUBTREE_KEYS.every((key) => asCount(rec[key]) === rec[key])) return null;
+  return {
+    kind: 'counted',
+    spawned: asCount(rec.spawned),
+    settled: asCount(rec.settled),
+    failed: asCount(rec.failed),
+    unaccounted: asCount(rec.unaccounted),
+  };
+}
+
 /** One row out of an unknown document. Unknown fields are kept off; a row without a taskId
  *  is not a row. Never throws. */
 export function parseTaskRow(value: unknown): TaskRow | null {
@@ -199,6 +296,8 @@ export function parseTaskRow(value: unknown): TaskRow | null {
   const roleBase = typeof rec.roleBase === 'string' && rec.roleBase.trim() !== ''
     ? rec.roleBase
     : null;
+  const subtree = foldSubtree(rec.subtree);
+  const outcome = gen.outcome === 'settled' || gen.outcome === 'failed' ? gen.outcome : null;
   return {
     taskId: rec.taskId,
     description: asString(rec.description),
@@ -207,6 +306,7 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     cwd: asString(rec.cwd),
     ...(chainSessions.length > 0 ? { chainSessions } : {}),
     ...(roleBase ? { roleBase } : {}),
+    ...(subtree ? { subtree } : {}),
     ...(worktree ? { worktree } : {}),
     createdAt: asTime(rec.createdAt) ?? 0,
     closedAt: asTime(rec.closedAt),
@@ -221,6 +321,7 @@ export function parseTaskRow(value: unknown): TaskRow | null {
         : [],
       startedAt: asTime(gen.startedAt) ?? 0,
       consumedAt: asTime(gen.consumedAt),
+      ...(outcome ? { outcome } : {}),
       reportDelivered: delivered,
     },
   };

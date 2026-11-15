@@ -11,6 +11,8 @@ import {
 import type { TaskEntry } from '../../src/task-row.ts';
 import { checkoutSpaceId } from '../../src/worktree.ts';
 import type { TerminalInfo } from '../../src/core-client.ts';
+import { subtreeOf } from '../../src/core-client.ts';
+import { interruptSubtree, reapSubtree } from '../../src/subagent-gc.ts';
 import {
   decideCheckoutSpaces, formatIdleCheckoutNotice, shouldClosePane, shouldCloseTaskTab,
   type CheckoutRowLike, type GcEntryLike,
@@ -55,6 +57,81 @@ test('shouldClosePane: only a one-shot pane is reclaimed; a persistent worker is
   assert.equal(pane({ consumedAt: null }), false);
   const unlisted = pane({ consumedAt: null, status: undefined });
   assert.equal(unlisted, false, 'an unlisted terminal is not ours to close');
+});
+
+/* ── S17: reaping a subtree ─────────────────────────────────────── */
+
+/** A fake board: terminals that exist, with the children of `id` walked the way the client does. */
+function board(terminals: TerminalInfo[]) {
+  const live = new Map(terminals.map((t) => [t.id, { ...t }]));
+  const killed: string[] = [];
+  /** Panes a kill leaves behind for one snapshot: what the confirmation must not paper over. */
+  let stubborn: ReadonlySet<string> = new Set();
+  const client = {
+    descendants: async (id: string) => subtreeOf([...live.values()], id),
+    listTerminals: async () => [...live.values()].filter((t) => t.state === 'live'),
+    kill: async (id: string) => {
+      killed.push(id);
+      if (stubborn.has(id)) return; // the core accepted it and the pane is still there
+      live.delete(id);
+    },
+    remove: async (id: string) => { if (!stubborn.has(id)) live.delete(id); },
+  };
+  return { client, killed, live, beStubborn: (ids: string[]) => { stubborn = new Set(ids); } };
+}
+
+const parent = (id: string, of: string | null) => terminalInfo({ id, parent: of, status: 'working' });
+
+test('reapSubtree: the whole subtree goes, deepest first, and the close is confirmed by a fresh read (S17)', async () => {
+  const b = board([
+    parent('mid', 't0'), parent('w1', 'mid'), parent('w2', 'mid'), parent('g1', 'w1'), parent('elsewhere', 'other'),
+  ]);
+  const reap = await reapSubtree(b.client, 'mid');
+  assert.deepEqual(reap, { killed: ['g1', 'w1', 'w2'], stillRunning: [], unverified: false });
+  assert.deepEqual(b.killed, ['g1', 'w1', 'w2', 'mid'],
+    'deepest first, and the target last: a child never outlives the parent the walk went through');
+  assert.deepEqual([...b.live.keys()], ['elsewhere'], 'nothing below it is running, and nothing else was touched');
+});
+
+test('reapSubtree: a worker has no descendants, so its close is exactly what it was', async () => {
+  const b = board([parent('w1', 't0')]);
+  assert.deepEqual(await reapSubtree(b.client, 'w1'), { killed: [], stillRunning: [], unverified: false });
+  assert.deepEqual(b.killed, ['w1']);
+});
+
+test('reapSubtree: the cascade is never trusted — a pane still running is retried, then reported', async () => {
+  const b = board([parent('mid', 't0'), parent('w1', 'mid')]);
+  b.beStubborn(['w1']);
+  const reap = await reapSubtree(b.client, 'mid');
+  assert.deepEqual(reap.killed, ['w1']);
+  assert.deepEqual(reap.stillRunning, ['w1'], 'the second attempt could not close it either, so the result says so');
+  assert.equal(reap.unverified, false, 'a read that answered is a fact, not a guess');
+  assert.equal(b.killed.filter((id) => id === 'w1').length, 2, 'one retry, not a loop');
+});
+
+test('reapSubtree: an unreadable subtree is unverified, and never reported as clean', async () => {
+  const b = board([parent('mid', 't0'), parent('w1', 'mid')]);
+  const blind = { ...b.client, descendants: async () => { throw new Error('core unreachable'); } };
+  const reap = await reapSubtree(blind, 'mid');
+  assert.deepEqual(reap, { killed: [], stillRunning: [], unverified: true },
+    'the target is still retired, and what was below it is stated as unknown');
+  assert.ok(b.killed.includes('mid'), 'the row\'s own pane is still closed');
+});
+
+test('interruptSubtree: every turn below stops, and no pane is taken away (S17)', async () => {
+  const interrupted: string[] = [];
+  const client = {
+    descendants: async (id: string) => subtreeOf([
+      terminalInfo({ id: 't0' }), terminalInfo({ id: 'mid', parent: 't0' }),
+      terminalInfo({ id: 'w1', parent: 'mid' }), terminalInfo({ id: 'w2', parent: 'mid' }),
+    ], id),
+    interrupt: async (id: string) => { interrupted.push(id); return 'stopped' as const; },
+  };
+  assert.deepEqual(await interruptSubtree(client, 'mid'), { interrupted: ['w1', 'w2'], unverified: false });
+  assert.deepEqual(interrupted, ['w1', 'w2'], 'the target\'s own turn is the caller\'s interrupt');
+
+  const blind = { ...client, descendants: async () => { throw new Error('core unreachable'); } };
+  assert.deepEqual(await interruptSubtree(blind, 'mid'), { interrupted: [], unverified: true });
 });
 
 /* ── plugin-level GC ────────────────────────────────────────────── */
@@ -127,6 +204,99 @@ test('tasks: a worker whose pane is gone is listed as actionable, not dropped', 
     // the master closes it or sends it back to life.
     const text = (await runSubagent(pi, { action: 'list' }, cwd)).content[0]!.text;
     assert.match(text, /pZombie \[no pane\] \(task · persistent\) zombie worker/);
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+test('close: a delegating role\'s close leaves no descendant pane running (S17)', async () => {
+  // One root, its delegating child, and two workers below that child — the smallest chain where a
+  // close has to travel two levels and cannot rely on the core's cascade reporting itself.
+  const cwd = mkdtempSync(join(tmpdir(), 'close-subtree-'));
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const live = new Map([
+    ['p-owner', terminalInfo({ id: 'p-owner', parent: 't0', status: 'idle' })],
+    ['p-w1', terminalInfo({ id: 'p-w1', parent: 'p-owner', status: 'working' })],
+    ['p-w2', terminalInfo({ id: 'p-w2', parent: 'p-owner', status: 'working' })],
+    ['p-other', terminalInfo({ id: 'p-other', parent: 't-elsewhere', status: 'working' })],
+  ]);
+  const killed: string[] = [];
+  const { root, pi } = await mountSubagent({
+    client: {
+      getTerminal: async (id) => live.get(id) ?? null,
+      listTerminals: async () => [...live.values()].filter((t) => t.state === 'live'),
+      kill: async (id) => { killed.push(id); live.delete(id); },
+      remove: async (id) => { live.delete(id); },
+    },
+    tasks: [taskRow({
+      paneId: 'p-owner', taskId: 'task-owner', cwd, kind: 'project-owner', description: 'the owner',
+      consumedAt: Date.now(), outcome: 'settled', subtree: { kind: 'unaccounted' },
+    })],
+  });
+  try {
+    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
+    // Bottom-up: a worker never outlives the parent the enumeration walked through, and another tree's
+    // worker is not this close's business.
+    assert.deepEqual(killed, ['p-w1', 'p-w2', 'p-owner']);
+    assert.deepEqual([...live.keys()], ['p-other'], 'no pane below it is running');
+    assert.match(closed.content[0]!.text, /Its subtree went with it: 2 workers closed\./);
+    assert.match(closed.content[0]!.text, /close is final/);
+    assert.deepEqual(closed.details?.subtreeClosed, ['p-w1', 'p-w2'], 'the answer names what it reaped');
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+test('close: a descendant the core will not close is reported, never assumed gone (S17)', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'close-stuck-'));
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const live = new Map([
+    ['p-owner', terminalInfo({ id: 'p-owner', parent: 't0', status: 'idle' })],
+    ['p-stuck', terminalInfo({ id: 'p-stuck', parent: 'p-owner', status: 'working' })],
+  ]);
+  const { root, pi } = await mountSubagent({
+    client: {
+      getTerminal: async (id) => live.get(id) ?? null,
+      listTerminals: async () => [...live.values()].filter((t) => t.state === 'live'),
+      // A kill the core accepts and does not carry out: the pane is still listed afterwards.
+      kill: async (id) => { if (id === 'p-owner') live.delete(id); },
+      remove: async (id) => { if (id === 'p-owner') live.delete(id); },
+    },
+    tasks: [taskRow({
+      paneId: 'p-owner', taskId: 'task-owner', cwd, kind: 'project-owner', description: 'the owner',
+      consumedAt: Date.now(), outcome: 'settled',
+    })],
+  });
+  try {
+    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
+    assert.match(closed.content[0]!.text, /1 worker below it still running \(p-stuck\): the close did not reach them\./);
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+test('interrupt: a delegating role\'s interrupt reaches every turn below it (S17)', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'interrupt-subtree-'));
+  const interrupted: string[] = [];
+  const live = new Map([
+    ['p-owner', terminalInfo({ id: 'p-owner', parent: 't0', status: 'working' })],
+    ['p-w1', terminalInfo({ id: 'p-w1', parent: 'p-owner', status: 'working' })],
+  ]);
+  const { root, pi } = await mountSubagent({
+    client: {
+      getTerminal: async (id) => live.get(id) ?? null,
+      listTerminals: async () => [...live.values()],
+      interrupt: async (id) => { interrupted.push(id); return 'stopped' as const; },
+    },
+    tasks: [taskRow({
+      paneId: 'p-owner', taskId: 'task-owner', cwd, kind: 'project-owner', description: 'the owner',
+    })],
+  });
+  try {
+    const out = await runSubagent(pi, { action: 'interrupt', agentId: 'p-owner' }, cwd);
+    assert.deepEqual(interrupted, ['p-owner', 'p-w1'], 'the target first, then the turns below it');
+    assert.deepEqual([...live.keys()], ['p-owner', 'p-w1'], 'interrupt is not cancel: no pane is taken away');
+    assert.match(out.content[0]!.text, /Interrupted 1 worker below it as well\./);
   } finally {
     await root.fiber.dispose();
   }

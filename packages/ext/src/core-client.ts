@@ -181,6 +181,11 @@ export interface CoreClientLike {
   read(id: string, opts?: { lines?: number }): Promise<ReadBuffer>;
   /** This terminal's children (workers, shells it started), kept live by one event subscription. */
   watchChildren(): WorkerWatch;
+  /** S17: every terminal below `paneId`, deepest first, from ONE `terminal.list` — every
+   *  terminal it returns carries its `parent`, so the subtree is a walk over those edges rather
+   *  than a request per level (`hc ls --json` drops the field, the core's `terminal.list` does
+   *  not). Live terminals only: a finished one needs no reaping. */
+  descendants(paneId: string): Promise<TerminalInfo[]>;
   /** `doc` notifications for the whole core. A document is core-global and `events.subscribe` takes
    *  over the connection it is sent on (spec S23, S24), so this is a second, unfiltered
    *  subscription: a `children_of` or `terminal`-scoped one never sees a `doc` event. */
@@ -241,6 +246,46 @@ function str(v: unknown): string | null {
   return typeof v === 'string' ? v : null;
 }
 
+/**
+ * S17: everything below one terminal, from one snapshot of the core's own parent edges, deepest
+ * first.
+ *
+ * The core has no subtree query and its `close` cascades without saying when the cascade finished
+ * (the plan's U1, resolved by recon), so piher owns the enumeration: breadth-first over `parent`,
+ * reversed so a caller killing in order never kills a parent before the child that would be
+ * orphaned under it. Finished terminals are skipped — nothing is running there to reap.
+ */
+export function subtreeOf(terminals: readonly TerminalInfo[], paneId: string): TerminalInfo[] {
+  const children = new Map<string, TerminalInfo[]>();
+  for (const t of terminals) {
+    if (!t.parent || t.id === '') continue;
+    const siblings = children.get(t.parent) ?? [];
+    siblings.push(t);
+    children.set(t.parent, siblings);
+  }
+  const levels: TerminalInfo[][] = [];
+  const seen = new Set<string>([paneId]);
+  let level = [paneId];
+  while (level.length > 0) {
+    const next: string[] = [];
+    const here: TerminalInfo[] = [];
+    for (const id of level) {
+      for (const child of children.get(id) ?? []) {
+        // A cycle the core should never report still cannot make this walk run forever.
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        next.push(child.id);
+        if (child.state === 'live') here.push(child);
+      }
+    }
+    if (here.length > 0) levels.push(here);
+    level = next;
+  }
+  // Reversed by LEVEL, not by element: the deepest level first and each level's own order kept, so
+  // a caller's log reads like the tree it walked.
+  return levels.reverse().flat();
+}
+
 export function decodeTerminal(raw: unknown): TerminalInfo {
   const t = (raw ?? {}) as Record<string, unknown>;
   const status = (t.status ?? null) as Record<string, unknown> | null;
@@ -294,6 +339,7 @@ export class NoopCoreClient implements CoreClientLike {
   async placementLabels(): Promise<Record<string, string>> { return {}; }
   async getTerminal(): Promise<null> { return null; }
   async listTerminals(): Promise<TerminalInfo[]> { return []; }
+  async descendants(): Promise<TerminalInfo[]> { return []; }
   async run(): Promise<TerminalInfo> { throw new Error(`subagents and terminals: ${CORE_REQUIRED}`); }
   async send(): Promise<SendResult> { return { started: null, status: null, turn: 0 }; }
   async keys(): Promise<void> {}
@@ -776,6 +822,11 @@ export class CoreClient implements CoreClientLike {
       ...(opts.labels ? { labels: opts.labels } : {}),
     })) as { terminals?: unknown[] } | null;
     return (result?.terminals ?? []).map(decodeTerminal);
+  }
+
+  /** S17: the subtree below one terminal, from one listing's parent edges (see `subtreeOf`). */
+  async descendants(paneId: string): Promise<TerminalInfo[]> {
+    return subtreeOf(await this.listTerminals(), paneId);
   }
 
   async run(opts: RunOptions): Promise<TerminalInfo> {

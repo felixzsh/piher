@@ -270,6 +270,9 @@ export default async function (pi: ExtensionAPI) {
       why: report.why,
       session: report.file ?? (sessionId || null),
       at,
+      // S15: this level's own subtree rides the same document its parent reads. Null unless this
+      // process may delegate, so a worker's settlement states no numbers it cannot have.
+      subtree: subagentPort.current?.ownSubtreeCounts?.() ?? null,
     });
     if (plan.kind === 'skip') {
       if (plan.reason === 'no-core-client' || plan.reason === 'no-address' || plan.reason === 'no-delegation') {

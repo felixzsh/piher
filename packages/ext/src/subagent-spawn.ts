@@ -856,6 +856,10 @@ export function createSpawnAction(h: SpawnActionHost) {
     let chainSessions: string[] | null = null;
     /** S54: one-shot lifetimes get their pane reclaimed at settlement instead of at the GC TTL. */
     let roleLifecycle: Lifecycle = 'persistent';
+    /** S15/S18: whether the child's role may delegate. Nothing below it is verified yet, so its row
+     *  starts `unaccounted` and only its own settlement replaces that with numbers — a child killed
+     *  mid-flight leaves the parent saying exactly what it knows. */
+    let childDelegates = false;
     // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns who delegated it.
     let delegationEnvPatch: Record<string, string> = {};
     /** S10/S14: the second fact rides the same spawn — the child may delegate because its role says so,
@@ -868,6 +872,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       // S9/S54: the lifetime is the role's, and the worker learns it from its own delegation record.
       roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
       delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
+      childDelegates = role.manifest.delegate !== undefined;
       const child = childDelegation({
         parent,
         caller,
@@ -969,6 +974,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         cwd,
         description: spec.description,
         ...(chainSessions ? { chainSessions } : {}),
+        ...(childDelegates ? { subtree: { kind: 'unaccounted' as const } } : {}),
         // S14: the base this spawn composed the role at. The revive reads exactly this, so a task
         // placed with `cwd:`/`worktree:` resumes the role it was spawned with, not the reviver's.
         roleBase,

@@ -9,6 +9,7 @@ import {
   type Poller, type PollerHost,
 } from '../src/subagent-poller.ts';
 import type { TaskEntry } from '../src/task-row.ts';
+import { subtreeCountsOf } from '../src/task-row.ts';
 import type { SettlementCard } from '../src/settlement-card.ts';
 import type { NoticeRow } from '../src/index-notices.ts';
 import { fakeWatch, taskRow, terminalInfo, type TaskSeed } from './test-utils.ts';
@@ -273,6 +274,44 @@ test('pollLoop: a report document consumes the row and delivers the notice', asy
   assert.match(f.notices[0]!, /finished and will do no further work/);
   assert.match(f.notices[0]!, /Background subagent p-settle \(desc\) finished/);
   assert.ok(f.notices[0]!.includes('finished all the work'), 'the notice carries the document text verbatim');
+});
+
+test('pollLoop: a delegating child\'s subtree reaches its parent\'s row and its notice (S15)', async () => {
+  // The child states its own level; the parent stores it and says it once, so a root's accounting is
+  // honest without reading below its child (S9/N2). Two grandchildren below one child is the smallest
+  // roll-up that is not just a count of my own rows.
+  const f = fixture(makeEntry('p-mid', { subtree: { kind: 'unaccounted' } }));
+  docSettle(f, 'p-mid', reportDoc('task-1', 'both workers are in', {
+    subtree: { spawned: 2, settled: 2, failed: 0, unaccounted: 0 },
+  }));
+  await start(f);
+  assert.deepEqual(f.entry!.subtree, { kind: 'counted', spawned: 2, settled: 2, failed: 0, unaccounted: 0 },
+    'the row the parent holds carries the child\'s own numbers');
+  assert.deepEqual(f.writes.at(-1)!.entry.subtree, f.entry!.subtree, 'and they are durable');
+  assert.equal(f.entry!.gen.outcome, 'settled', 'how the fact arrived, next to when it did');
+  assert.match(f.notices[0]!, /Its subtree: 2 spawned, 2 settled, 0 failed\./);
+  assert.ok(!f.notices[0]!.includes('unaccounted'), 'the numbers replaced the placeholder, they did not join it');
+});
+
+test('pollLoop: a level killed mid-flight leaves its subtree unaccounted, never zero (S18)', async () => {
+  // The child was spawned as a delegating role and never settled: the parent cannot know whether it
+  // started anything below itself, so it says exactly that. A count of zero here would be a number
+  // nobody verified — `spawned: 1, failed: 1` is the child, `unaccounted: 1` is what is missing.
+  const f = fixture(makeEntry('p-dead', { subtree: { kind: 'unaccounted' }, createdAt: 10_000 }));
+  f.host.policy = { subagentTimeoutMs: 3_600_000 };
+  f.setTurn(2);
+  f.setEnding({ reason: 'killed', exitCode: 0 });
+  f.waitState('exited');
+  await start(f);
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0]!, /stopped before settling/);
+  assert.match(f.notices[0]!, /Its subtree is unaccounted: it ended without settling/);
+  assert.deepEqual(f.entry!.subtree, { kind: 'unaccounted' }, 'the row states the same thing the notice does');
+  assert.equal(f.entry!.gen.outcome, 'failed', 'a failure notice is not a settlement (S15)');
+
+  // And what the level above it reads: the child is failed, and one level below it is unaccounted.
+  const counts = subtreeCountsOf([{ ...f.entry!, closedAt: null }]);
+  assert.deepEqual(counts, { spawned: 1, settled: 0, failed: 1, unaccounted: 1 });
 });
 
 test('pollLoop: a report that states a reason instead of text is a failure, not a settlement', async () => {

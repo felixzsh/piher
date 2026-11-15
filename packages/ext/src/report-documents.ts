@@ -12,6 +12,7 @@
  */
 import type { CoreClientLike } from './core-client.ts';
 import { reportsSettlement } from './settle-wake-core.ts';
+import type { SubtreeCounts } from './task-row.ts';
 
 /** Report document value (spec S10): the worker's own closing words plus the turn they belong to.
  *
@@ -26,6 +27,12 @@ export interface ReportDocumentValue {
   session: string | null;
   text: string | null;
   at: number;
+  /** S15: what THIS level states about the subtree below it — the only way those numbers climb,
+   *  since a parent lists and accounts for its own children alone (S9, N2). Absent when the
+   *  settling process may not delegate at all (a worker has no subtree to report, S2), and on
+   *  documents written before this key existed, which the parent reads as "no numbers stated"
+   *  rather than as zero. */
+  subtree?: SubtreeCounts;
 }
 
 /** The core's per-document ceiling; a value at or under it always fits. */
@@ -54,6 +61,16 @@ export function commandDocName(address: string): string | null {
   return name;
 }
 
+/** S15: the numbers a settlement states, read strictly. A half-written account is half a document,
+ *  and a parent that repeated it upwards would claim what nobody verified. */
+export function isSubtreeCounts(value: unknown): value is SubtreeCounts {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const v = value as Record<string, unknown>;
+  return (['spawned', 'settled', 'failed', 'unaccounted'] as const)
+    .every((key) => typeof v[key] === 'number' && Number.isInteger(v[key])
+      && (v[key] as number) >= 0);
+}
+
 /** Structural guard for a document value: a foreign or half-written value is not a report. */
 export function isReportDocumentValue(value: unknown): value is ReportDocumentValue {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -63,7 +80,8 @@ export function isReportDocumentValue(value: unknown): value is ReportDocumentVa
     && (v.stopReason === null || typeof v.stopReason === 'string')
     && (v.session === null || typeof v.session === 'string')
     && (v.text === null || typeof v.text === 'string')
-    && typeof v.at === 'number';
+    && typeof v.at === 'number'
+    && (v.subtree === undefined || isSubtreeCounts(v.subtree));
 }
 
 /** Dedupe key for one settlement delivery (spec S7): one notice per settlement.
@@ -318,6 +336,9 @@ export function planSettleWrite(input: {
   session: string | null;
   /** The settlement's own stamp: the document's identity (spec S7). */
   at: number;
+  /** S15: this level's own subtree, from its children's rows. Non-null only for a process that may
+   *  delegate — a worker states nothing, because it has nothing below it (S2, S13). */
+  subtree?: SubtreeCounts | null;
 }): SettleWritePlan {
   if (!input.isSubagent) return { kind: 'skip', reason: 'not-a-subagent' };
   if (!input.clientAvailable) return { kind: 'skip', reason: 'no-core-client' };
@@ -340,6 +361,7 @@ export function planSettleWrite(input: {
       session: input.session,
       text: input.text,
       at: input.at,
+      ...(input.subtree ? { subtree: { ...input.subtree } } : {}),
     },
   };
 }

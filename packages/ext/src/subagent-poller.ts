@@ -10,7 +10,7 @@ import {
   applyReportedSessionFile, isClosed, isSpent, taskForPane, type TaskEntry, type TaskObservation,
 } from './task-row.ts';
 import { runtimePolicy, type RuntimePolicy } from './runtime-policy.ts';
-import { formatFailureNotice, formatSettlementNotice } from './vocab.ts';
+import { formatFailureNotice, formatSettlementNotice, formatSubtreeNote } from './vocab.ts';
 import { settlementCard, type SettlementCard, type SettlementOutcome } from './settlement-card.ts';
 import { planNoticeBatch, type NoticeRow } from './index-notices.ts';
 import { buildBlockedGateNotice, reportFingerprint } from './subagent-core.ts';
@@ -336,6 +336,8 @@ function acceptSettlement(
     seq: number;
     /** The ledger epoch the fact was appended under: a stale one records no cursor. */
     epoch: number;
+    /** Which fact reached the master (S15): a settlement, or the finding that it never settled. */
+    kind: SettlementEventKind;
     /** Whether the row still answers the request this settlement was judged against. */
     stillOwnsRow: () => boolean;
   },
@@ -344,6 +346,9 @@ function acceptSettlement(
     const row = h.tasks.get(input.taskId) ?? taskForPane(h.tasks, h.panes, input.pane);
     if (row) {
       row.gen.consumedAt = input.at;
+      // S15: the word the parent's accounting repeats upwards. A failure notice also reaches the
+      // master, so "delivered" alone would let a failed child count as settled.
+      row.gen.outcome = input.kind === 'settled' ? 'settled' : 'failed';
       h.writeRecord(row);
       // S54: a one-shot worker exits once its report is written, so its pane is reclaimed here — the
       // notice already carries the text, and the pane must not linger for the GC TTL.
@@ -473,6 +478,12 @@ export function createPoller(h: PollerHost): Poller {
       row: NoticeRow;
       payloadRef?: string;
     }): Promise<'done' | 'retry'> {
+      // S15/S18: what this child stated about its own subtree rides the same notice it explains,
+      // so a master reads one level and no more (N2). A child that never settled states no numbers,
+      // and says that instead — a delegating row that keeps `unaccounted` from the spawn is
+      // exactly the mid-flight kill of S18.
+      const account = input.entry.subtree ?? null;
+      const notice = account ? `${input.notice}${formatSubtreeNote(account)}` : input.notice;
       const event = h.ledger.append({
         at: input.at,
         taskId: input.entry.taskId,
@@ -488,7 +499,7 @@ export function createPoller(h: PollerHost): Poller {
       try {
         // Tag the pane: a notice buffered while the master is busy must keep its row GC-exempt
         // until the flush actually delivers it.
-        await h.injectNotice(input.notice, paneId, input.card, () => {
+        await h.injectNotice(notice, paneId, input.card, () => {
           awaitingAccept = false;
           acceptSettlement(h, {
             taskId: input.entry.taskId,
@@ -496,6 +507,7 @@ export function createPoller(h: PollerHost): Poller {
             at: event.at,
             seq: event.seq,
             epoch,
+            kind: input.kind,
             stillOwnsRow: () => ownsRow(paneId, input.request),
           });
         }, input.row);
@@ -599,6 +611,10 @@ export function createPoller(h: PollerHost): Poller {
         entry.gen.sessionFile = value.session;
         h.writeRecord(entry);
       }
+      // S15: the child's own statement of its subtree lands on the row BEFORE the notice is
+      // accepted, so the single record write an acceptance does already carries it. A document with
+      // no counts leaves the row's account alone (a delegating row keeps `unaccounted`).
+      if (value.subtree) entry.subtree = { kind: 'counted', ...value.subtree };
       // A document with no text states the reason instead (spec S8): an errored or refused turn has
       // no closing message, and the diagnosis — never the turn's stop word — is what the master can
       // act on.

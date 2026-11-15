@@ -36,6 +36,92 @@ export async function retirePane(
   try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
 }
 
+/** What one reap of a subtree established (S17). */
+export interface SubtreeReap {
+  /** Descendants closed, deepest first — the order the enumeration walked, so no parent went
+   *  first. The target's own pane is not here: that is the close itself, and calling it a
+   *  descendant would make every worker report a subtree of one. */
+  killed: string[];
+  /** Descendants a FRESH snapshot still lists after the kills: the cascade is never trusted to have
+   *  finished, so this is read back rather than assumed (the plan's U1). */
+  stillRunning: string[];
+  /** The core did not answer for the subtree, so `stillRunning` proves nothing either way. A caller
+   *  must not claim the subtree is gone on this. */
+  unverified: boolean;
+}
+
+/**
+ * S17: close one terminal and everything below it, and read back what is still running.
+ *
+ * The core's own `close`/kill cascades (`die_with_parent`) but returns only the target's terminal,
+ * so the completion of a cascade cannot be observed from the call that caused it (U1/U2). piher
+ * therefore enumerates the subtree itself, kills it bottom-up, and confirms with a fresh snapshot —
+ * one listing per attempt, not one request per level. A second attempt covers a descendant the core
+ * was still closing when the first snapshot was taken; after that the remainder is reported, never
+ * assumed away.
+ */
+export async function reapSubtree(
+  client: Pick<CoreClientLike, 'kill' | 'remove' | 'descendants' | 'listTerminals'>,
+  paneId: string,
+): Promise<SubtreeReap> {
+  let below: TerminalInfo[];
+  try {
+    below = await client.descendants(paneId);
+  } catch {
+    // Nothing was enumerated, so nothing may be claimed: the target is still retired, and the
+    // caller says out loud that what was below it is unknown.
+    await retirePane(client, paneId);
+    return { killed: [], stillRunning: [], unverified: true };
+  }
+  const killed = below.map((t) => t.id);
+  for (const id of killed) await retirePane(client, id);
+  await retirePane(client, paneId);
+  // Confirm by the ids already enumerated, from one fresh listing: a parent's own exit may clear
+  // the edges below it, so the confirmation never walks them again. One retry covers a descendant
+  // the core was still closing when the first snapshot was taken; after that the remainder is
+  // reported.
+  const liveAmongKilled = async (): Promise<Set<string>> => {
+    const ids = new Set(killed);
+    const listed = await client.listTerminals();
+    return new Set(listed.filter((t) => t.state === 'live' && ids.has(t.id)).map((t) => t.id));
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let live: Set<string>;
+    try {
+      live = await liveAmongKilled();
+    } catch {
+      return { killed, stillRunning: [], unverified: true };
+    }
+    if (live.size === 0) return { killed, stillRunning: [], unverified: false };
+    const still = killed.filter((id) => live.has(id));
+    if (attempt === 1) return { killed, stillRunning: still, unverified: false };
+    for (const id of still) await retirePane(client, id);
+  }
+  return { killed, stillRunning: [], unverified: false };
+}
+
+/**
+ * S17: interrupt one terminal and everything below it, in the same bottom-up order. Panes and
+ * transcripts stay (interrupt is not cancel); what stops is every turn in the subtree, so a stopped
+ * master does not leave its own workers burning tokens behind it.
+ */
+export async function interruptSubtree(
+  client: Pick<CoreClientLike, 'interrupt' | 'descendants'>,
+  paneId: string,
+): Promise<{ interrupted: string[]; unverified: boolean }> {
+  let below: TerminalInfo[];
+  try {
+    below = await client.descendants(paneId);
+  } catch {
+    return { interrupted: [], unverified: true };
+  }
+  const interrupted = below.map((t) => t.id);
+  for (const id of interrupted) {
+    try { await client.interrupt(id); } catch { /* already finished: nothing to stop */ }
+  }
+  return { interrupted, unverified: false };
+}
+
 export interface TaskBoardHost {
   client: CoreClientLike;
   tasks: Map<string, TaskEntry>;

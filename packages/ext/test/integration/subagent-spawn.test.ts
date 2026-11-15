@@ -490,8 +490,9 @@ interface WorkerEnv {
   /** The worker session file its own `hresume` label reports (spec S18). */
   workerSessionFile: string;
   /** The worker settles: it writes its report document and the master's own poll loop reads it, the
-   *  way a live worker does (spec S6-S8). Resolves once the row is consumed. */
-  settle(paneId: string, taskId: string, text: string): Promise<void>;
+   *  way a live worker does (spec S6-S8). `subtree` is what a delegating level states about its own
+   *  subtree (S15); a worker states none. Resolves once the row is consumed. */
+  settle(paneId: string, taskId: string, text: string, subtree?: Record<string, number>): Promise<void>;
   /** Simulate a master restart: dispose the session, mount fresh, and restore from the documents. */
   remount?: (reason: string) => Promise<void>;
 }
@@ -534,13 +535,15 @@ async function withWorkerEnv(
       if (held !== undefined) env.composer[paneId] = (env.composer[paneId] ?? '') + held;
       submit(paneId);
     },
-    settle: async (paneId: string, taskId: string, text: string) => {
+    settle: async (paneId: string, taskId: string, text: string, subtree?: Record<string, number>) => {
       // The worker's own report: what it writes on every settle (spec S6-S8). The master's poll loop
       // reads it — the only path a settlement has now that the private socket is gone. A settled
-      // worker is idle: that is the state a report arrives in.
+      // worker is idle: that is the state a report arrives in. `subtree` is the S15 addition: the
+      // numbers a delegating level states about its own subtree, absent on a worker's settle.
       env.statuses[paneId] = 'idle';
       await env.client.docSet(`piher.rep.${paneId}`, {
         taskId, turn: env.turns[paneId] ?? 1, stopReason: 'stop', session: null, text, at: Date.now(),
+        ...(subtree ? { subtree } : {}),
       }, 0);
       releaseGates();
       await waitFor(() => readTaskRecord(cwd, taskId)?.gen.consumedAt != null);
@@ -896,19 +899,24 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       }));
 
       // A worker carries one fact: it is a child, and nothing about delegating.
-      await runSubagent(env.pi, { description: 'worker probe', prompt: PROMPT }, env.cwd);
+      const worker = await runSubagent(env.pi, { description: 'worker probe', prompt: PROMPT }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 1);
       assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, undefined, 'a role with no `delegate` starts no master tree');
       assert.deepEqual((JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
         ['master', 'worker-default'], 'S14: the chain starts at the root, so its child is the second name');
+      // S15: a worker's row states no subtree at all — it cannot have one (S13), so its parent needs
+      // no number to read, and "unaccounted" would be a claim about a level that cannot exist.
+      assert.equal(readTaskRecord(env.cwd, worker.details?.taskId as string)?.subtree, undefined);
 
       // A delegating role carries both: it is a child AND it may delegate (S10).
-      await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+      const owner = await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, role: 'project-owner' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
       assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'the declaration is what the child reads');
       assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'and it is still a child on every other surface');
       assert.deepEqual((JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
         ['master', 'project-owner']);
+      // ...and its row starts with nothing verified below it, which is what S18's mid-flight kill keeps.
+      assert.deepEqual(readTaskRecord(env.cwd, owner.details?.taskId as string)?.subtree, { kind: 'unaccounted' });
 
       // Now this process is itself a delegated *delegating* child (a middle level): both facts are in
       // its env, and the child it spawns must not inherit the second one (S2, S13).
@@ -1059,8 +1067,14 @@ test('revive: the second fact is re-derived from the role file, at the base the 
     // The row records the base the spawn composed at, which is also what the child was handed.
     assert.equal(readTaskRecord(env.cwd, taskId)?.roleBase, env.cwd, 'the spawn records its role base');
     assert.equal(env.spawnEnvs[0]!.PIHER_ROLE_BASE, env.cwd, 'and hands the child the same one');
+    // S15/S18: a delegating child's row starts with nothing verified below it, and only its own
+    // settlement replaces that with numbers.
+    assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'unaccounted' });
     await waitFor(() => env.frames.length === 1);
-    await env.settle(paneId, taskId, 'REPORT: still here');
+    const counts = { spawned: 2, settled: 2, failed: 0, unaccounted: 0 };
+    await env.settle(paneId, taskId, 'REPORT: still here', counts);
+    assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'counted', ...counts },
+      'the child\'s own numbers land on the row its parent holds (S15)');
 
     // A delegating role keeps its subtree across a revive: the fact comes back with the process.
     env.paneGone = true;
@@ -1074,6 +1088,10 @@ test('revive: the second fact is re-derived from the role file, at the base the 
     assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
     assert.equal(revived.role, 'project-owner');
     assert.equal(revived.chain?.at(-1), 'project-owner');
+    // The accounting outlives the generation too: a revive replaces the pane, transcript and consume
+    // time, and the child's own subtree numbers stay the last thing it verified.
+    assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'counted', ...counts },
+      'the revived row still carries the subtree it reported');
 
     // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
     // worker, which is the same rule read the other way.

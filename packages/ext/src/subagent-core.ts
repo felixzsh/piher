@@ -5,6 +5,7 @@
  * The row itself lives in task-row.ts; the documents in task-store.ts.
  */
 import { normalizeEntryKind, taskRef } from './task-row.ts';
+import type { SubtreeCounts } from './task-row.ts';
 import type { OwedBody } from './settlement-ledger.ts';
 import { CORE_REQUIRED } from './core-client.ts';
 import type { WorkerWidgetRow } from './tree-view.ts';
@@ -529,6 +530,10 @@ export interface SubagentPort {
   /** The (paneId, slug, state, elapsed) rows the master's widget shows: one per worker still awaiting
    *  a report. */
   listRunningSubs(): WorkerWidgetRow[];
+  /** S15: this process's own subtree, from the rows it holds, for the settlement it writes. Null
+   *  for a process that may not delegate (a worker has nothing below it) and for one with no
+   *  board — those settlements state no numbers rather than three zeroes a parent would read. */
+  ownSubtreeCounts?(): SubtreeCounts | null;
   /** Open one settlement-delivery batch: the notice buffer (index.ts) hands a whole collapsed message
    *  to pi, and the ledger that records the delivery lives in the plugin, so the batch's single cursor
    *  step is opened through here. `end` closes it and writes the cursor once. */

@@ -6,7 +6,8 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CoreClient, CoreError, CoreWatch, childEnvironment, coreUnavailableHint, detectCoreEnv } from '../../src/core-client.ts';
+import { CoreClient, CoreError, CoreWatch, childEnvironment, coreUnavailableHint, detectCoreEnv, subtreeOf } from '../../src/core-client.ts';
+import { terminalInfo } from '../test-utils.ts';
 
 
 /** Windows named pipes live in the kernel namespace: listening on a filesystem path fails with
@@ -90,6 +91,40 @@ test('an unreported or unknown status word decodes as unknown', async () => {
     async (client) => {
       assert.deepEqual((await client.listTerminals()).map((t) => t.status), ['unknown', 'unknown']);
     });
+});
+
+test('descendants: the whole subtree from one listing of parent edges, deepest first (S17)', async () => {
+  // The core has no subtree query and `hc ls --json` drops `parent`, but `terminal.list` carries it, so
+  // the tree is one read and a walk — not one request per level.
+  const tree = [
+    terminal({ address: 't0' }),
+    terminal({ address: 't1', parent: 't0' }),
+    terminal({ address: 't2', parent: 't0' }),
+    terminal({ address: 't4', parent: 't1' }),
+    terminal({ address: 't5', parent: 't4' }),
+    terminal({ address: 't6', parent: 't1', state: 'finished' }),
+    terminal({ address: 't9', parent: 'someone-else' }),
+  ];
+  await withCore(() => ({ result: { terminals: tree, hidden_finished: 0, machines: [] } }), async (client) => {
+    // Deepest first, so a caller killing in order never orphans a child under a dead parent. The
+    // finished terminal needs no reaping, and another tree's work is not this one's.
+    assert.deepEqual((await client.descendants('t0')).map((t) => t.id), ['t5', 't4', 't1', 't2']);
+    assert.deepEqual((await client.descendants('t2')).map((t) => t.id), [], 'a leaf has nothing below it');
+  });
+});
+
+test('subtreeOf: sibling trees stay apart, a cycle cannot hang the walk, depth is unbounded', () => {
+  const t = (id: string, parent: string | null, state: 'live' | 'finished' = 'live') => terminalInfo({ id, parent, state });
+  assert.deepEqual(subtreeOf([t('a', null), t('b', 'a'), t('c', 'b'), t('d', 'c')], 'a').map((x) => x.id),
+    ['d', 'c', 'b'], 'three levels down is still one walk');
+  assert.deepEqual(subtreeOf([t('a', null), t('b', 'a'), t('c', 'other')], 'a').map((x) => x.id), ['b'],
+    'another tree\'s child is not mine');
+  assert.deepEqual(subtreeOf([t('a', 'b'), t('b', 'a')], 'a').map((x) => x.id), ['b'],
+    'a parent cycle the core should never report still terminates');
+  assert.deepEqual(subtreeOf([t('a', null), t('b', 'a', 'finished')], 'a').map((x) => x.id), [],
+    'a finished terminal is not running, so there is nothing to reap');
+  assert.deepEqual(subtreeOf([t('a', null), t('b', 'a')], 'nobody').map((x) => x.id), [],
+    'an unknown id has no subtree');
 });
 
 test('send: the core\'s own started/status/turn come back, and a missing word is null', async () => {

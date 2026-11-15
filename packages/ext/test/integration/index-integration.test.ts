@@ -233,6 +233,14 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
       assert.match(notices[0]!, /p2/, 'naming the worker it delegated to');
       assert.match(notices[0]!, /the worker it spawned/, 'and the description it spawned');
       assert.match(notices[0]!, /REPORT: the work is done/, 'carrying the report the worker wrote');
+      // S15: the middle level's own settlement states the subtree it verified — the one worker it
+      // spawned, and the fact that its settlement arrived. This is the whole upward channel: the
+      // numbers ride the document the level writes, and its parent reads nothing below it (N2).
+      await waitFor(() => core.read('piher.rep.t2') !== undefined);
+      const own = core.read('piher.rep.t2')!.value as { taskId: string; subtree?: Record<string, number> };
+      assert.equal(own.taskId, 'task-mid', 'the document is the middle level\'s own settlement');
+      assert.deepEqual(own.subtree, { spawned: 1, settled: 1, failed: 0, unaccounted: 0 },
+        'one child spawned, and its settlement verified');
       // Close the settled worker: its watch is what keeps this process's loop alive, and a closed
       // row is the real end of the story (a settle does not reap a persistent worker).
       await runSubagent(pi, { action: 'close', agentId: 'p2' }, cwd);
@@ -243,6 +251,52 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
 }));
 
 /* ── role manifest ──────────────────────────────────────────────── */
+
+test('delegating child: two children land as "2 spawned, 2 settled" in its own settlement (S15)',
+  withCleanup(async (cleanup) => {
+    // The acceptance in one test: the level counts its own children from the rows it holds — no read
+    // below them — and those numbers ride the document its parent reads. The two rows are in the state
+    // two delivered settlements leave behind.
+    const agentDir = cleanup.tempDir('piher-accounting-agent').path;
+    const cwd = cleanup.tempDir('piher-accounting-cwd').path;
+    mkdirSync(join(cwd, '.git'), { recursive: true });
+    const sessionFile = join(agentDir, '2026-01-01T00-00-00-000Z_sess-two.jsonl');
+    const delivered = Date.now() - 1_000;
+    seedTaskDocuments(sessionFile, [
+      { taskId: 'task-a', paneId: 'p2', description: 'first worker', cwd, consumedAt: delivered, outcome: 'settled' },
+      { taskId: 'task-b', paneId: 'p3', description: 'second worker', cwd, consumedAt: delivered, outcome: 'settled' },
+    ]);
+    await withDocCore(async (core) => {
+      const pi = await mountIndex(cleanup, 'delegating-worker', {
+        HC_TERMINAL_SOCKET: core.socketPath,
+        HC_TERMINAL_ID: 't2',
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_SESSION_FILE: sessionFile,
+        PIHER_DELEGATION: JSON.stringify({
+          parentPaneId: 't1', parentSessionId: 'sess-root', rootSessionId: 'sess-root',
+          chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
+          role: 'project-owner', lifecycle: 'persistent',
+        }),
+        PIHER_ROLE_MANIFEST: JSON.stringify({
+          role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+          permissions: { '*': 'allow' }, unknownTools: 'allow',
+        }),
+      });
+      const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
+      try {
+        await fire(pi, 'session_start', { reason: 'new' }, ctx);
+        await fire(pi, 'turn_start');
+        await fire(pi, 'agent_settled', {}, ctx);
+        await waitFor(() => core.read('piher.rep.t2') !== undefined);
+        const own = core.read('piher.rep.t2')!.value as { taskId: string; subtree?: Record<string, number> };
+        assert.equal(own.taskId, 'task-mid');
+        assert.deepEqual(own.subtree, { spawned: 2, settled: 2, failed: 0, unaccounted: 0 },
+          '2 spawned, 2 settled — counted from its own rows, verified one level down and no further');
+      } finally {
+        await fire(pi, 'session_shutdown');
+      }
+    });
+  }));
 
 test('role manifest deny returns terminate for the whole batch', withCleanup(async (cleanup) => {
   const pi = await mountIndex(cleanup, 'worker', {

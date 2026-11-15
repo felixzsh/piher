@@ -35,6 +35,7 @@ import {
   isActionable,
   isClosed,
   isSpent,
+  subtreeCountsOf,
   taskForPane,
   taskRef,
   type ResolvedTaskEntry,
@@ -70,6 +71,14 @@ import { delegateEnv } from '../index-runtime.ts';
 import { createGitIo, createSpawnAction, createSpawner } from '../subagent-spawn.ts';
 import { createCheckoutIo, createCheckoutSpace } from '../worktree-io.ts';
 import {
+  interruptSubtree,
+  createGcController,
+  reapSubtree,
+  restoreTasks,
+  retirePane,
+  seedForkView,
+} from '../subagent-gc.ts';
+import {
   missingCheckoutText,
   closeCheckoutSpace,
   releaseCheckout,
@@ -84,7 +93,6 @@ import { openSessionReportBytes, sessionReportBytesPath } from '../session-budge
 import { collectRosterTasks, planCompactRoster } from '../compact-roster.ts';
 import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommandDocument, type CommandPickup } from '../command-documents.ts';
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
-import { createGcController, restoreTasks, retirePane, seedForkView } from '../subagent-gc.ts';
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
 import type { NoticeRow } from '../index-notices.ts';
 import type { WorkerWidgetRow } from '../tree-view.ts';
@@ -472,6 +480,7 @@ export default function subagentPlugin(ctx: Context): void {
     // Keep memory truthful: the record may carry a delivery this session had not seen.
     if (fresh.gen.consumedAt !== null) entry.gen.consumedAt = fresh.gen.consumedAt;
     if (fresh.gen.reportDelivered !== null) entry.gen.reportDelivered = fresh.gen.reportDelivered;
+    adoptSettlementFacts(entry, fresh);
   }
 
   /** The disk is the authority (S24): adopt durable decisions another session may have written
@@ -483,6 +492,19 @@ export default function subagentPlugin(ctx: Context): void {
     if (row.closedAt !== null) entry.closedAt = row.closedAt;
     if (row.gen.consumedAt !== null) entry.gen.consumedAt = row.gen.consumedAt;
     if (row.gen.reportDelivered !== null) entry.gen.reportDelivered = row.gen.reportDelivered;
+    adoptSettlementFacts(entry, row);
+  }
+
+  /** S15: the two facts a delivery adds to a row — how it ended and what the child stated about
+   *  its subtree. They move with `consumedAt`, never against it, so a refresh can only make the
+   *  parent's accounting more true than it was. */
+  function adoptSettlementFacts(entry: TaskEntry, row: TaskRow): void {
+    if (row.gen.outcome) entry.gen.outcome = row.gen.outcome;
+    // Never downgrade: a counted account is numbers, `unaccounted` is their absence, so a record
+    // read mid-delivery cannot erase what this session already verified.
+    if (row.subtree && (row.subtree.kind === 'counted' || !entry.subtree)) {
+      entry.subtree = row.subtree;
+    }
   }
 
   /** A spawn appends its id to the view; every other operation touches one record. */
@@ -592,6 +614,11 @@ export default function subagentPlugin(ctx: Context): void {
     // The notice buffer lives in index.ts, this session's ledger lives here: one delivery that pi
     // took as a single message is recorded as one cursor step through this seam (E1).
     openDeliveryBatch: () => ledger.openBatch(),
+    // S15: the numbers this level states in its own settlement, from the rows it holds. This port
+    // is bound by the master mount alone (a worker never loads this plugin, S13), so a settlement
+    // that passes through here belongs to a process that may delegate — and one that spawned
+    // nothing says so with zeroes its parent can read.
+    ownSubtreeCounts: () => subtreeCountsOf([...tasks.values()]),
     // E6: the session's report-text accounting rides with the ledger, so a restart resumes the same
     // ceiling instead of starting from zero.
     sessionReportBytes: () => reportBytes.delivered(),
@@ -1407,6 +1434,16 @@ export default function subagentPlugin(ctx: Context): void {
     // (spec S17).
     try {
       const outcome = await client.interrupt(entry.gen.paneId);
+      // S17: interrupt reaches the whole subtree, so a stopped master does not leave its own
+      // workers running behind it. Panes and transcripts stay — interrupt is not cancel — and the
+      // enumeration is the same one `close` uses.
+      const below = await interruptSubtree(client, entry.gen.paneId);
+      const workers = below.interrupted.length;
+      const subtreeText = below.unverified
+        ? ' Its subtree could not be enumerated, so the workers below it were not reached.'
+        : workers > 0
+          ? ` Interrupted ${workers} worker${workers === 1 ? '' : 's'} below it as well.`
+          : '';
       // A core that will not say what happened to the turn is not a failure of the interrupt: the
       // request went out. The result says which of the two it is (spec S17 keeps the core the
       // authority on an ending, so nothing here is inferred).
@@ -1416,8 +1453,12 @@ export default function subagentPlugin(ctx: Context): void {
           ? ' Its process had already exited.'
           : outcome === 'stopped' ? ' The core reports the turn stopped.' : '';
       return {
-        content: [{ type: 'text', text: `Interrupt accepted for subagent ${taskRef(entry.gen)} (fire-and-return).${detail}` }],
-        details: { paneId: entry.gen.paneId },
+        content: [{
+          type: 'text',
+          text: `Interrupt accepted for subagent ${taskRef(entry.gen)} (fire-and-return).`
+            + `${detail}${subtreeText}`,
+        }],
+        details: { paneId: entry.gen.paneId, interrupted: below.interrupted },
       };
     } catch (err) {
       return toolError(`Error: failed to interrupt subagent ${entry.gen.paneId}: ${(err as Error).message}`);
@@ -1480,14 +1521,27 @@ export default function subagentPlugin(ctx: Context): void {
       if (!released.ok) return toolError(released.text);
       checkoutLine = ` ${releasedCheckoutLine(entry.worktree, released.removed)};`;
     }
-    await retirePane(client, entry.gen.paneId);
+    // S17: `close` reaches the whole subtree — the target's pane and everything below it,
+    // enumerated and killed bottom-up by piher and confirmed with a fresh snapshot, because the
+    // core's cascade returns only the target's terminal and its completion is not observable (the
+    // plan's U1). A worker has no descendants, so its close reads exactly as before.
+    const reap = await reapSubtree(client, entry.gen.paneId);
     // The record survives the pane so the decision is durable: `list` and the refusals answer from it.
     writeCloseRecord(recordCwd, entry);
+    const subtreeLine = reap.unverified
+      ? ' Its subtree could not be enumerated, so what it had below it is unaccounted.'
+      : reap.stillRunning.length > 0
+        ? ` ${reap.stillRunning.length} worker${reap.stillRunning.length === 1 ? '' : 's'} below it`
+          + ` still running (${reap.stillRunning.join(', ')}): the close did not reach them.`
+        : reap.killed.length > 0
+          ? ` Its subtree went with it: ${reap.killed.length} `
+            + `worker${reap.killed.length === 1 ? '' : 's'} closed.`
+          : '';
     const doneText = `Subagent ${taskRef(entry.gen)} closed — pane and tab gone;${checkoutLine} `
-      + 'close is final — start a new subagent for further work.';
+      + `close is final — start a new subagent for further work.${subtreeLine}`;
     return {
       content: [{ type: 'text', text: doneText }],
-      details: { paneId: entry.gen.paneId, taskId: entry.taskId },
+      details: { paneId: entry.gen.paneId, taskId: entry.taskId, subtreeClosed: reap.killed },
     };
   }
 

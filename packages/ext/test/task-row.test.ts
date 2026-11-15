@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   allocateTaskSlug, applyReportedSessionFile, classifyForeignRow, describeTaskState, isActionable, isClosed,
-  isSpent, normalizeEntryKind, parseTaskDocument, parseTaskRow, slugifyTask, taskForPane, taskRef, toTaskRow,
+  isSpent, normalizeEntryKind, parseTaskDocument, parseTaskRow, slugifyTask, subtreeCountsOf, taskForPane,
+  taskRef, toTaskRow,
   type TaskRow,
 } from '../src/task-row.ts';
 import { taskRow } from './test-utils.ts';
@@ -147,4 +148,73 @@ test('taskForPane: a pane resolves through its task, a dead id misses', () => {
   assert.equal(taskForPane(tasks, panes, 'p1'), entry);
   assert.equal(taskForPane(tasks, panes, 'p-gone'), undefined);
   assert.equal(taskForPane(tasks, new Map(), 'p1'), undefined, 'no index, no row');
+});
+
+test('subtreeCountsOf: one formula per level, and no number claims what was not verified (S15)', () => {
+  const child = (
+    over: Parameters<typeof taskRow>[0] = {},
+    outcome: 'settled' | 'failed' | null = null,
+  ): TaskRow => row({ consumedAt: outcome ? 5 : null, outcome, ...over });
+
+  // Two children that settled with their own numbers: the level adds them to its own two.
+  const counted = subtreeCountsOf([
+    child({ subtree: { kind: 'counted', spawned: 1, settled: 1, failed: 0, unaccounted: 0 } }, 'settled'),
+    child({ taskId: 't2', subtree: { kind: 'counted', spawned: 2, settled: 0, failed: 2, unaccounted: 0 } }, 'settled'),
+  ]);
+  assert.deepEqual(counted, { spawned: 5, settled: 3, failed: 2, unaccounted: 0 });
+
+  // A delegating child that never settled states nothing: its own subtree is unaccounted, and the
+  // child itself is counted failed — never as a zero its parent invented.
+  const killed = subtreeCountsOf([child({ subtree: { kind: 'unaccounted' } }, 'failed')]);
+  assert.deepEqual(killed, { spawned: 1, settled: 0, failed: 1, unaccounted: 1 });
+
+  // A worker (no account at all) that failed adds no unaccounted level: it had nothing below it.
+  assert.deepEqual(subtreeCountsOf([child({}, 'failed')]),
+    { spawned: 1, settled: 0, failed: 1, unaccounted: 0 });
+
+  // Closed before delivering anything is a failure too; still in flight is counted in `spawned` only.
+  const closedSilent = row({ closedAt: 7 });
+  const inFlight = row({ taskId: 't3' });
+  assert.deepEqual(subtreeCountsOf([closedSilent, inFlight]),
+    { spawned: 2, settled: 0, failed: 1, unaccounted: 0 });
+
+  // A row written before the word `outcome` existed still says a report reached the master: that is
+  // the fact it verified, and leaving it in neither bucket would read as a level still in flight.
+  assert.deepEqual(subtreeCountsOf([row({ consumedAt: 5 })]),
+    { spawned: 1, settled: 1, failed: 0, unaccounted: 0 });
+
+  // A child that settled and was closed afterwards stays settled: the close did not unsay the report.
+  assert.deepEqual(subtreeCountsOf([row({ closedAt: 9, consumedAt: 5, outcome: 'settled' })]),
+    { spawned: 1, settled: 1, failed: 0, unaccounted: 0 });
+
+  // A level with nothing below it states zeroes, which is a verified number and not silence.
+  assert.deepEqual(subtreeCountsOf([]), { spawned: 0, settled: 0, failed: 0, unaccounted: 0 });
+});
+
+test('parseTaskRow: the subtree account and the settlement outcome survive the round trip (S15)', () => {
+  const counted = parseTaskRow({
+    taskId: 't1',
+    subtree: { kind: 'counted', spawned: 2, settled: 2, failed: 0, unaccounted: 0 },
+    gen: { consumedAt: 5, outcome: 'settled' },
+  })!;
+  assert.deepEqual(counted.subtree, { kind: 'counted', spawned: 2, settled: 2, failed: 0, unaccounted: 0 });
+  assert.equal(counted.gen.outcome, 'settled');
+  assert.deepEqual(toTaskRow(taskRow({ subtree: counted.subtree })).subtree, counted.subtree,
+    'the account is durable: it reaches the record and comes back');
+
+  assert.deepEqual(parseTaskRow({ taskId: 't1', subtree: { kind: 'unaccounted' } })?.subtree,
+    { kind: 'unaccounted' });
+  // Half an account is no account: a parent then counts that child's subtree as unaccounted instead of
+  // repeating numbers nobody verified.
+  for (const broken of [
+    { kind: 'counted', spawned: 2, settled: 2, failed: 0 },
+    { kind: 'counted', spawned: '2', settled: 2, failed: 0, unaccounted: 0 },
+    { kind: 'counted', spawned: -1, settled: 0, failed: 0, unaccounted: 0 },
+    { kind: 'somewhere-else' },
+    'unaccounted',
+  ]) {
+    assert.equal(parseTaskRow({ taskId: 't1', subtree: broken })?.subtree, undefined, JSON.stringify(broken));
+  }
+  // An unknown outcome word is dropped rather than trusted: the counts are what the parent repeats.
+  assert.equal(parseTaskRow({ taskId: 't1', gen: { outcome: 'maybe' } })?.gen.outcome, undefined);
 });
