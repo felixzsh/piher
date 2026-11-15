@@ -94,3 +94,17 @@ the target's terminal, so the completion of a cascade is **not observable from t
   the queued notice and the ledger's body cursor describe the same fact, so the report prints as a
   row and again as `p2 · report sent earlier`. One ledger event, two blocks; it needs only a repo
   ledger and a busy master, so it is not depth's.
+- 2026-11-15 · P2 done: `84896c4`, Risk: item 2 (which role may spawn which) plus item 3 (role
+  manifest format, the spawn contract and a new knob), `tsc --noEmit` + suite green (679 tests, 678
+  pass, 0 fail, 28 s, exclusive slot), Route: delegated. Two reviews, both REJECT, twelve findings
+  (five and seven), all twelve corrected and none discarded; the budget ran out at the second round,
+  so acceptance rests on the checks above plus my audit of the lines each finding named, and both
+  REJECTs stay on the record. One red suite on `5d5c85b` — a registry invariant the focused runs
+  missed — was corrected on the same worker before acceptance. Spec amended by the phase: S5, S5b
+  (new), S6 (`c2fbfa5`); plan: S6 and S5b moved into P2 (`e435428`).
+- 2026-11-15 · decisions taken alone in P2: the belt's grammar is three values — unset for the
+  ceiling the graph implies, `0` for no ceiling, an integer >= 1 for a ceiling, anything else
+  refused — because the registry demands an integer default, and a number invented there would be
+  read as one; and a knob whose absence is decided at runtime is declared `derived` with an empty
+  fallback instead of a `fallback` that lies. The load walk refuses cycles over written edges only,
+  and an open declaration contributes no edge (`S5`).
