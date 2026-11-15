@@ -234,8 +234,11 @@ costs a restart in the role you want), reports the depth the catalog declares, a
 
 A `delegate` is what lets a role spawn, and its `delegate.spawn` names which roles: a target it
 does not name is refused at the call, naming the caller, the target and the file it read. A
-declaration that contradicts `tools`, `rules` or `lifecycle`, names a role no layer resolves, or
-forms a cycle across files is refused when the role loads. A spawn is also refused when its target
-already appears in the chain it would join (naming the chain), and when its level would pass
-`PIHER_MAX_LEVEL` — unset, that ceiling is the height of the written graph, and none when a role on
-the chain declares `delegate: {}`.
+declaration that contradicts `tools`, `rules` or `lifecycle` is refused when the role loads (naming
+both keys); a `delegate.spawn` entry no layer resolves, or a cycle across files, is refused there
+too, naming the file and the entry. A spawn is also refused when its target already appears in the
+chain it would join (naming the chain; the chain starts at the root, so no role can repeat), and
+when its level would pass `PIHER_MAX_LEVEL` — a whole integer ≥ 1, resolved at each spawn from the
+declaration the process holds then; unset means the height of that declaration's chain plus the
+level it starts from, and none when a role on it declares `delegate: {}`. A ceiling that is set but
+unparsable refuses the spawn rather than meaning "no ceiling".

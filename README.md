@@ -155,17 +155,23 @@ target already appears in the chain it would join is refused, naming the chain �
 open declaration permits and the files cannot forbid.
 
 The **level ceiling** is the second belt: `PIHER_MAX_LEVEL` bounds how deep a spawn may create a level
-(the root is level 1). Unset, a root measures the height of its own written graph and hands that number
-down; when a role on the chain declares `delegate: {}` there is no derived bound, so the default is
-none — the open key's reported height of 1 is never read as a ceiling. A spawn past it is refused
-naming the ceiling, the chain so far and the target.
+(the root is level 1). Unset, each spawn measures the height of the chain its own declaration names and
+adds the level it starts from; when a role on that chain declares `delegate: {}` there is no derived
+bound, so the default is none — the open key's reported height of 1 is never read as a ceiling. The
+number is resolved at every spawn and every revive from the declaration the process holds then, so a
+role file edited mid-session moves it. A value that is set but is not a level refuses the spawn instead
+of meaning "no ceiling"; a spawn past the ceiling is refused naming the ceiling, the chain so far and
+the target.
 
-Two graph faults and three contradictions are refused when a role **loads**, each naming the file and
-the entry: a `delegate.spawn` entry naming a role no layer resolves, a cycle across role files (its
-path and its files are printed), `delegate` with a rule that denies `subagent`, `delegate` while
-`subagent` is absent from `tools`, and `delegate` on a `one-shot` lifetime. Only the branch being
-resolved is walked, so a broken file nobody names still stops nothing, and the shipped root declares
-`"delegate": {}` — it names nothing, so it never walks into a user catalog at boot.
+A role that cannot be used is refused when it **loads**, but the two kinds of refusal say different
+things. A **graph fault** names the file and the entry that caused it: a `delegate.spawn` entry naming a
+role no layer resolves, and a cycle across role files (its path, and the files it read, are printed). A
+**contradiction inside one file** names both keys instead, inside the loader's own `role "X" (<layer>)
+failed validation`: `delegate` with a rule that denies `subagent` (naming `rules.subagent`, or
+`rules["*"]` when the wildcard is the one denying it), `delegate` while `subagent` is absent from
+`tools`, and `delegate` on a `one-shot` lifetime. Only the branch being resolved is walked, so a broken
+file nobody names still stops nothing, and the shipped root declares `"delegate": {}` — it names
+nothing, so it never walks into a user catalog at boot.
 
 Layers, in order, below one base: `<base>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json`
 → the bundled `src/roles/`. `<base>` is the directory the process was started with (`PIHER_ROLE_BASE`,
@@ -287,7 +293,7 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
 | `PIHER_HMR` | – | Dev only: enable the cordis HMR boundary (needs `--expose-internals`) |
-| `PIHER_MAX_LEVEL` | – | Deepest level a spawn may create (the root is level 1). Unset means the height of the written role graph; when any role on the chain declares `delegate: {}` there is no derived bound, so the default is none |
+| `PIHER_MAX_LEVEL` | – | Deepest level a spawn may create (the root is level 1), a whole integer ≥ 1. Unset means the height of the chain the caller's own declaration names, plus the level it starts from; when any role on that chain declares `delegate: {}` there is no derived bound, so the default is none. Set but unparsable refuses the spawn |
 
 `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
 are contracts handed to a child at spawn, not knobs to set by hand: *I am a child*, *I may
