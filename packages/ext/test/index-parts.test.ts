@@ -5,7 +5,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createNoticeBuffer, planNoticeBatch, type NoticeDelivery } from '../src/index-notices.ts';
-import { planIndexMode, delegateEnv, levelCeilingEnv, parseLevelCeiling, type IndexMode } from '../src/index-runtime.ts';
+import {
+  planIndexMode, delegateEnv, levelCeilingEnv, parseLevelCeiling, planLevelCeilingSetting, readLevelCeiling,
+  type IndexMode,
+} from '../src/index-runtime.ts';
 import { installWriteLocks } from '../src/index-locks.ts';
 import { lockTokenKey, lockTokenValue } from '../src/lock-core.ts';
 import { PiSurface } from '../src/pi-surface.ts';
@@ -263,12 +266,31 @@ test('delegateEnv: the spawn states the second fact either way, and never leaves
 });
 
 test('the level ceiling travels like a fact: parsed once, carried or explicitly removed (S6)', () => {
-  // The operator's number is the ceiling; anything nobody can act on is no ceiling at all.
+  // The registry's STRICT rule for this knob (`strict: true`): the whole value is the level, because a
+  // half-parsed `3x` would be a bound nobody wrote.
   assert.equal(parseLevelCeiling('3'), 3);
   assert.equal(parseLevelCeiling(' 2 '), 2);
-  for (const unset of [undefined, '', '  ', 'none', 'two', '0', '-1', '2.5']) {
+  for (const unset of [undefined, '', '  ', 'none', 'two', '0', '-1', '3x', '2.5']) {
     assert.equal(parseLevelCeiling(unset), null, `a ceiling nobody can act on (${JSON.stringify(unset)}) is none`);
   }
+
+  // The distinction the spawn acts on: unset means "derive it", an unparsable value is a refusal.
+  assert.deepEqual(readLevelCeiling(undefined), { kind: 'unset' });
+  assert.deepEqual(readLevelCeiling('4'), { kind: 'set', ceiling: 4 });
+  for (const bad of ['3x', 'three', '0', '-2']) {
+    const read = readLevelCeiling(bad);
+    assert.equal(read.kind, 'invalid', `"${bad}" is set but is not a level`);
+    if (read.kind === 'invalid') assert.match(read.reason, /integer >= 1/);
+  }
+  assert.deepEqual(planLevelCeilingSetting({ raw: '3', derived: () => 9 }), { ceiling: 3 }, 'the operator wins');
+  assert.deepEqual(planLevelCeilingSetting({ raw: undefined, derived: () => 9 }), { ceiling: 9 }, 'unset derives');
+  const refused = planLevelCeilingSetting({ raw: '3x', derived: () => 9 });
+  assert.ok('refusal' in refused, 'an unparsable value refuses instead of silently meaning "no ceiling"');
+  if ('refusal' in refused) {
+    assert.match(refused.refusal, /PIHER_MAX_LEVEL="3x" is not a level/);
+    assert.match(refused.refusal, /unset it for the ceiling the role graph implies/);
+  }
+
   // `undefined` is the explicit removal, exactly like the delegation fact: a tree with no bound must not
   // inherit the number of a host that had one.
   assert.deepEqual(levelCeilingEnv(3), { PIHER_MAX_LEVEL: '3' });

@@ -252,15 +252,19 @@ export function planReplayedManifest(input: {
 export function planReplayAdoption(input: {
   mountsMaster: boolean;
   recordRole: string;
-  /** Does the record's role declare `delegate`? null when its file cannot be read. */
+  /** Does the record's role declare `delegate`, at a role this process can use at all? null when not. */
   recordDeclares: boolean | null;
+  /** Why the role cannot be used, verbatim from the reader: a graph fault names its file and entry,
+   *  and hiding that behind "could not be read" sends the user hunting a file that exists. */
+  recordProblem?: string | null;
 }): { adopt: true } | { adopt: false; reason: string } {
   if (input.recordDeclares === null) {
+    const why = (input.recordProblem ?? 'it could not be read').replace(/[.\s]+$/, '');
     return {
       adopt: false,
       reason:
-        `replayed role "${input.recordRole}" could not be read, so it cannot be checked against `
-        + 'this process\'s delegation; the mounted role stands',
+        `replayed role "${input.recordRole}" cannot be used here, so it cannot be checked against `
+        + `this process's delegation: ${why}. The mounted role stands.`,
     };
   }
   const mount = planMountSwitch({

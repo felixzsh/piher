@@ -5,7 +5,7 @@
 import type { PermissionAction, RoleManifest, UnknownToolStance } from './role-manifest.ts';
 import type { RuntimeRoleManifest } from './tool-gate.ts';
 import { loadRoleConfig, roleFile } from './role-loader.ts';
-import { planRoleGraph, type RoleGraphRead } from './role-graph.ts';
+import { planLevelCeiling, planRoleGraph, type GraphRoot, type RoleGraphRead } from './role-graph.ts';
 
 export interface ManifestSources {
   roleBaseline: readonly string[];
@@ -135,6 +135,39 @@ export function toRuntimeManifest(composed: ComposedForRole): RuntimeRoleManifes
     // and a mid-session edit of the file cannot silently change what it may spawn.
     ...(role.manifest.delegate ? { delegate: role.manifest.delegate } : {}),
   };
+}
+
+/**
+ * S6: the ceiling a spawn derives when the operator set none — measured NOW, from the declaration this
+ * process holds (`role`, read live) and from the files a spawn would read at `baseDir`, never from a
+ * copy frozen when the process started: a role file edited mid-session, or a switch that moved the
+ * manifest, must move the bound with it. The number is absolute, so a middle level adds its own level
+ * to the height below it instead of handing its children a ceiling only its own subtree fits under.
+ */
+export function deriveLevelCeiling(input: {
+  /** This process's own composed manifest, or null when the role system is not armed. */
+  role: { role: string; delegate?: RuntimeRoleManifest['delegate'] } | null;
+  /** This process's level: 1 at a root, the chain's length below it. */
+  level: number;
+  baseDir: string;
+}): number | null {
+  const role = input.role;
+  if (!role) return null;
+  const root: GraphRoot = { role: role.role, manifest: { delegate: role.delegate } };
+  const opts = { baseDir: input.baseDir };
+  return planLevelCeiling({
+    configured: null,
+    role: root,
+    level: input.level,
+    file: roleFile(role.role, opts),
+    read: (name) => {
+      try {
+        return { ok: true, manifest: loadRoleConfig(name, opts), file: roleFile(name, opts) };
+      } catch (err) {
+        return { ok: false, reason: (err as Error).message.split('\n')[0] || 'its file could not be read' };
+      }
+    },
+  }).ceiling;
 }
 
 /**

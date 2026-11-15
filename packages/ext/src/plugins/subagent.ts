@@ -52,12 +52,12 @@ import {
 } from '../task-store.ts';
 import { platformPaths } from '../platform-paths.ts';
 import { listRoleNames, roleLayers } from '../role-loader.ts';
-import { composeForRole, spawnRoleEnv } from '../manifest-compose.ts';
+import { composeForRole, deriveLevelCeiling, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
 import type { Lifecycle } from '../role-manifest.ts';
 import { roleBaseFromEnv } from '../role-loader.ts';
-import { LEVEL_CEILING_ENV, parseLevelCeiling } from '../index-runtime.ts';
+import { LEVEL_CEILING_ENV, levelCeilingEnv, planLevelCeilingSetting } from '../index-runtime.ts';
 import { parseRuntimeManifest, type RuntimeRoleManifest } from '../tool-gate.ts';
 import { toolError, ToolError } from '../tool-error.ts';
 import { readTaskPrompt } from '../prompt-store.ts';
@@ -65,7 +65,7 @@ import type { PaneStateSlot } from './bg-job.ts';
 import { bareSessionId, resolveSessionFileValue } from '../session-tail.ts';
 import { mainWorktreeRoot } from '../storage-layout.ts';
 import type { SettlementCard } from '../settlement-card.ts';
-import { DELEGATION_ENV, childDelegation, parseDelegationContext } from '../delegation-core.ts';
+import { DELEGATION_ENV, childDelegation, levelOf, parseDelegationContext } from '../delegation-core.ts';
 import { delegateEnv } from '../index-runtime.ts';
 import { createGitIo, createSpawnAction, createSpawner } from '../subagent-spawn.ts';
 import { createCheckoutIo, createCheckoutSpace } from '../worktree-io.ts';
@@ -108,8 +108,9 @@ export interface SubagentDeps {
   /** S4: this process's own composed manifest — where a spawn reads the right to delegate. Live, so a
    *  mid-session switch is answered by the role it switched into. Absent means the env-carried one. */
   getSelfManifest?: () => RuntimeRoleManifest | null;
-  /** S6: the level ceiling this process enforces; absent means the one its environment carries. */
-  getLevelCeiling?: () => number | null;
+  /** S6: the level ceiling this process enforces, resolved per spawn from `level` (mine) — absent means
+   *  the one its environment carries, else the one its own declaration measures. */
+  getLevelCeiling?: (level: number) => number | null;
   /** Repository the restore reads task records from; the session's own checkout (default: cwd). */
   getCwd?: () => string;
   /** Test seam: tasks the session starts out holding, as a restore would have seeded them. */
@@ -348,9 +349,19 @@ export default function subagentPlugin(ctx: Context): void {
   const selfManifest = (): RuntimeRoleManifest | null => d.getSelfManifest
     ? d.getSelfManifest()
     : parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
-  const selfLevelCeiling = (): number | null => d.getLevelCeiling
-    ? d.getLevelCeiling()
-    : parseLevelCeiling(process.env[LEVEL_CEILING_ENV]);
+  /**
+   * S6: what the declaration this process holds measures from `level` down, over the files a spawn
+   * would read at this base. Resolved per call, never at boot: a role file edited mid-session, or a
+   * switch that moved the manifest, moves the bound with it (S4/S8).
+   */
+  const deriveOwnCeiling = (level: number): number | null =>
+    deriveLevelCeiling({ role: selfManifest(), level, baseDir: selfRoleBase() });
+
+  /** The ceiling for a spawn made from `level` down, or the refusal an invalid knob owes. */
+  const spawnCeiling = (level: number): { ceiling: number | null } | { refusal: string } => planLevelCeilingSetting({
+    raw: process.env[LEVEL_CEILING_ENV],
+    derived: () => (d.getLevelCeiling ? d.getLevelCeiling(level) : deriveOwnCeiling(level)),
+  });
 
   /** Every launchable profile, read at call time: workspace roles change without restarting pi.
    *  S8: at the process's own base, so `help` lists the same catalog a spawn composes from. S5: through
@@ -809,6 +820,13 @@ export default function subagentPlugin(ctx: Context): void {
     // role.
     const identity = reviveIdentity(entry.kind, latest.roleBase ?? entry.roleBase);
     const lifecycle = identity.lifecycle;
+    // S6: a revive continues the SAME level, so the ceiling a fresh spawn of this child would have
+    // carried is the one to hand it now. Resolved on this call from the live declaration — a frozen
+    // start-time number would let a revived level spawn past the belt its first generation obeyed.
+    const parentDelegation = parseDelegationContext(process.env[DELEGATION_ENV]);
+    const plannedCeiling = spawnCeiling(levelOf(parentDelegation));
+    if ('refusal' in plannedCeiling) throw new ToolError(plannedCeiling.refusal);
+    const levelCeiling = plannedCeiling.ceiling;
     // Admission, not readiness: the slot is held only while the pane is created, so a revive still
     // waiting for its agent to report ready cannot starve a spawn (S50). The wait below runs outside
     // the slot.
@@ -829,9 +847,11 @@ export default function subagentPlugin(ctx: Context): void {
       {
         PIHER_SUBAGENT: '1',
         ...delegateEnv(identity.delegate),
+        ...levelCeilingEnv(levelCeiling),
         ...identity.env,
         [DELEGATION_ENV]: JSON.stringify(childDelegation({
-          parent: parseDelegationContext(process.env[DELEGATION_ENV]),
+          parent: parentDelegation,
+          caller: selfManifest()?.role ?? 'worker-default',
           parentPaneId: env?.terminalId ?? '',
           parentSessionId: bareSessionId(d.getSessionId()),
           taskId: entry.taskId,
@@ -1550,7 +1570,7 @@ export default function subagentPlugin(ctx: Context): void {
     getSessionId: d.getSessionId,
     getRoleBase: selfRoleBase,
     getSelfManifest: selfManifest,
-    getLevelCeiling: selfLevelCeiling,
+    getLevelCeiling: spawnCeiling,
   });
 
   const outputActionDeps = {

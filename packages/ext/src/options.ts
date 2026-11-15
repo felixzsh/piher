@@ -31,6 +31,9 @@ export interface OptionSpec {
   readonly min?: number;
   /** Integer option read into `RuntimePolicy`. */
   readonly policy?: PolicyField;
+  /** Refuse a value that is not the WHOLE integer (`3x` is not 3): the registry and the reader then
+   *  apply one rule, and `/piher-config check` names what the runtime refuses. */
+  readonly strict?: boolean;
 }
 
 /** Every option, with its default and bounds. */
@@ -46,7 +49,7 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
   { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },
   { name: 'PIHER_HMR', fallback: '', description: 'dev: enable the cordis HMR boundary (requires --expose-internals)' },
-  { name: 'PIHER_MAX_LEVEL', fallback: '', description: 'deepest level a spawn may create (the root is level 1), as a number. Unset means the height of the role graph this process declares, and no ceiling at all when a role on the chain declares `delegate: {}` — the root resolves it once and hands it to its children' },
+  { name: 'PIHER_MAX_LEVEL', fallback: '', min: 1, strict: true, description: 'deepest level a spawn may create (the root is level 1), as a whole integer >= 1. Unset means the height of the role graph this process declares, and no ceiling at all when a role on the chain declares `delegate: {}`. A value that is set but is not a level refuses the spawn instead of meaning "no ceiling"' },
 ];
 
 /** A knob's effective value, or undefined when it is unset (an empty string counts as unset). */

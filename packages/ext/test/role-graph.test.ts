@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DelegateDeclaration, RoleManifest } from '../src/role-manifest.ts';
+import { childChainOf } from '../src/delegation-core.ts';
 import {
   describeCatalogDepth,
   planCatalogDepth,
@@ -211,45 +212,50 @@ test('planLevelCeiling: the operator’s number wins, and an open declaration le
   const closed = [role('project-owner', { spawn: ['tech-lead'] }), role('tech-lead', { spawn: ['worker'] }), role('worker')];
   const read = catalog(closed);
 
-  const operator = planLevelCeiling({ configured: 5, manifest: closed[0]!, read });
+  const operator = planLevelCeiling({ configured: 5, role: closed[0]!, level: 1, read });
   assert.deepEqual([operator.ceiling, operator.source], [5, 'operator'], 'a number the operator wrote is the ceiling');
 
-  const derived = planLevelCeiling({ configured: null, manifest: closed[0]!, read });
+  const derived = planLevelCeiling({ configured: null, role: closed[0]!, level: 1, read });
   assert.deepEqual([derived.ceiling, derived.source], [3, 'graph'], 'else the height the files declare');
 
+  // The same declaration at level 2 bounds levels 2..4: the number is absolute, not the height alone.
+  const deeper = planLevelCeiling({ configured: null, role: closed[0]!, level: 2, read });
+  assert.deepEqual([deeper.ceiling, deeper.source], [4, 'graph'], 'a middle level adds its own level to the height below');
+
   // The shipped root is the case the rule exists for: `{}` names no target, so nothing here is bounded.
-  const openRoot = planLevelCeiling({ configured: null, manifest: role('master', {}), read: catalog([role('master', {})]) });
+  const openRoot = planLevelCeiling({ configured: null, role: role('master', {}), level: 1, read: catalog([role('master', {})]) });
   assert.deepEqual([openRoot.ceiling, openRoot.source], [null, 'none'],
     'an open declaration reports height 1, and 1 must never become the belt');
 
   // An open role the root can reach is the same fact one level down: the closed part is not a bound.
   const reachable = planLevelCeiling({
     configured: null,
-    manifest: role('project-owner', { spawn: ['coordinator'] }),
+    role: role('project-owner', { spawn: ['coordinator'] }),
+    level: 1,
     read: catalog([role('project-owner', { spawn: ['coordinator'] }), role('coordinator', {})]),
   });
   assert.deepEqual([reachable.ceiling, reachable.source], [null, 'none'], 'one open declaration on the walk is enough');
 
   // A worker's own height is 1, which bounds nothing below it — and a worker spawns nothing anyway.
-  const worker = planLevelCeiling({ configured: null, manifest: role('worker'), read: catalog([role('worker')]) });
+  const worker = planLevelCeiling({ configured: null, role: role('worker'), level: 1, read: catalog([role('worker')]) });
   assert.deepEqual([worker.ceiling, worker.source], [1, 'graph']);
 });
 
 test('planLevelCeiling: a graph that cannot be walked invents no bound (S5, S6)', () => {
   const broken = [role('project-owner', { spawn: ['ghost'] })];
-  const plan = planLevelCeiling({ configured: null, manifest: broken[0]!, read: catalog(broken) });
+  const plan = planLevelCeiling({ configured: null, role: broken[0]!, level: 1, read: catalog(broken) });
   assert.deepEqual([plan.ceiling, plan.source], [null, 'none']);
   assert.equal(plan.graph?.kind, 'error', 'the fault is carried, not swallowed');
 });
 
-test('planSpawnLevel: a level is the chain’s length plus the root, and the ceiling is absolute (S6)', () => {
+test('planSpawnLevel: a level is the chain’s length, and the ceiling is absolute (S6)', () => {
   const cases: Array<{ what: string; chain: string[]; ceiling: number | null; expect: number | false }> = [
-    // The root is level 1 and carries no chain: its child joins `[target]` and sits at level 2.
-    { what: 'the root’s first child', chain: ['worker'], ceiling: null, expect: 2 },
-    { what: 'a second level', chain: ['lead', 'worker'], ceiling: null, expect: 3 },
-    { what: 'exactly at the ceiling', chain: ['lead', 'worker'], ceiling: 3, expect: 3 },
-    { what: 'one past the ceiling', chain: ['lead', 'mid', 'worker'], ceiling: 3, expect: false },
-    { what: 'no ceiling bounds nothing', chain: ['lead', 'mid', 'worker'], ceiling: null, expect: 4 },
+    // S14: the chain carries the root's role, so the child of a root joins two names and sits at level 2.
+    { what: 'the root’s first child', chain: ['master', 'worker'], ceiling: null, expect: 2 },
+    { what: 'a second level', chain: ['master', 'lead', 'worker'], ceiling: null, expect: 3 },
+    { what: 'exactly at the ceiling', chain: ['master', 'lead', 'worker'], ceiling: 3, expect: 3 },
+    { what: 'one past the ceiling', chain: ['master', 'lead', 'mid', 'worker'], ceiling: 3, expect: false },
+    { what: 'no ceiling bounds nothing', chain: ['master', 'lead', 'mid', 'worker'], ceiling: null, expect: 4 },
   ];
   for (const c of cases) {
     const plan = planSpawnLevel({ caller: c.chain.at(-2) ?? 'master', chain: c.chain, ceiling: c.ceiling });
@@ -277,7 +283,22 @@ test('planSpawnLevel: a role the chain already carries is refused with no ceilin
     assert.doesNotMatch(plan.reason, /ceiling/, 'a rule with no number in it');
   }
   // The same target is fine when the chain does not already carry it.
-  assert.deepEqual(planSpawnLevel({ caller: 'b', chain: ['a', 'b', 'c'], ceiling: null }), { ok: true, level: 4 });
+  assert.deepEqual(planSpawnLevel({ caller: 'b', chain: ['a', 'b', 'c'], ceiling: null }), { ok: true, level: 3 });
+});
+
+test('planSpawnLevel: the ROOT’s own role is in the chain, so a spawn below it cannot repeat it (S5b, S14)', () => {
+  // The loop the first generation used to miss: root `master` → coordinator → master. The chain starts
+  // at the root, so `master` is already there and this spawn would close the loop.
+  const plan = planSpawnLevel({ caller: 'coordinator', chain: ['master', 'coordinator', 'master'], ceiling: null });
+  assert.equal(plan.ok, false, 'a target equal to the root role is refused like any other repeat');
+  if (plan.ok === false) {
+    assert.match(plan.reason, /role "coordinator" may not spawn "master"/);
+    assert.match(plan.reason, /master → coordinator → master/, 'the chain names the root');
+  }
+  // One level up, the same rule stops the root from spawning a role equal to its own name.
+  const self = childChainOf(null, 'master', 'master');
+  assert.deepEqual(self, ['master', 'master']);
+  assert.equal(planSpawnLevel({ caller: 'master', chain: self, ceiling: null }).ok, false);
 });
 
 test('planSpawnLevel: the cycle is refused before the ceiling, so a loop never reads as a level fault (S5b)', () => {

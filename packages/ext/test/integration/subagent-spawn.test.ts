@@ -900,14 +900,15 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       await waitFor(() => env.spawnEnvs.length === 1);
       assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, undefined, 'a role with no `delegate` starts no master tree');
       assert.deepEqual((JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
-        ['worker-default'], 'the root is level 1: its child is the first arrow');
+        ['master', 'worker-default'], 'S14: the chain starts at the root, so its child is the second name');
 
       // A delegating role carries both: it is a child AND it may delegate (S10).
       await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, role: 'project-owner' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
       assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'the declaration is what the child reads');
       assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'and it is still a child on every other surface');
-      assert.deepEqual((JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { chain?: string[] }).chain, ['project-owner']);
+      assert.deepEqual((JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
+        ['master', 'project-owner']);
 
       // Now this process is itself a delegated *delegating* child (a middle level): both facts are in
       // its env, and the child it spawns must not inherit the second one (S2, S13).
@@ -1221,15 +1222,15 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
     try {
       // S5b: the target already appears in the chain this spawn would join — refused with the chain,
       // and with NO ceiling set at all, which is the case the rule exists for.
-      asLevel(['coordinator']);
+      asLevel(['master', 'coordinator']);
       const cycle = await runSubagentRejects(env.pi, { description: 'loop', prompt: PROMPT, role: 'coordinator' }, env.cwd);
       assert.match(cycle, /role "coordinator" may not spawn "coordinator"/, 'naming the caller and the target');
-      assert.match(cycle, /already appears in the chain this spawn would join \(coordinator → coordinator\)/, 'naming the chain');
+      assert.match(cycle, /already appears in the chain this spawn would join \(master → coordinator → coordinator\)/, 'naming the chain');
       assert.doesNotMatch(cycle, /ceiling/, 'a rule with no number in it');
       assert.equal(env.spawnEnvs.length, 0, 'no pane was made for a loop');
 
-      // S6: the same shape one level deeper, with a ceiling of 3, refuses a child at level 4.
-      asLevel(['coordinator', 'tech-lead']);
+      // S6: one level deeper, with a ceiling of 3, refuses a child at level 4.
+      asLevel(['master', 'coordinator', 'tech-lead']);
       held.ceiling = 3;
       const over = await runSubagentRejects(env.pi, { description: 'too deep', prompt: PROMPT, role: 'worker-default' }, env.cwd);
       assert.match(over, /level 4/, 'the level it would create');
@@ -1247,11 +1248,110 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       await runSubagent(env.pi, { description: 'unbounded', prompt: PROMPT, role: 'worker-default' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
       assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, undefined, 'no ceiling is a removal, never an inherited number');
+
+      // A knob nobody can parse is refused at the spawn; it is never read as "no ceiling".
+      const previous = process.env.PIHER_MAX_LEVEL;
+      process.env.PIHER_MAX_LEVEL = '3x';
+      try {
+        const invalid = await runSubagentRejects(env.pi, { description: 'typo', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+        assert.match(invalid, /PIHER_MAX_LEVEL="3x" is not a level/);
+        assert.match(invalid, /unset it for the ceiling the role graph implies/);
+      } finally {
+        if (previous === undefined) delete process.env.PIHER_MAX_LEVEL;
+        else process.env.PIHER_MAX_LEVEL = previous;
+      }
+      assert.equal(env.spawnEnvs.length, 2, 'and no pane was made for it');
     } finally {
       if (ambient === undefined) delete process.env.PIHER_DELEGATION;
       else process.env.PIHER_DELEGATION = ambient;
     }
   }, { deps: { getLevelCeiling: () => held.ceiling, getSelfManifest: () => held.self as never } });
+});
+
+test('spawn: the ceiling is measured at every spawn and at every revive, from the live declaration and the files (S6)', async () => {
+  const held: { self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
+    self: { role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
+  };
+  const ambient = process.env.PIHER_DELEGATION;
+  delete process.env.PIHER_DELEGATION; // a root: no parent, no chain of its own
+  try {
+    await withWorkerEnv(async (env) => {
+      env.parkPollers();
+      const rolesDir = join(env.cwd, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      const writeRole = (name: string, delegate?: { spawn: string[] }): void => {
+        writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
+          role: name, version: '1.0.0',
+          manifest: { tools: ['read', 'subagent'], ...(delegate ? { delegate } : {}) },
+        }));
+      };
+      writeRole('project-owner', { spawn: ['tech-lead'] });
+      writeRole('tech-lead', { spawn: ['worker'] });
+      writeRole('worker');
+
+      // The root's declaration names a three-level chain, measured on THIS call.
+      const first = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 1);
+      assert.equal(env.spawnEnvs[0]!.PIHER_MAX_LEVEL, '3', 'the written graph, measured at the spawn');
+      const paneId = first.details?.paneId as string;
+      const taskId = first.details?.taskId as string;
+
+      // A revive continues the same level: it carries the ceiling a fresh spawn would hand it. The
+      // frozen-at-boot state this replaces left the revived level unbounded instead.
+      await waitFor(() => env.frames.length >= 1);
+      await env.settle(paneId, taskId, 'REPORT: alive');
+      env.paneGone = true;
+      await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 2);
+      assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
+      assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, '3', 'and it carries the level ceiling its generation obeyed');
+
+      // A role file edited mid-session moves the number: it is a read, not a snapshot.
+      writeRole('worker', { spawn: ['reviewer'] });
+      writeRole('reviewer');
+      await runSubagent(env.pi, { description: 'lead again', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 3);
+      assert.equal(env.spawnEnvs[2]!.PIHER_MAX_LEVEL, '4', 'the edit is measured, not a start-time copy');
+
+      // …and so does the declaration this process holds NOW: a switch to `{}` removes the derived bound.
+      held.self = { ...held.self, delegate: {} };
+      await runSubagent(env.pi, { description: 'lead once more', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      await waitFor(() => env.spawnEnvs.length === 4);
+      assert.equal(env.spawnEnvs[3]!.PIHER_MAX_LEVEL, undefined, 'the live declaration decides, not the one at boot');
+    }, { deps: { getSelfManifest: () => held.self } });
+  } finally {
+    if (ambient === undefined) delete process.env.PIHER_DELEGATION;
+    else process.env.PIHER_DELEGATION = ambient;
+  }
+});
+
+test('spawn: the root’s own role is in the chain, so a root cannot spawn a role equal to its own (S5b, S14)', async () => {
+  const held = {
+    self: {
+      role: 'coordinator', tools: ['read', 'subagent'], permissions: { '*': 'allow' } as Record<string, string>,
+      unknownTools: 'deny' as const, delegate: {},
+    },
+  };
+  const ambient = process.env.PIHER_DELEGATION;
+  delete process.env.PIHER_DELEGATION;
+  try {
+    await withWorkerEnv(async (env) => {
+      env.parkPollers();
+      const rolesDir = join(env.cwd, '.piher', 'roles');
+      mkdirSync(rolesDir, { recursive: true });
+      // An open declaration: nothing in the files forbids the name, and no ceiling is set.
+      writeFileSync(join(rolesDir, 'coordinator.json'), JSON.stringify({
+        role: 'coordinator', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+      }));
+      const refused = await runSubagentRejects(env.pi, { description: 'self', prompt: PROMPT, role: 'coordinator' }, env.cwd);
+      assert.match(refused, /role "coordinator" may not spawn "coordinator"/, 'the root cannot spawn itself');
+      assert.match(refused, /coordinator → coordinator/, 'and the chain says so, root first');
+      assert.equal(env.spawnEnvs.length, 0, 'no pane was made for it');
+    }, { deps: { getSelfManifest: () => held.self } });
+  } finally {
+    if (ambient === undefined) delete process.env.PIHER_DELEGATION;
+    else process.env.PIHER_DELEGATION = ambient;
+  }
 });
 
 test('P3: a send steers a worker that is mid-turn, and the result reports the delivery', async (t) => {

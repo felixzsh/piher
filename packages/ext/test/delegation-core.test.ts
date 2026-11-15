@@ -11,6 +11,7 @@ import {
   delegationEnv,
   delegationFromRecord,
   foldDelegation,
+  levelOf,
   parseDelegationContext,
 } from '../src/delegation-core.ts';
 
@@ -88,42 +89,49 @@ test('parseDelegationContext: the env delegationEnv builds roundtrips field for 
 /* ── S14: the chain travels with the spawn, one level at a time ───────────── */
 test('childChainOf: the chain a spawn is judged by is the chain it hands the child (S5b, S6)', () => {
   // One builder, so a spawn cannot be measured against a chain different from the one it passes down.
-  assert.deepEqual(childChainOf(null, 'project-owner'), ['project-owner'], 'the root is level 1: its child joins one name');
-  const mid = { ...CTX, role: 'tech-lead', chain: ['project-owner', 'tech-lead'] };
-  assert.deepEqual(childChainOf(mid, 'worker-default'), ['project-owner', 'tech-lead', 'worker-default']);
-  // A record written before the chain existed knows only its own role: the chain restarts from it.
-  assert.deepEqual(childChainOf(CTX, 'x'), ['reviewer', 'x']);
+  // S14: the chain is the roles from the ROOT down, so a root's child joins two names: the root's own.
+  assert.deepEqual(childChainOf(null, 'master', 'project-owner'), ['master', 'project-owner'],
+    'the root is level 1 and its role is the chain\u2019s first element');
+  assert.equal(levelOf(null), 1, 'the root is level 1');
+  const mid = { ...CTX, role: 'tech-lead', chain: ['master', 'project-owner', 'tech-lead'] };
+  assert.deepEqual(childChainOf(mid, 'tech-lead', 'worker-default'),
+    ['master', 'project-owner', 'tech-lead', 'worker-default']);
+  assert.equal(levelOf(mid), 3, 'a chain carries the root and this process, so its length IS the level');
   const viaDelegation = childDelegation({
-    parent: mid, parentPaneId: 't2', parentSessionId: 'mid-sess',
+    parent: mid, caller: 'tech-lead', parentPaneId: 't2', parentSessionId: 'mid-sess',
     taskId: 't-3', description: 'implement', role: 'worker-default', lifecycle: 'persistent',
   });
-  assert.deepEqual(viaDelegation.chain, childChainOf(mid, 'worker-default'), 'the record carries exactly that chain');
+  assert.deepEqual(viaDelegation.chain, childChainOf(mid, 'tech-lead', 'worker-default'),
+    'the record carries exactly that chain');
+  assert.equal(levelOf(viaDelegation), 4);
 });
 
 test('childDelegation: the root hands one chain and one root session down; each level adds one', () => {
   const rootSession = 'root-sess';
-  // The root is not a child: its own session is the chain's beginning.
+  // The root is not a child: its own session is the chain's beginning, and its role the chain's first.
   const first = childDelegation({
-    parent: null, parentPaneId: 't1', parentSessionId: rootSession,
+    parent: null, caller: 'master', parentPaneId: 't1', parentSessionId: rootSession,
     taskId: 't-1', description: 'own a project', role: 'project-owner', lifecycle: 'persistent',
   });
-  assert.deepEqual(first.chain, ['project-owner'], 'the root itself is level 1, so its child is 2');
+  assert.deepEqual(first.chain, ['master', 'project-owner'], 'the root\u2019s role, then the child: level 2');
+  assert.equal(levelOf(first), 2);
   assert.equal(first.rootSessionId, rootSession);
   assert.equal(first.role, 'project-owner');
 
   // The delegating child spawns a worker: same root session, the chain grows by exactly one.
   const second = childDelegation({
-    parent: first, parentPaneId: 't2', parentSessionId: 'mid-sess',
+    parent: first, caller: 'project-owner', parentPaneId: 't2', parentSessionId: 'mid-sess',
     taskId: 't-2', description: 'implement', role: 'worker-default', lifecycle: 'one-shot',
   });
-  assert.deepEqual(second.chain, ['project-owner', 'worker-default']);
+  assert.deepEqual(second.chain, ['master', 'project-owner', 'worker-default']);
+  assert.equal(levelOf(second), 3);
   assert.equal(second.rootSessionId, rootSession, 'the root is named at every depth, never re-derived');
   assert.equal(second.parentSessionId, 'mid-sess', 'the pane that delegated it is its own parent, not the root');
   assert.equal(second.lifecycle, 'one-shot');
 
   // A record written before the chain existed still grows a correct one: its own role is the parent.
   const legacy = childDelegation({
-    parent: { ...CTX, parentSessionId: rootSession },
+    parent: { ...CTX, parentSessionId: rootSession }, caller: 'project-owner',
     parentPaneId: 't3', parentSessionId: 'mid-sess',
     taskId: 't-3', description: 'review', role: 'reviewer', lifecycle: 'persistent',
   });
@@ -132,7 +140,7 @@ test('childDelegation: the root hands one chain and one root session down; each 
 
   // Nothing to name: a host that reports no session puts no empty key on the record.
   const anonymous = childDelegation({
-    parent: null, parentPaneId: '', parentSessionId: '',
+    parent: null, caller: 'master', parentPaneId: '', parentSessionId: '',
     taskId: 't-4', description: 'x', role: 'worker-default', lifecycle: 'persistent',
   });
   assert.equal('rootSessionId' in anonymous, false);
@@ -140,12 +148,12 @@ test('childDelegation: the root hands one chain and one root session down; each 
 
 test('chain: it survives the env roundtrip, and a record without one reads back without one', () => {
   const ctx = childDelegation({
-    parent: null, parentPaneId: 't1', parentSessionId: 'root-sess',
+    parent: null, caller: 'master', parentPaneId: 't1', parentSessionId: 'root-sess',
     taskId: 't-9', description: 'refactor auth flow', role: 'reviewer', lifecycle: 'persistent',
   });
   const env = delegationEnv(ctx);
   assert.deepEqual(parseDelegationContext(env[DELEGATION_ENV]), ctx);
-  assert.deepEqual(parseDelegationContext(env[DELEGATION_ENV])?.chain, ['reviewer']);
+  assert.deepEqual(parseDelegationContext(env[DELEGATION_ENV])?.chain, ['master', 'reviewer']);
   // A one-level chain says nothing extra: the pre-depth prompt section stays byte-identical.
   assert.doesNotMatch(buildDelegationSection(ctx, 'wD:p2'), /You are level/);
   const legacy = parseDelegationContext(JSON.stringify({
@@ -158,15 +166,15 @@ test('chain: it survives the env roundtrip, and a record without one reads back 
 
 test('buildDelegationSection: a chain longer than one level states the level and the one-way closure', () => {
   const deep = childDelegation({
-    parent: null, parentPaneId: 't1', parentSessionId: 'root-sess',
+    parent: null, caller: 'master', parentPaneId: 't1', parentSessionId: 'root-sess',
     taskId: 't-1', description: 'own a project', role: 'project-owner', lifecycle: 'persistent',
   });
   const worker = childDelegation({
-    parent: deep, parentPaneId: 't2', parentSessionId: 'mid-sess',
+    parent: deep, caller: 'project-owner', parentPaneId: 't2', parentSessionId: 'mid-sess',
     taskId: 't-2', description: 'implement', role: 'worker-default', lifecycle: 'persistent',
   });
   const text = buildDelegationSection(worker, 'wD:p9');
-  assert.match(text, /You are level 3 of this chain \(the root is level 1\): project-owner → worker-default/);
+  assert.match(text, /You are level 3 of this chain \(the root is level 1\): master → project-owner → worker-default/);
   assert.match(text, /reaches the pane that spawned you, one level up, and never past it/);
   // ...and the delivery contract still follows it.
   assert.match(text, /state the answer plainly/);

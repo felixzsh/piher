@@ -24,8 +24,6 @@ export interface MasterPluginMount {
   getRoleBase: () => string;
   /** S4: this process's own composed manifest — the declaration that authorizes an edge. */
   getSelfManifest: () => RuntimeRoleManifest | null;
-  /** S6: the level ceiling this process resolved and hands to every child. */
-  getLevelCeiling: () => number | null;
   /** `onAccepted` fires only when pi took the message: the one moment a settlement may be recorded as
    *  delivered (a buffered notice is RAM, and a restarted process has to re-deliver it). */
   deliverNotice: (
@@ -88,7 +86,6 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
     getSessionFile: m.getSessionFile,
     getRoleBase: m.getRoleBase,
     getSelfManifest: m.getSelfManifest,
-    getLevelCeiling: m.getLevelCeiling,
     terminalState: jobDeps.state,
   });
   await loadEntry(sessionRoot, useLoader, './plugins/subagent.ts', subagentPlugin);

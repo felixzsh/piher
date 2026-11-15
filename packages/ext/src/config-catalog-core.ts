@@ -21,6 +21,8 @@ export interface ConfigKnob {
   readonly defaultValue?: string | number | boolean;
   /** Lower bound for numeric knobs (mirrors the runtime validator). */
   readonly min?: number;
+  /** The whole value must be an integer (`3x` is not 3), exactly as the runtime reads it. */
+  readonly strict?: boolean;
   readonly impact: string;
 }
 
@@ -47,15 +49,18 @@ export const CONFIG_PLANES: readonly ConfigPlane[] = Object.freeze([
   },
 ] as const);
 
-/** Runtime policy / behaviour env knobs, derived from the `OPTION_SPECS` registry. */
+/** Runtime policy / behaviour env knobs, derived from the `OPTION_SPECS` registry. A numeric knob whose
+ *  registry fallback is empty has NO default value: unset means "decided at runtime", which the impact
+ *  text says in words — reporting `0` there would read as a bound nobody set. */
 const ENV_KNOBS: readonly ConfigKnob[] = OPTION_SPECS.map((option) => ({
   plane: 'env' as const,
   key: option.name,
   kind: option.min === undefined ? ('string' as const) : ('number' as const),
-  defaultValue: option.min === undefined
-    ? (option.fallback === '' ? undefined : option.fallback)
-    : Number(option.fallback),
+  defaultValue: option.fallback === ''
+    ? undefined
+    : option.min === undefined ? option.fallback : Number(option.fallback),
   min: option.min,
+  strict: option.strict,
   impact: option.description,
 }));
 
@@ -134,10 +139,13 @@ export function checkEnvKnobs(env: Record<string, string | undefined> = {}): str
     if (knob.kind !== 'number') continue;
     const raw = env[knob.key];
     if (raw === undefined || raw === '') continue;
-    const parsed = Number.parseInt(raw, 10);
+    const parsed = knob.strict ? Number(raw.trim()) : Number.parseInt(raw, 10);
     const min = knob.min ?? 0;
-    if (!Number.isFinite(parsed) || parsed < min) {
-      issues.push(`${knob.key}="${raw}" is not a valid integer >= ${min} (runtime falls back to ${formatValue(knob.defaultValue)})`);
+    if (!Number.isFinite(parsed) || (knob.strict && !Number.isInteger(parsed)) || parsed < min) {
+      const fallback = knob.defaultValue === undefined
+        ? 'its documented default'
+        : formatValue(knob.defaultValue);
+      issues.push(`${knob.key}="${raw}" is not a valid integer >= ${min} (runtime falls back to ${fallback})`);
     }
   }
   // A removed knob is the one setting the runtime cannot tell you about: nothing reads it, so the

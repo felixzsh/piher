@@ -22,6 +22,16 @@ export type RoleGraphRead =
   | { ok: true; manifest: RoleManifest; file?: string | null }
   | { ok: false; reason: string };
 
+/**
+ * What the walk needs from the role it starts at: its name and its own declaration. A role file's
+ * `RoleManifest` and a process's live `RuntimeRoleManifest` both fit, so a spawn can measure the ceiling
+ * from the declaration the process holds NOW instead of from a copy frozen when it started.
+ */
+export interface GraphRoot {
+  readonly role: string;
+  readonly manifest: { readonly delegate?: DelegateDeclaration };
+}
+
 export interface RoleGraphNode {
   readonly role: string;
   /** `delegate` present: this role may spawn at all. */
@@ -57,8 +67,8 @@ function where(file: string | null | undefined, role: string): string {
  * entry that caused them, because that is the one place a user can fix it.
  */
 export function planRoleGraph(input: {
-  /** The root's manifest, already read by the caller (a worker is answered with no further read). */
-  manifest: RoleManifest;
+  /** The root's role, already read by the caller (a worker is answered with no further read). */
+  manifest: GraphRoot;
   /** Where that manifest was read, so a fault names a file rather than a name. */
   file?: string | null;
   /** Resolve one role name at the same layers the root came from. */
@@ -67,7 +77,7 @@ export function planRoleGraph(input: {
   const nodes = new Map<string, RoleGraphNode>();
   const stack: Array<{ role: string; file: string | null }> = [];
 
-  const visit = (manifest: RoleManifest, file: string | null): RoleGraphNode | RoleGraphFault => {
+  const visit = (manifest: GraphRoot, file: string | null): RoleGraphNode | RoleGraphFault => {
     const done = nodes.get(manifest.role);
     if (done) return done;
     stack.push({ role: manifest.role, file });
@@ -176,24 +186,27 @@ export interface LevelCeiling {
 export function planLevelCeiling(input: {
   /** The operator's number (`PIHER_MAX_LEVEL`), or null when it is unset. */
   configured: number | null;
-  /** The role this process runs: the ceiling is over the subtree it may start. */
-  manifest: RoleManifest;
+  /** The role this process runs NOW: the ceiling is over the subtree it may start. */
+  role: GraphRoot;
+  /** This process's own level (1 at a root): the number is absolute, so the bound is this level plus
+   *  the height below it, not the height alone. */
+  level: number;
   file?: string | null;
   read: (name: string) => RoleGraphRead;
 }): LevelCeiling {
   if (input.configured !== null) return { ceiling: input.configured, source: 'operator' };
-  const graph = planRoleGraph({ manifest: input.manifest, file: input.file ?? null, read: input.read });
+  const graph = planRoleGraph({ manifest: input.role, file: input.file ?? null, read: input.read });
   // A graph fault is refused when the role loads; nothing here may measure a bound out of it.
   if (graph.kind === 'error') return { ceiling: null, source: 'none', graph };
   if ([...graph.nodes.values()].some((node) => node.open)) return { ceiling: null, source: 'none', graph };
-  return { ceiling: graph.root.height, source: 'graph', graph };
+  return { ceiling: Math.max(input.level, 1) - 1 + graph.root.height, source: 'graph', graph };
 }
 
 /**
  * S5b and S6, in the order they bind: a chain that reaches a role twice is refused first (and with no
  * ceiling set at all — that is the case the rule exists for), then a spawn whose level the ceiling
- * does not allow. `chain` is the chain the spawn WOULD create, the target last; level is its length
- * plus the root, which no chain carries.
+ * does not allow. `chain` is the chain the spawn WOULD create — the roles from the root down, the
+ * target last — so its length IS the level the child would sit at.
  */
 export function planSpawnLevel(input: {
   /** The role asking for the spawn. */
@@ -213,7 +226,7 @@ export function planSpawnLevel(input: {
         + 'ends: name a role the chain does not already carry, or shorten the chain.',
     };
   }
-  const level = input.chain.length + 1;
+  const level = input.chain.length;
   if (input.ceiling !== null && level > input.ceiling) {
     return {
       ok: false,

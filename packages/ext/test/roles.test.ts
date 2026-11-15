@@ -12,7 +12,8 @@ import { ManifestError, composeForRole, composeManifest, toRuntimeManifest } fro
 import { initialRoleState, latestRoleManifestRecord, manifestFromRecord, planRoleSwitch, planSwitchActiveTools, roleRecordDiffers, type RoleManifestRecord } from '../src/role-state.ts';
 import { parseRuntimeManifest, planActiveTools, planToolGate, type RuntimeRoleManifest } from '../src/tool-gate.ts';
 import { CATALOG_MAX_ROLES, catalogEntries, renderRoleCatalog, type CatalogEntry } from '../src/role-catalog.ts';
-import { createRoleRuntime, resolveLevelCeiling } from '../src/index-roles.ts';
+import { createRoleRuntime } from '../src/index-roles.ts';
+import { deriveLevelCeiling } from '../src/manifest-compose.ts';
 
 /** Known-good manifest literal (independent truth: the finalized probe-role profile). */
 const READONLY = {
@@ -880,6 +881,73 @@ test('replay guard: a replayed role record never contradicts the mounted tree (S
   }
 }));
 
+test('a reserved name with a stray workspace file is offered by neither the menu nor the switch (S1, S12)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-decoy').path);
+  const ws = cleanup.tempDir('catalog-ws-decoy').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
+    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+  }));
+  // A decoy for a reserved built-in. `master` resolves from the bundle for self-application, but the
+  // workspace layer is where `listRoleNames` found this name — so the menu and the switch must agree
+  // about what asking for `master` does here, and the loader's answer is a refusal naming the file.
+  await writeFile(join(wsDir, 'master.json'), JSON.stringify({
+    role: 'master', version: '1.0.0', manifest: { tools: ['read'] },
+  }));
+
+  const { pi, runtime } = await mountRoleRuntime({ mountsMaster: true, ws });
+  const seen: string[] = [];
+  const ctx = { ui: { notify: (text: string) => { seen.push(text); }, confirm: async () => true } };
+  const command = pi.commands.get('piher-role')!;
+  await command.handler!('', ctx);
+  const menu = seen[0]!;
+  const offered = menu.split('\n')[0]!.replace(/^.*Available: /, '');
+  assert.equal(offered, 'project-owner', 'the decoy is not offered');
+  assert.match(menu, /master — .*reserved built-in name/, `and the reason names the problem: ${menu}`);
+
+  // The switch refuses it with the same fact — the menu offered nothing the guard would refuse.
+  await command.handler!('master', ctx);
+  const refusal = seen[1]!;
+  assert.match(refusal, /^Error: /);
+  assert.match(refusal, /reserved built-in name/);
+  assert.match(refusal, /master\.json|rename it/, 'naming the file or the fix');
+  assert.equal(runtime.state.manifest?.role, 'worker', 'and the manifest never moved');
+}));
+
+test('replay refusal forwards the real diagnostic of a role it cannot use (S5, S4)', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('catalog-home-diag').path);
+  const ws = cleanup.tempDir('catalog-ws-diag').path;
+  const wsDir = join(ws, '.piher', 'roles');
+  await mkdir(wsDir, { recursive: true });
+  // The file parses and is a valid manifest: what it cannot do is name a role that resolves.
+  await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
+    role: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
+  }));
+  const record = {
+    type: 'custom', customType: 'piher.role-manifest',
+    data: { version: 1, role: 'ghostly', manifestVersion: '1.0.0', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', origin: 'switch' },
+  };
+
+  const { runtime } = await mountRoleRuntime({ mountsMaster: true, ws });
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+  try {
+    runtime.syncFromBranch({ sessionManager: { getBranch: () => [record] } });
+    const refusal = logged.find((line) => /replayed role .* cannot be used here/.test(line)) ?? '';
+    assert.ok(refusal, `a refusal was stated: ${JSON.stringify(logged)}`);
+    assert.match(refusal, /ghostly\.json/, 'the file that holds the fault is named');
+    assert.match(refusal, /entry "nobody"/, 'and the entry that resolves nowhere');
+    assert.doesNotMatch(refusal, /could not be read/, 'not a file hunt: the diagnostic is the real one');
+    assert.equal(runtime.state.manifest?.role, 'worker', 'the mounted role stands');
+  } finally {
+    console.error = original;
+  }
+}));
+
 test('replay repair: a record written before the declaration travelled is mended from the role’s file (S4, S10)', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-repair').path);
@@ -929,7 +997,7 @@ test('replay repair: a record written before the declaration travelled is mended
   assert.equal(bare.runtime.state.manifest?.delegate, undefined, 'and no declaration is invented');
 }));
 
-test('the level ceiling a root resolves never reads an open declaration’s height as a bound (S6)', withCleanup(async (cleanup) => {
+test('the level ceiling is measured from the live declaration and from the files a spawn would read (S6)', withCleanup(async (cleanup) => {
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-ceiling').path);
   const ws = cleanup.tempDir('catalog-ws-ceiling').path;
@@ -944,25 +1012,31 @@ test('the level ceiling a root resolves never reads an open declaration’s heig
   await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
 
   // The shipped root declares `delegate: {}`: its reported height is 1 and that 1 is NOT a ceiling.
-  const master = resolveLevelCeiling({ configured: null, isSubagent: false, role: 'master', roleBase: ws });
-  assert.deepEqual([master.ceiling, master.source], [null, 'none'], 'an open root has no derived bound');
+  assert.equal(deriveLevelCeiling({ role: { role: 'master', delegate: {} }, level: 1, baseDir: ws }), null,
+    'an open declaration leaves no derived bound');
 
-  // A root whose files declare the chain gets the height of that chain, measured from here.
-  const owner = resolveLevelCeiling({ configured: null, isSubagent: false, role: 'project-owner', roleBase: ws });
-  assert.deepEqual([owner.ceiling, owner.source], [3, 'graph'], 'three levels: the role, its child, its grandchild');
+  // A process whose declaration names a chain measures the height below it, from the live manifest…
+  const owner = { role: 'project-owner', delegate: { spawn: ['tech-lead'] } };
+  assert.equal(deriveLevelCeiling({ role: owner, level: 1, baseDir: ws }), 3,
+    'three levels: the role, its child, its grandchild');
+  // …and adds its own level, because the ceiling is an absolute level, not a height.
+  assert.equal(deriveLevelCeiling({ role: owner, level: 2, baseDir: ws }), 4);
 
-  // The operator's number wins over both, and a child never derives one of its own.
-  assert.deepEqual(
-    [resolveLevelCeiling({ configured: 5, isSubagent: false, role: 'project-owner', roleBase: ws }).source],
-    ['operator'],
+  // A declaration that is not what the file says is measured as it stands: the live manifest is the
+  // authority (S4), so a switch or a mid-session edit moves the number with it.
+  assert.equal(
+    deriveLevelCeiling({ role: { role: 'project-owner', delegate: { spawn: ['reviewer'] } }, level: 1, baseDir: ws }),
+    2,
   );
-  assert.deepEqual(
-    [resolveLevelCeiling({ configured: null, isSubagent: true, role: 'project-owner', roleBase: ws }).ceiling],
-    [null],
-    'a child inherits the number; deriving one from its own height would bound nothing',
-  );
-  // An unarmed process has no role to measure, and invents nothing.
-  assert.deepEqual([resolveLevelCeiling({ configured: null, isSubagent: false, role: null, roleBase: ws }).ceiling], [null]);
+
+  // A narrowed declaration whose target disappears is a graph fault, which bounds nothing.
+  await writeFile(join(wsDir, 'gone.json'), JSON.stringify({
+    role: 'gone', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nowhere'] } },
+  }));
+  assert.equal(deriveLevelCeiling({ role: { role: 'gone', delegate: { spawn: ['nowhere'] } }, level: 1, baseDir: ws }), null);
+
+  // An unarmed process has no declaration to measure, and invents nothing.
+  assert.equal(deriveLevelCeiling({ role: null, level: 1, baseDir: ws }), null);
 }));
 
 test('role runtime: a session that cannot spawn carries no piher-roles section', withCleanup(async (cleanup) => {

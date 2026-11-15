@@ -19,9 +19,9 @@ import {
   roleRecordDiffers,
   type RoleState,
 } from './role-state.ts';
-import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig, roleFile, roleLayers } from './role-loader.ts';
+import { RESERVED_ROLE_NAMES, listRoleNames, roleFile, roleLayers } from './role-loader.ts';
 import { catalogEntries, catalogSearchDirs, renderRoleCatalog } from './role-catalog.ts';
-import { describeCatalogDepth, planCatalogDepth, planLevelCeiling, type LevelCeiling, type RoleGraphRead } from './role-graph.ts';
+import { describeCatalogDepth, planCatalogDepth, type RoleGraphRead } from './role-graph.ts';
 import { ROLE_MANIFEST_CUSTOM_TYPE } from './renderers.ts';
 
 /**
@@ -39,43 +39,14 @@ export function composeMasterRuntime(): RuntimeRoleManifest | null {
 }
 
 /**
- * S6: the level ceiling this process enforces. The operator's number wins; a root otherwise measures the
- * height of its own written graph, and gets NO bound when anything reachable declares `delegate: {}`
- * (that height would be 1, and reading it as a ceiling would forbid what the open key exists to allow).
- * A child never derives one: its parent resolved the absolute level once and handed the number down,
- * so an unset value in a child's environment means the tree it belongs to has no bound.
+ * The options a name resolves with, at this process's base — the ONE reader behind the menu, the
+ * switch, the replay guard, the depth line and the ceiling. Reserved names are read from the bundle
+ * like any other load (`builtinDirect` is for the process's own self-application): a stray workspace
+ * `master.json` is reported as the reserved-name refusal by the guard, so the menu must not quietly
+ * resolve it somewhere else and offer what the guard would refuse.
  */
-export function resolveLevelCeiling(input: {
-  /** The operator's number (`PIHER_MAX_LEVEL`), or null when it is unset. */
-  configured: number | null;
-  /** A child inherits the resolved number; deriving one from its own height would bound nothing. */
-  isSubagent: boolean;
-  /** The role this process runs, or null when the role system is not armed. */
-  role: string | null;
-  roleBase: string;
-}): LevelCeiling {
-  if (input.configured !== null) return { ceiling: input.configured, source: 'operator' };
-  if (input.isSubagent || input.role === null) return { ceiling: null, source: 'none' };
-  const opts = { baseDir: input.roleBase, ...(RESERVED_ROLE_NAMES.includes(input.role) ? { builtinDirect: true } : {}) };
-  let manifest: RoleManifest;
-  try {
-    manifest = loadRoleConfig(input.role, opts);
-  } catch {
-    // A role nobody can read is refused where it loads; nothing here may invent a bound from it.
-    return { ceiling: null, source: 'none' };
-  }
-  return planLevelCeiling({
-    configured: null,
-    manifest,
-    file: roleFile(input.role, opts),
-    read: (name) => {
-      try {
-        return { ok: true, manifest: loadRoleConfig(name, opts), file: roleFile(name, opts) };
-      } catch (err) {
-        return { ok: false, reason: (err as Error).message.split('\n')[0] ?? 'its file could not be read' };
-      }
-    },
-  });
+function roleLoadOptions(roleBase: string): { baseDir: string } {
+  return { baseDir: roleBase };
 }
 
 export interface RoleRuntimeDeps {
@@ -126,9 +97,9 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     manifest: RoleManifest | null;
     source: string;
   } {
-    const opts = { baseDir: roleBase, ...(RESERVED_ROLE_NAMES.includes(name) ? { builtinDirect: true } : {}) };
+    const opts = roleLoadOptions(roleBase);
     const file = roleFile(name, opts);
-    const source = file ?? `searched ${roleLayers({ baseDir: roleBase }).map((l) => `${l.dir}/${name}.json`).join(', ')}`;
+    const source = file ?? `searched ${roleLayers(opts).map((l) => `${l.dir}/${name}.json`).join(', ')}`;
     try {
       const { role } = composeForRole(name, [], { loadRoleOpts: opts });
       return { declared: role.manifest.delegate, problem: null, manifest: role, source };
@@ -179,6 +150,9 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
           mountsMaster: d.mountsMaster,
           recordRole: record.role,
           recordDeclares: inspected.problem === null ? inspected.declared !== undefined : null,
+          // The real diagnostic travels: a nested `delegate.spawn` that resolves nowhere must be
+          // reported as that, not as a file nobody could read.
+          recordProblem: inspected.problem,
         });
         if (adoption.adopt === false) {
           if (adoption.reason !== lastReplayRefusal) console.error(`[piher] ${adoption.reason}`);
@@ -252,7 +226,7 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
     let mounted: boolean;
     try {
       // Resolve against the spawn-inherited base, matching the initial manifest composition.
-      const composed = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
+      const composed = composeForRole(name, [], { loadRoleOpts: roleLoadOptions(roleBase) });
       next = toRuntimeManifest(composed);
       mounted = composed.role.manifest.delegate !== undefined;
     } catch (err) {
@@ -366,7 +340,7 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
         return;
       }
       try {
-        const composed = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
+        const composed = composeForRole(name, [], { loadRoleOpts: roleLoadOptions(roleBase) });
         const preview = toRuntimeManifest(composed);
         // The mount is fixed at start: say so before asking about tools the switch can never grant.
         const mount = planMountSwitch({

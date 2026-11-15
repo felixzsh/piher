@@ -20,9 +20,10 @@ export interface DelegationContext {
   /** The session that began the chain (S14): every level below hands the same one down, so a deep
    *  settlement can still name the root it will never reach (S9/N2). '' on records written before it. */
   readonly rootSessionId?: string;
-  /** S14: the delegated roles from the first child down to this process — the root is level 1, so
-   *  this process's level is `chain.length + 1`. Optional because a record written before the chain
-   *  existed only knows its own role. */
+  /** S14: the roles from the root down to this process, the root's own first and this process's last
+   *  (the Domain's chain) — so this process's level is `chain.length`. The root's role is in it, which
+   *  is what lets a spawn below refuse a target that repeats ANY role, the root's included (S5b).
+   *  Optional because a record written before the chain existed only knows its own role. */
   readonly chain?: readonly string[];
   /** S9: the sessions that delegate this process, the root's first — the chain's identity
    *  counterpart, ending with the session that spawned it. Every record lives in one directory per
@@ -91,12 +92,22 @@ export function delegationEnv(ctx: DelegationContext): Record<string, string> {
 }
 
 /**
- * S14/S5b/S6: the chain a spawn would create, the child's role last — `[...parent chain, role]`, and
- * `[role]` at a root. One builder for the record a child receives and for the level and cycle a spawn
- * is measured against, so the chain a spawn is judged by is the chain it hands down.
+ * S14/S5b/S6: the chain a spawn would create — the roles from the root down, the child last. The
+ * root's own role is the first element (a child's record already starts with it), so the chain a spawn
+ * is judged by is exactly the chain it hands down, and a repeat of any role — the root's included — is
+ * visible to the repeated-role rule.
  */
-export function childChainOf(parent: DelegationContext | null, role: string): string[] {
-  return [...(parent ? parent.chain ?? [parent.role] : []), role];
+export function childChainOf(parent: DelegationContext | null, caller: string, role: string): string[] {
+  // A record written before the chain existed knows only its own role: the chain restarts from it.
+  return [...(parent ? parent.chain ?? [parent.role] : [caller]), role];
+}
+
+/**
+ * S6: this process's level — how far it sits from the beginning, the root being 1. The chain carries
+ * the root's role and this process's, so its length IS the level.
+ */
+export function levelOf(parent: DelegationContext | null): number {
+  return parent?.chain && parent.chain.length > 0 ? parent.chain.length : 1;
 }
 
 /**
@@ -108,6 +119,8 @@ export function childChainOf(parent: DelegationContext | null, role: string): st
  */
 export function childDelegation(input: {
   parent: DelegationContext | null;
+  /** The spawning process's own role: at a root it is the chain's first element (S14). */
+  caller: string;
   parentPaneId: string;
   parentSessionId: string;
   taskId: string;
@@ -123,7 +136,7 @@ export function childDelegation(input: {
     parentPaneId: input.parentPaneId,
     parentSessionId: input.parentSessionId,
     ...(root ? { rootSessionId: root } : {}),
-    chain: childChainOf(input.parent, input.role),
+    chain: childChainOf(input.parent, input.caller, input.role),
     ...(input.parentSessionId
       ? { chainSessions: [...inheritedSessions, input.parentSessionId] }
       : inheritedSessions.length > 0 ? { chainSessions: [...inheritedSessions] } : {}),
@@ -158,8 +171,8 @@ export function buildDelegationSection(ctx: DelegationContext, ownPaneId: string
     : '';
   // S9/N2: a chain longer than one delegation says so once, so a middle level does not expect the
   // root to answer it and the root is not asked to read below its child.
-  const depth = ctx.chain && ctx.chain.length > 1
-    ? [`You are level ${ctx.chain.length + 1} of this chain (the root is level 1): ${ctx.chain.join(' → ')}. Your settlement reaches the pane that spawned you, one level up, and never past it.`]
+  const depth = ctx.chain && ctx.chain.length > 2
+    ? [`You are level ${ctx.chain.length} of this chain (the root is level 1): ${ctx.chain.join(' → ')}. Your settlement reaches the pane that spawned you, one level up, and never past it.`]
     : [];
   return [
     `You are a delegated subagent of the master pane ${parent} (session ${session}); you were not started by a human.`,

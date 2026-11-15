@@ -10,8 +10,8 @@ import { homedir } from 'node:os';
 import { basename, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
-import { delegationEnv, childChainOf, childDelegation, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
-import { delegateEnv, LEVEL_CEILING_ENV, levelCeilingEnv, parseLevelCeiling } from './index-runtime.ts';
+import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
+import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
@@ -766,8 +766,9 @@ interface SpawnActionHost {
   getRoleBase?: () => string;
   /** S4: this process's own composed manifest — the only thing that authorizes an edge. */
   getSelfManifest?: () => RuntimeRoleManifest | null;
-  /** S6: the level ceiling this process enforces; absent means the one its environment carries. */
-  getLevelCeiling?: () => number | null;
+  /** S6: the ceiling for a spawn from `level` down — the operator's number, the derived one, or the
+   *  refusal an invalid knob owes. Absent means this mount enforces no ceiling. */
+  getLevelCeiling?: (level: number) => { ceiling: number | null } | { refusal: string };
 }
 
 export function createSpawnAction(h: SpawnActionHost) {
@@ -834,11 +835,16 @@ export function createSpawnAction(h: SpawnActionHost) {
     });
     if (edge.ok === false) return toolError(edge.reason);
     // S5b/S6: the chain this spawn would join decides two more things, before any pane exists — a role
-    // the chain already carries (the cycle a load walk cannot see once a declaration is open), and the
-    // level ceiling. `parent` is this process's own delegation record: null at the root.
+    // the chain already carries, the ROOT's role included (the chain starts there), and the level
+    // ceiling. `parent` is this process's own delegation record: null at the root.
     const parent = parseDelegationContext(process.env[DELEGATION_ENV]);
-    const childChain = childChainOf(parent, manifestRole ?? 'worker-default');
-    const ceiling = h.getLevelCeiling?.() ?? parseLevelCeiling(process.env[LEVEL_CEILING_ENV]);
+    const ownLevel = levelOf(parent);
+    const childChain = childChainOf(parent, caller, manifestRole ?? 'worker-default');
+    const plannedCeiling = h.getLevelCeiling ? h.getLevelCeiling(ownLevel) : { ceiling: null };
+    // A knob nobody can parse is refused here rather than read as "no ceiling": the operator asked
+    // for a bound, and the tree must not be the place the typo goes unnoticed.
+    if ('refusal' in plannedCeiling) return toolError(plannedCeiling.refusal);
+    const ceiling = plannedCeiling.ceiling;
     const level = planSpawnLevel({ caller, chain: childChain, ceiling });
     if (level.ok === false) return toolError(level.reason);
     const taskId = randomUUID();
@@ -864,6 +870,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
       const child = childDelegation({
         parent,
+        caller,
         parentPaneId: env?.terminalId ?? '',
         parentSessionId: bareSessionId(h.getSessionId()),
         taskId,

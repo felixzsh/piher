@@ -73,6 +73,25 @@ test('checkEnvKnobs flags only unparsable/out-of-range registered values', () =>
   assert.ok(issues.some((i) => i.includes('PIHER_GIT_TIMEOUT_MS'))); assert.deepEqual(checkEnvKnobs({ PIHER_GC_TICK_MS: '30000' }), []);
 });
 
+test('checkEnvKnobs names a level ceiling nobody can parse, instead of reading it as “no ceiling” (S6)', () => {
+  // The shipped root declares `delegate: {}`, so an unreadable ceiling would silently mean NO ceiling —
+  // exactly the run the belt exists to bound. The registry knows the knob is a number (`min: 1`) and
+  // that its value must be the whole integer, so `check` names each of these.
+  for (const bad of ['3x', 'three', '0', '-1', '2.5']) {
+    const issues = checkEnvKnobs({ PIHER_MAX_LEVEL: bad });
+    assert.equal(issues.length, 1, `"${bad}" is named: ${issues.join(' | ')}`);
+    assert.match(issues[0]!, /PIHER_MAX_LEVEL="[^"]+" is not a valid integer >= 1/);
+    assert.match(issues[0]!, /documented default/, 'and it does not pretend a default number exists');
+  }
+  assert.deepEqual(checkEnvKnobs({ PIHER_MAX_LEVEL: '3' }), [], 'a real level passes');
+  // Unset is the documented default, not an error: the number comes from the role graph then.
+  assert.deepEqual(checkEnvKnobs({}), []);
+  const knob = CONFIG_KNOBS.find((k) => k.key === 'PIHER_MAX_LEVEL')!;
+  assert.equal(knob.kind, 'number', 'registered as a number, not as a string');
+  assert.equal(knob.min, 1, 'with the bound the code enforces');
+  assert.equal(knob.defaultValue, undefined, 'and no invented default: unset means “derived”');
+});
+
 test('checkEnvKnobs names a removed knob instead of leaving it a silent no-op', () => {
   // A knob this build no longer reads is the one setting the runtime cannot report on: the value is
   // simply ignored, so the check names it rather than letting the export be believed.

@@ -27,7 +27,6 @@ import { commandDocName } from './report-documents.ts';
 import { clearCommandDocument, planCommandApplication } from './command-documents.ts';
 import { parseRuntimeManifest } from './tool-gate.ts';
 import { planIndexMode } from './index-runtime.ts';
-import { LEVEL_CEILING_ENV, parseLevelCeiling } from './index-runtime.ts';
 import { roleBaseFromEnv } from './role-loader.ts';
 import { emptySubagentPortBox, sleepWhileSubsRunningNote } from './subagent-core.ts';
 import { writeWorkerMarker, readWorkerMarker } from './worker-marker.ts';
@@ -44,7 +43,7 @@ import { createCompactionGate } from './compaction-gate.ts';
 import { portSessionBudget, sessionReportBudgetBytes } from './session-budget.ts';
 import { installWriteLocks } from './index-locks.ts';
 import { installConfigCommand } from './config-command.ts';
-import { composeMasterRuntime, createRoleRuntime, resolveLevelCeiling } from './index-roles.ts';
+import { composeMasterRuntime, createRoleRuntime } from './index-roles.ts';
 
 function agentSessionsDir(): string {
   return process.env.PI_CODING_AGENT_DIR ? join(process.env.PI_CODING_AGENT_DIR, 'sessions') : platformPaths.sessionsDir;
@@ -73,14 +72,6 @@ export default async function (pi: ExtensionAPI) {
     (mode.composeMaster ? composeMasterRuntime() : null);
 
   const roles = createRoleRuntime({ pi, roleBase, initialManifest, mountsMaster: mode.composeMaster });
-  /** S6: the belt, resolved once per process — the operator's number, else what this root's written
-   *  graph bounds, else nothing. It travels with every spawn, so every level enforces the same one. */
-  const levelCeiling = resolveLevelCeiling({
-    configured: parseLevelCeiling(process.env[LEVEL_CEILING_ENV]),
-    isSubagent,
-    role: initialManifest?.role ?? null,
-    roleBase,
-  });
 
   const rendererTypes = installRenderers(pi);
   /** A card is only worth sending when this host could register its renderer. */
@@ -574,7 +565,6 @@ export default async function (pi: ExtensionAPI) {
       // holds — read live, because a switch replaces it and the edge must follow the role it names.
       getRoleBase: () => roleBase,
       getSelfManifest: () => roles.state.manifest,
-      getLevelCeiling: () => levelCeiling.ceiling,
       // The task view lives beside the transcript; the reported path is authoritative, and the scan by
       // id is only the fallback for a host that reports an id instead of a file.
       getSessionFile: () => ownSessionPath
