@@ -213,7 +213,17 @@ test('registry: every registered name reaches the reader that owns it', withClea
 test('registry self-consistency: PIHER_* names, integer fallbacks', () => {
   for (const spec of OPTION_SPECS) {
     assert.match(spec.name, /^PIHER_/, `${spec.name} is the namespace`);
-    if (spec.min !== undefined) assert.match(spec.fallback, /^\d+$/, `${spec.name} is an integer option`);
+    if (spec.min === undefined) continue;
+    // A numeric knob reports the value it really uses when unset. The one honest way out is to declare
+    // that it HAS none — its default is derived at runtime — and then the fallback must stay empty,
+    // because a number there would be displayed (and read) as the default. Declaring that also owes a
+    // description that says what unset means, since the registry cannot show it.
+    if (spec.derived === true) {
+      assert.equal(spec.fallback, '', `${spec.name} declares no default, so it reports none`);
+      assert.match(spec.description, /unset/i, `${spec.name} says what unset means`);
+      continue;
+    }
+    assert.match(spec.fallback, /^\d+$/, `${spec.name} is an integer option`);
   }
 });
 

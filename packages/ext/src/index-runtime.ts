@@ -18,35 +18,31 @@ export function delegateEnv(declares: boolean): Record<string, string | undefine
 }
 
 /**
- * S6: the belt's carrier. A root resolves the ceiling once — the operator's number, else what its own
- * written graph bounds — and hands the resolved value down, because an absolute level means the same
- * thing at every depth and a child cannot measure its parent's subtree. `undefined` is the explicit
- * removal, exactly like `delegateEnv`: a tree with no bound must not inherit one from the host.
+ * S6: the belt's carrier and its grammar, in one place. Absent (`unset`) means the DERIVED ceiling;
+ * `0` means NO ceiling — an operator's explicit choice, and what a tree with no derived bound hands its
+ * children, so one grammar covers both ends; `n >= 1` is the ceiling; anything else is refused rather
+ * than read as either. A child is always told the resolved value, never left to derive a different one,
+ * and a host's exported number is always overwritten instead of inherited.
  */
 export const LEVEL_CEILING_ENV = 'PIHER_MAX_LEVEL';
 
-/** The operator's number, or null when it is unset. A value that is not an integer is NOT read as
- *  "no ceiling": it is refused here with the same rule the registry applies (`min: 1`), so
- *  `/piher-config check` names it and the caller falls back to the derived default rather than to a
- *  bound nobody asked for. */
-export function parseLevelCeiling(raw: string | undefined): number | null {
-  if (typeof raw !== 'string' || raw.trim() === '') return null;
-  const value = Number(raw.trim());
-  return Number.isInteger(value) && value >= 1 ? value : null;
-}
+/** The knob's own values in words, so a refusal and the registry say the same thing. */
+export const LEVEL_CEILING_GRAMMAR = 'unset for the derived ceiling, 0 for no ceiling, or an integer >= 1';
 
-/** The same read, with the reason a value was refused: the spawn reports it instead of silently
- *  treating a typo as "no ceiling". */
-export function readLevelCeiling(raw: string | undefined):
+export type LevelCeilingSetting =
   | { kind: 'unset' }
+  | { kind: 'none' }
   | { kind: 'set'; ceiling: number }
-  | { kind: 'invalid'; reason: string } {
+  | { kind: 'invalid'; reason: string };
+
+export function readLevelCeiling(raw: string | undefined): LevelCeilingSetting {
   if (typeof raw !== 'string' || raw.trim() === '') return { kind: 'unset' };
-  const ceiling = parseLevelCeiling(raw);
-  if (ceiling !== null) return { kind: 'set', ceiling };
+  const value = Number(raw.trim());
+  if (value === 0) return { kind: 'none' };
+  if (Number.isInteger(value) && value >= 1) return { kind: 'set', ceiling: value };
   return {
     kind: 'invalid',
-    reason: `PIHER_MAX_LEVEL="${raw}" is not a level: it must be an integer >= 1 (the root is level 1)`,
+    reason: `PIHER_MAX_LEVEL="${raw}" is not a level: use ${LEVEL_CEILING_GRAMMAR}`,
   };
 }
 
@@ -63,17 +59,16 @@ export function planLevelCeilingSetting(input: {
 }): { ceiling: number | null } | { refusal: string } {
   const setting = readLevelCeiling(input.raw);
   if (setting.kind === 'invalid') {
-    return {
-      refusal:
-        `Error: ${setting.reason}. Set an integer >= 1, or unset it for the ceiling the role graph `
-        + 'implies — piher refuses to guess which of the two you meant.',
-    };
+    return { refusal: `Error: ${setting.reason} — piher refuses to guess which of them you meant.` };
   }
-  return { ceiling: setting.kind === 'set' ? setting.ceiling : input.derived() };
+  if (setting.kind === 'set') return { ceiling: setting.ceiling };
+  if (setting.kind === 'none') return { ceiling: null };
+  return { ceiling: input.derived() };
 }
 
-export function levelCeilingEnv(ceiling: number | null): Record<string, string | undefined> {
-  return { [LEVEL_CEILING_ENV]: ceiling === null ? undefined : String(ceiling) };
+/** The value a child is handed: the resolved level, or `0` when the tree has no ceiling. */
+export function levelCeilingEnv(ceiling: number | null): Record<string, string> {
+  return { [LEVEL_CEILING_ENV]: ceiling === null ? '0' : String(ceiling) };
 }
 
 export interface IndexMode {

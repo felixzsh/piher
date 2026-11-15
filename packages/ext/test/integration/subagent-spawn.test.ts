@@ -1247,7 +1247,7 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       held.ceiling = null;
       await runSubagent(env.pi, { description: 'unbounded', prompt: PROMPT, role: 'worker-default' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
-      assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, undefined, 'no ceiling is a removal, never an inherited number');
+      assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, '0', 'no ceiling travels as the explicit 0, never as silence');
 
       // A knob nobody can parse is refused at the spawn; it is never read as "no ceiling".
       const previous = process.env.PIHER_MAX_LEVEL;
@@ -1255,7 +1255,8 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       try {
         const invalid = await runSubagentRejects(env.pi, { description: 'typo', prompt: PROMPT, role: 'worker-default' }, env.cwd);
         assert.match(invalid, /PIHER_MAX_LEVEL="3x" is not a level/);
-        assert.match(invalid, /unset it for the ceiling the role graph implies/);
+        assert.match(invalid, /unset for the derived ceiling, 0 for no ceiling, or an integer >= 1/,
+          'the grammar is spelled out where the typo is reported');
       } finally {
         if (previous === undefined) delete process.env.PIHER_MAX_LEVEL;
         else process.env.PIHER_MAX_LEVEL = previous;
@@ -1317,7 +1318,7 @@ test('spawn: the ceiling is measured at every spawn and at every revive, from th
       held.self = { ...held.self, delegate: {} };
       await runSubagent(env.pi, { description: 'lead once more', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 4);
-      assert.equal(env.spawnEnvs[3]!.PIHER_MAX_LEVEL, undefined, 'the live declaration decides, not the one at boot');
+      assert.equal(env.spawnEnvs[3]!.PIHER_MAX_LEVEL, '0', 'the live declaration decides, and "none" is stated as 0');
     }, { deps: { getSelfManifest: () => held.self } });
   } finally {
     if (ambient === undefined) delete process.env.PIHER_DELEGATION;

@@ -34,6 +34,10 @@ export interface OptionSpec {
   /** Refuse a value that is not the WHOLE integer (`3x` is not 3): the registry and the reader then
    *  apply one rule, and `/piher-config check` names what the runtime refuses. */
   readonly strict?: boolean;
+  /** This numeric knob has NO default value: what happens when it is unset is decided at runtime from
+   *  state the registry cannot see, and the description says what. Its `fallback` must be empty, because
+   *  a number here would be reported as the default and read as one. */
+  readonly derived?: boolean;
 }
 
 /** Every option, with its default and bounds. */
@@ -49,7 +53,7 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
   { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },
   { name: 'PIHER_HMR', fallback: '', description: 'dev: enable the cordis HMR boundary (requires --expose-internals)' },
-  { name: 'PIHER_MAX_LEVEL', fallback: '', min: 1, strict: true, description: 'deepest level a spawn may create (the root is level 1), as a whole integer >= 1. Unset means the height of the role graph this process declares, and no ceiling at all when a role on the chain declares `delegate: {}`. A value that is set but is not a level refuses the spawn instead of meaning "no ceiling"' },
+  { name: 'PIHER_MAX_LEVEL', fallback: '', min: 0, strict: true, derived: true, description: 'deepest level a spawn may create (the root is level 1): unset for the ceiling the role graph implies (none when a role on the chain declares `delegate: {}`), `0` for no ceiling, or an integer >= 1. Anything else refuses the spawn' },
 ];
 
 /** A knob's effective value, or undefined when it is unset (an empty string counts as unset). */

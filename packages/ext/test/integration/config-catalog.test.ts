@@ -74,21 +74,23 @@ test('checkEnvKnobs flags only unparsable/out-of-range registered values', () =>
 });
 
 test('checkEnvKnobs names a level ceiling nobody can parse, instead of reading it as “no ceiling” (S6)', () => {
-  // The shipped root declares `delegate: {}`, so an unreadable ceiling would silently mean NO ceiling —
-  // exactly the run the belt exists to bound. The registry knows the knob is a number (`min: 1`) and
-  // that its value must be the whole integer, so `check` names each of these.
-  for (const bad of ['3x', 'three', '0', '-1', '2.5']) {
+  // The grammar is three values and one refusal: unset derives, `0` is no ceiling, `n >= 1` bounds, and
+  // everything else is named — the shipped root declares `delegate: {}`, so an unreadable value would
+  // otherwise be exactly the unbounded run the belt exists to stop.
+  for (const bad of ['3x', 'three', '-1', '2.5']) {
     const issues = checkEnvKnobs({ PIHER_MAX_LEVEL: bad });
     assert.equal(issues.length, 1, `"${bad}" is named: ${issues.join(' | ')}`);
-    assert.match(issues[0]!, /PIHER_MAX_LEVEL="[^"]+" is not a valid integer >= 1/);
+    assert.match(issues[0]!, /PIHER_MAX_LEVEL="[^"]+" is not a valid integer >= 0/);
     assert.match(issues[0]!, /documented default/, 'and it does not pretend a default number exists');
   }
-  assert.deepEqual(checkEnvKnobs({ PIHER_MAX_LEVEL: '3' }), [], 'a real level passes');
+  for (const good of ['0', '3']) {
+    assert.deepEqual(checkEnvKnobs({ PIHER_MAX_LEVEL: good }), [], `"${good}" is one of the documented values`);
+  }
   // Unset is the documented default, not an error: the number comes from the role graph then.
   assert.deepEqual(checkEnvKnobs({}), []);
   const knob = CONFIG_KNOBS.find((k) => k.key === 'PIHER_MAX_LEVEL')!;
   assert.equal(knob.kind, 'number', 'registered as a number, not as a string');
-  assert.equal(knob.min, 1, 'with the bound the code enforces');
+  assert.equal(knob.min, 0, '0 is a value (no ceiling), so the bound is 0');
   assert.equal(knob.defaultValue, undefined, 'and no invented default: unset means “derived”');
 });
 

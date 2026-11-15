@@ -38,10 +38,11 @@ one set of bounds, shared by the runtime and by this catalog. `PIHER_SUBAGENT`, 
 handed to a child at spawn. `PIHER_SUBAGENT` is *I am a child* and `PIHER_DELEGATE` is *I may
 delegate*: the second is written only when the spawned role declares `manifest.delegate`, so a child
 can hold a master tree and owe its own settlement at the same time. `PIHER_MAX_LEVEL` is both: the one
-knob a spawn resolves and hands down, because a level means the same thing at every depth — unset, the
-caller measures the height of the chain its own declaration names plus the level it starts from, and an
-open `delegate: {}` on that chain leaves no derived bound at all. A value that is set but is not an
-integer ≥ 1 refuses the spawn (and `check` names it) instead of silently meaning "no ceiling".
+knob a spawn resolves and hands down, because a level means the same thing at every depth. It has three
+values — unset derives the ceiling from the chain the caller's declaration names plus the level it
+starts from (and none when a role on that chain declares `delegate: {}`), `0` says no ceiling, `n ≥ 1`
+is that level — and anything else refuses the spawn (and `check` names it) instead of being read as one
+of the three.
 
 ## Which plane do I edit?
 
@@ -50,7 +51,7 @@ integer ≥ 1 refuses the spawn (and `check` names it) instead of silently meani
 | Add a constrained worker profile | `roles` | Write `<repo>/.piher/roles/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
 | Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
 | Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (any role the catalog resolves) or `manifest.delegate: { "spawn": ["<role>", …] }` (narrowed) | the next spawn of that role |
-| Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL=<n>`, a whole integer ≥ 1 (the root is level 1); unset means the height of the chain the caller's declaration names, and none when a role on it declares `delegate: {}` | new pi processes, then the whole tree they spawn |
+| Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL`: `0` for no ceiling, `n ≥ 1` for that level (the root is level 1), unset to derive it from the chain the caller's declaration names (none when a role on it declares `delegate: {}`) | new pi processes, then the whole tree they spawn |
 | Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout, window or GC cadence | `env` | Export the `PIHER_*` variable | new pi processes |

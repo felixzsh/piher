@@ -238,7 +238,7 @@ declaration that contradicts `tools`, `rules` or `lifecycle` is refused when the
 both keys); a `delegate.spawn` entry no layer resolves, or a cycle across files, is refused there
 too, naming the file and the entry. A spawn is also refused when its target already appears in the
 chain it would join (naming the chain; the chain starts at the root, so no role can repeat), and
-when its level would pass `PIHER_MAX_LEVEL` — a whole integer ≥ 1, resolved at each spawn from the
-declaration the process holds then; unset means the height of that declaration's chain plus the
-level it starts from, and none when a role on it declares `delegate: {}`. A ceiling that is set but
-unparsable refuses the spawn rather than meaning "no ceiling".
+when its level would pass `PIHER_MAX_LEVEL` — resolved at each spawn from the declaration the process
+holds then: `0` is no ceiling, `n >= 1` is that level, and unset derives it from the height of that
+declaration's chain plus the level it starts from (none when a role on it declares `delegate: {}`).
+Any other value refuses the spawn rather than being read as one of the three.
