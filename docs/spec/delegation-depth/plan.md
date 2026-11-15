@@ -122,3 +122,28 @@ the target's terminal, so the completion of a cascade is **not observable from t
   enumerates, kills bottom-up, re-reads, and states what the read found — when no read came back
   empty the answer says the subtree is not confirmed gone; and an absent account is a child that
   cannot have descendants, never a zero and never `unaccounted`.
+- 2026-11-15 · P4 done — live 3 × 2 × 2, measured on this machine with the candidate checkout loaded
+  (the settings point the extension at `packages/ext`, and the root was started fresh in an `hc`
+  terminal so it loaded the current code rather than this session's stale module):
+  - **shape**: root → 2 × `project-owner` (a 12-line workspace role,
+    `delegate: {spawn: ["worker-default"]}`, tools `read bash edit write subagent bg_job`) →
+    2 × `worker-default` each = 7 panes, three levels.
+  - **accounting**: each owner reported `spawned: 2, settled: 2`, and the master's own row for each
+    owner carries `{kind:'counted', spawned:2, settled:2, failed:0, unaccounted:0}` — read from
+    `.piher/tasks/<taskId>.json`, not from prose.
+  - **isolation**: the master's `list` showed 3 rows (its two owners and one other session's live
+    task) and **no depth-3 row**; the workers never appeared above their own parent.
+  - **delivery**: 4 settlements, none lost. One premature report from owner B ("spawned 2, settled
+    0") that it corrected itself on the wake notice, so no false failure of the mechanism and one
+    honest mistake of a delegated agent. The duplication already recorded under P1 showed again: a
+    settlement printed as a row and again as "report sent earlier".
+  - **RSS**: master 236 MB, workers 186–191 MB, 7 panes 1343 MB (≈ 192 MB per pane); after `hc kill`
+    on the root one pane remained — the core's `die_with_parent` cascade took the other six.
+  - **found by the run, not fixed**: the row carries the subtree numbers, but the notice the master
+    reads never contained an "Its subtree: …" line (no match in the root's buffer), so the numbers
+    exist exactly where S15 puts them and the claim that they also ride the notice does not hold
+    live. S15's letter is met; the claim is not, and it is recorded here instead of reopening a P3
+    round whose review budget is spent.
+  - **U3 (breadth), decided by this measurement**: at ≈ 192 MB per pane a 5 × 3 tree (21 panes) is
+    ≈ 4 GB — affordable but heavy, and the machine binds long before any depth belt does. No breadth
+    budget: N6 stands, the level ceiling is the only number, and this is the measurement behind it.
