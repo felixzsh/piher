@@ -108,3 +108,17 @@ the target's terminal, so the completion of a cascade is **not observable from t
   read as one; and a knob whose absence is decided at runtime is declared `derived` with an empty
   fallback instead of a `fallback` that lies. The load walk refuses cycles over written edges only,
   and an open declaration contributes no edge (`S5`).
+- 2026-11-15 · P3 done: `91c38b4`, Risk: item 3 (the report document's shape, a contract other
+  processes read) plus item 6 (a number stated to the model that nobody verified), `tsc` + suite
+  green (703 tests, 702 pass, 0 fail, 37 s, exclusive slot), Route: delegated. Two reviews, both
+  REJECT, eleven findings (six and five), all eleven corrected and none discarded; the budget ran
+  out at the second round, so acceptance rests on the checks above plus my audit of the lines each
+  finding named, and both REJECTs stay on the record. Contract amended: **S31** in
+  `docs/spec/hc-native/spec.md` (`fa5f38d`), after a first attempt numbered S27 collided with a
+  statement id that already existed and its absence clause disagreed with `subtreeCountsOf` — a
+  review found both, no test guards statement ids.
+- 2026-11-15 · decisions taken alone in P3: a level's accounting belongs to the **generation** that
+  wrote it, so a settlement settles the row that wrote it and reclaims only that pane; the reap
+  enumerates, kills bottom-up, re-reads, and states what the read found — when no read came back
+  empty the answer says the subtree is not confirmed gone; and an absent account is a child that
+  cannot have descendants, never a zero and never `unaccounted`.
