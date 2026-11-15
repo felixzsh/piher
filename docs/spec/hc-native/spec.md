@@ -60,6 +60,16 @@ task's state comes from.
 - **S11.** Writes are compare-and-swap by `version`: a `conflict` is answered by `doc.get` and a retry,
   never by an unconditional overwrite. (Measured: `kind:"conflict"`,
   hint `read doc.get and retry with its version`.)
+- **S27.** *(extends S10's `piher.rep` value, added by the delegation-depth spec's S15.)* The value also
+  carries `subtree`: `{spawned, settled, failed, unaccounted}`, four integers describing everything
+  below the settling level — its own children included, at every depth — and **only** a level that may
+  delegate writes it. A plain worker states no numbers at all rather than four zeroes. `unaccounted`
+  counts the levels below that ended without settling, so their own numbers are missing rather than
+  zero; that is the one honest answer to "how many grandchildren?" when a level was killed mid-flight.
+  A reader that predates the key ignores it. Absence is **not** a zero: a document without `subtree`,
+  or one written by a process that cannot delegate, means "no numbers stated", and a parent that holds
+  no account of a level says `unaccounted` rather than 0 — a number must never claim what was not
+  verified.
 - **S12.** Documents live in the core, so neither a core restart nor a master restart loses a report:
   `terminal.get` plus `doc.get` reconstruct a task's state without the owning session. (Measured:
   `doc.set` → `hc server restart` → `doc.get` returned the same value at the same `version`; the same
