@@ -99,6 +99,12 @@ import type { WorkerWidgetRow } from '../tree-view.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
+/** S17: what `interrupt` says when it could not read the subtree it is meant to reach. Stated rather
+ *  than passed over: a level whose workers were never enumerated must not read as a tree that is
+ *  already quiet. */
+const SUBTREE_UNREACHED =
+  ' Its subtree could not be enumerated, so the workers below it were not reached.';
+
 export interface SubagentDeps {
   client: CoreClientLike;
   env: CoreEnv | null;
@@ -464,6 +470,25 @@ export default function subagentPlugin(ctx: Context): void {
     writeTaskRecord(entry.cwd, entry);
   }
 
+  /**
+   * S15: every child this session delegated, for its own settlement's accounting — the same set
+   * before and after a restart. Memory holds the live rows; a row this process closed, and every
+   * row of a previous run, lives only as a record (a restore deliberately drops closed rows), so
+   * reading the board alone would make one level report 2 children before a restart and 1 after it.
+   * The view names the ids this session delegated, which also keeps another session's rows out of
+   * the count: they live in the same directory, one `.piher/tasks/` per repository (S16).
+   */
+  function ownSubtreeRows(): TaskRow[] {
+    const rows: TaskRow[] = [...tasks.values()];
+    const cwd = d.getCwd?.() ?? process.cwd();
+    for (const taskId of viewIds) {
+      if (tasks.has(taskId)) continue;
+      const row = readTaskRecord(cwd, taskId);
+      if (row) rows.push(row);
+    }
+    return rows;
+  }
+
   /** Write the close decision onto the freshest record: the rename is atomic against a torn
    *  file, not against a lost field, so a concurrent report delivery from the owning session
    *  is merged in, never dropped by flushing a snapshot read earlier in the call. */
@@ -618,7 +643,7 @@ export default function subagentPlugin(ctx: Context): void {
     // is bound by the master mount alone (a worker never loads this plugin, S13), so a settlement
     // that passes through here belongs to a process that may delegate — and one that spawned
     // nothing says so with zeroes its parent can read.
-    ownSubtreeCounts: () => subtreeCountsOf([...tasks.values()]),
+    ownSubtreeCounts: () => subtreeCountsOf(ownSubtreeRows()),
     // E6: the session's report-text accounting rides with the ledger, so a restart resumes the same
     // ceiling instead of starting from zero.
     sessionReportBytes: () => reportBytes.delivered(),
@@ -908,6 +933,14 @@ export default function subagentPlugin(ctx: Context): void {
       launchCommand: [buildLaunchLine(argv)],
       startedAt: Date.now(),
     });
+    // S15/S18: the previous generation's accounting dies with it. `consumedAt` already says the new
+    // generation has not reported; `outcome` said how the OLD one ended, and leaving it would count
+    // a level as settled before its new generation said a word — and keep saying it if that
+    // generation is killed. A revived delegating level therefore starts `unaccounted` again: that
+    // is what its parent's row must read until this generation states its own numbers (S18).
+    delete entry.gen.outcome;
+    if (identity.delegate) entry.subtree = { kind: 'unaccounted' };
+    else delete entry.subtree;
     // S3: only the generation is replaced — `createdAt` is the task's durable fact, and the new
     // generation's start rides `gen.startedAt` above.
     // A revived row is reclaimed at settlement too when its role still declares one-shot (S54).
@@ -1409,20 +1442,28 @@ export default function subagentPlugin(ctx: Context): void {
     noteObservation(entry.taskId, probe);
     const inFlight = probe.paneExists
       && (probe.agentStatus === 'working' || probe.agentStatus === 'blocked');
+    // S17: the subtree is reached BEFORE any refusal about the target's own turn, because a level with
+    // no turn of its own and running workers below it is exactly the case this action exists for. With
+    // no core nothing can be reached, and a row that states a subtree says so instead of staying quiet.
+    const subtree = client.available
+      ? await interruptBelow(entry)
+      : { text: entry.subtree === undefined ? '' : SUBTREE_UNREACHED, interrupted: [] as string[] };
     if (!inFlight) {
       const observed = !probe.paneExists
         ? 'its pane is gone'
         : `its agent reports ${probe.agentStatus ?? 'no turn'}`;
+      // The refusal comes AFTER the cascade, and says what it did: a delegating level with no turn
+      // of its own but running workers is exactly this action's case, so refusing first would leave
+      // that tree running behind a message about there being nothing to stop (S17).
       return toolError(
         `Error: subagent ${taskRef(entry.gen)} has no running turn (${observed}) — interrupt stops `
-        + 'the current turn only, and there is nothing to stop. '
+        + `the current turn only, and there is nothing to stop.${subtree.text} `
         + 'Close it with action "close" if its work is accepted, send it a follow-up '
         + 'with action "send" if its pane is still listed, or revive it with action "resume" '
         + `and taskId ${entry.taskId}.`,
       );
     }
-    // Nothing left in piher can stop a turn without the core, and a worker with no turn in flight is
-    // refused above by what the core said — this is the last point the core is still needed.
+    // The target's own turn is the one thing piher cannot stop without the core.
     if (!client.available) return toolError(`subagent: ${CORE_REQUIRED}`);
     // P5 (spec S19): the core's own `terminal.interrupt` is the only place left to stop a turn. It
     // stops it the way a person would: it presses the stop key in that pane — `esc` for a program
@@ -1434,16 +1475,6 @@ export default function subagentPlugin(ctx: Context): void {
     // (spec S17).
     try {
       const outcome = await client.interrupt(entry.gen.paneId);
-      // S17: interrupt reaches the whole subtree, so a stopped master does not leave its own
-      // workers running behind it. Panes and transcripts stay — interrupt is not cancel — and the
-      // enumeration is the same one `close` uses.
-      const below = await interruptSubtree(client, entry.gen.paneId);
-      const workers = below.interrupted.length;
-      const subtreeText = below.unverified
-        ? ' Its subtree could not be enumerated, so the workers below it were not reached.'
-        : workers > 0
-          ? ` Interrupted ${workers} worker${workers === 1 ? '' : 's'} below it as well.`
-          : '';
       // A core that will not say what happened to the turn is not a failure of the interrupt: the
       // request went out. The result says which of the two it is (spec S17 keeps the core the
       // authority on an ending, so nothing here is inferred).
@@ -1456,13 +1487,34 @@ export default function subagentPlugin(ctx: Context): void {
         content: [{
           type: 'text',
           text: `Interrupt accepted for subagent ${taskRef(entry.gen)} (fire-and-return).`
-            + `${detail}${subtreeText}`,
+            + `${detail}${subtree.text}`,
         }],
-        details: { paneId: entry.gen.paneId, interrupted: below.interrupted },
+        details: { paneId: entry.gen.paneId, interrupted: subtree.interrupted },
       };
     } catch (err) {
       return toolError(`Error: failed to interrupt subagent ${entry.gen.paneId}: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * S17: stop every turn below one task, and say what was reached. Panes and transcripts stay —
+   * interrupt is not cancel — and the enumeration is the one `close` reaps with, so the two actions
+   * can never disagree about what "its subtree" means. `text` is the sentence to append, empty when
+   * there is nothing below the row.
+   */  async function interruptBelow(
+    entry: TaskEntry,
+  ): Promise<{ text: string; interrupted: string[] }> {
+    const below = await interruptSubtree(client, entry.gen.paneId);
+    if (below.unverified) {
+      return { text: SUBTREE_UNREACHED, interrupted: below.interrupted };
+    }
+    const workers = below.interrupted.length;
+    return {
+      text: workers > 0
+        ? ` Interrupted ${workers} worker${workers === 1 ? '' : 's'} below it as well.`
+        : '',
+      interrupted: below.interrupted,
+    };
   }
 
   /** S53: reclaim a worker that already finished. `close` is not `cancel`: a worker that is still
@@ -1528,14 +1580,19 @@ export default function subagentPlugin(ctx: Context): void {
     const reap = await reapSubtree(client, entry.gen.paneId);
     // The record survives the pane so the decision is durable: `list` and the refusals answer from it.
     writeCloseRecord(recordCwd, entry);
+    // S17: the answer states what the reaping OBSERVED, not what it hoped: the confirmation is the
+    // evidence, so a clean tree is reported as a read-back rather than as a count, and a pane the
+    // core kept is named instead of being counted as closed.
     const subtreeLine = reap.unverified
       ? ' Its subtree could not be enumerated, so what it had below it is unaccounted.'
       : reap.stillRunning.length > 0
-        ? ` ${reap.stillRunning.length} worker${reap.stillRunning.length === 1 ? '' : 's'} below it`
-          + ` still running (${reap.stillRunning.join(', ')}): the close did not reach them.`
+        ? ` ${reap.stillRunning.length} worker${reap.stillRunning.length === 1 ? '' : 's'} still`
+          + ` listed below it after the close (${reap.stillRunning.join(', ')}): the close did not`
+          + ' reach them.'
         : reap.killed.length > 0
           ? ` Its subtree went with it: ${reap.killed.length} `
-            + `worker${reap.killed.length === 1 ? '' : 's'} closed.`
+            + `worker${reap.killed.length === 1 ? '' : 's'} closed, and a fresh listing no longer`
+            + ' shows them.'
           : '';
     const doneText = `Subagent ${taskRef(entry.gen)} closed — pane and tab gone;${checkoutLine} `
       + `close is final — start a new subagent for further work.${subtreeLine}`;

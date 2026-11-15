@@ -5,14 +5,16 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  fakeWatch, fire, listTaskRecords, mountSubagent, runSubagent, seedTaskDocuments, taskRow,
-  terminalInfo, type TaskSeed,
+  fakeWatch, fire, listTaskRecords, mountSubagent, runSubagent, runSubagentRejects, seedTaskDocuments,
+  taskRow, terminalInfo, type TaskSeed,
 } from '../test-utils.ts';
 import type { TaskEntry } from '../../src/task-row.ts';
 import { checkoutSpaceId } from '../../src/worktree.ts';
+import type { CoreClientLike } from '../../src/core-client.ts';
 import type { TerminalInfo } from '../../src/core-client.ts';
 import { subtreeOf } from '../../src/core-client.ts';
 import { interruptSubtree, reapSubtree } from '../../src/subagent-gc.ts';
+import type { SubtreeCounts } from '../../src/task-row.ts';
 import {
   decideCheckoutSpaces, formatIdleCheckoutNotice, shouldClosePane, shouldCloseTaskTab,
   type CheckoutRowLike, type GcEntryLike,
@@ -104,9 +106,9 @@ test('reapSubtree: the cascade is never trusted — a pane still running is retr
   b.beStubborn(['w1']);
   const reap = await reapSubtree(b.client, 'mid');
   assert.deepEqual(reap.killed, ['w1']);
-  assert.deepEqual(reap.stillRunning, ['w1'], 'the second attempt could not close it either, so the result says so');
+  assert.deepEqual(reap.stillRunning, ['w1'], 'every round found it alive, so the last read states it');
   assert.equal(reap.unverified, false, 'a read that answered is a fact, not a guess');
-  assert.equal(b.killed.filter((id) => id === 'w1').length, 2, 'one retry, not a loop');
+  assert.ok(b.killed.filter((id) => id === 'w1').length <= 3, 'bounded rounds, not a loop');
 });
 
 test('reapSubtree: an unreadable subtree is unverified, and never reported as clean', async () => {
@@ -116,6 +118,30 @@ test('reapSubtree: an unreadable subtree is unverified, and never reported as cl
   assert.deepEqual(reap, { killed: [], stillRunning: [], unverified: true },
     'the target is still retired, and what was below it is stated as unknown');
   assert.ok(b.killed.includes('mid'), 'the row\'s own pane is still closed');
+});
+
+test('reapSubtree: a child spawned inside the window is re-enumerated and closed, not missed (S17)', async () => {
+  // An id list fixed before the first kill would neither close nor mention a worker that appears
+  // while the reap runs, and would still report a clean tree. The reaper reads the subtree again after
+  // every round, so what it closes is what it saw, and the last read is the evidence it reports.
+  const b = board([parent('mid', 't0'), parent('w1', 'mid')]);
+  const reads: string[][] = [];
+  const client = {
+    ...b.client,
+    descendants: async (id: string) => {
+      // The spawn that happens while the reap is closing what it found in the first round: it lands
+      // before the second read, which is what must see it.
+      if (reads.length === 1) b.live.set('w2-late', { ...parent('w2-late', 'mid') });
+      const seen = await b.client.descendants(id);
+      reads.push(seen.map((t) => t.id));
+      return seen;
+    },
+  };
+  const reap = await reapSubtree(client, 'mid');
+  assert.deepEqual(reap.killed, ['w1', 'w2-late'], 'the late child is closed in the round that saw it');
+  assert.deepEqual(reap.stillRunning, [], 'and the final read finds nothing left');
+  assert.deepEqual([...b.live.keys()], [], 'nothing below it is running, including what appeared mid-reap');
+  assert.ok(reads.length >= 3, 'the reaper re-reads after its kills instead of trusting the first list');
 });
 
 test('interruptSubtree: every turn below stops, and no pane is taken away (S17)', async () => {
@@ -169,7 +195,49 @@ async function gcPass(
   }
 }
 
-test('GC pass: panes are reclaimed, tasks are not closed', async () => {  const cwd = mkdtempSync(join(tmpdir(), 'pane-gc-'));
+test('ownSubtreeCounts: the account means the same thing before and after a restart (S15)', async () => {
+  // Memory holds the live rows, but a restore deliberately drops a closed one, and a previous run's
+  // rows arrive from the records. A level whose child was closed before the restart must still count
+  // it afterwards, or the same level reports 2 children in one process and 1 in the next.
+  const cwd = mkdtempSync(join(tmpdir(), 'subtree-restart-'));
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const paneGone = new Set<string>();
+  const client = (): Partial<CoreClientLike> => ({
+    getTerminal: async (id) => (paneGone.has(id) ? null : terminalInfo({ id, status: 'idle' })),
+    listTerminals: async () => [...paneGone].map((id) => terminalInfo({ id, state: 'finished' })),
+  });
+  const sessionFile = join(cwd, 'sess-mid.jsonl');
+  const seeds: TaskSeed[] = [
+    // One child that reported and was closed, one that is still open and settled.
+    { taskId: 'task-done', paneId: 'p2', description: 'finished and closed', cwd, consumedAt: 1_000, outcome: 'settled' },
+    { taskId: 'task-open', paneId: 'p3', description: 'settled, still open', cwd, consumedAt: 2_000, outcome: 'settled' },
+  ];
+  seedTaskDocuments(sessionFile, seeds);
+  const closed = { ...seeds[0]!, closedAt: 3_000 };
+  seedTaskDocuments(sessionFile, [closed, seeds[1]!]);
+
+  const read = async (withMemory: boolean): Promise<SubtreeCounts | null> => {
+    const { root, pi, port } = await mountSubagent({
+      client: client(),
+      ...(withMemory ? { tasks: [taskRow(closed), taskRow(seeds[1]!)] } : {}),
+      deps: { getSessionFile: () => sessionFile, getCwd: () => cwd },
+    });
+    try {
+      // The second mount is a restart: no memory, one `session_start` that restores from the view.
+      if (!withMemory) await fire(pi, 'session_start', {}, {});
+      return port.current?.ownSubtreeCounts?.() ?? null;
+    } finally {
+      await root.fiber.dispose();
+    }
+  };
+  const before = await read(true);
+  const after = await read(false);
+  assert.deepEqual(before, { spawned: 2, settled: 2, failed: 0, unaccounted: 0 });
+  assert.deepEqual(after, before, 'the restored process reports the same account, closed child included');
+});
+
+test('GC pass: panes are reclaimed, tasks are not closed', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'pane-gc-'));
   const seeds = [seedData('pAlive', cwd), seedData('pGone', cwd)];
   mkdirSync(join(cwd, '.git'), { recursive: true });
   seedTaskDocuments(null, seeds);
@@ -239,7 +307,8 @@ test('close: a delegating role\'s close leaves no descendant pane running (S17)'
     // worker is not this close's business.
     assert.deepEqual(killed, ['p-w1', 'p-w2', 'p-owner']);
     assert.deepEqual([...live.keys()], ['p-other'], 'no pane below it is running');
-    assert.match(closed.content[0]!.text, /Its subtree went with it: 2 workers closed\./);
+    assert.match(closed.content[0]!.text,
+      /Its subtree went with it: 2 workers closed, and a fresh listing no longer shows them\./);
     assert.match(closed.content[0]!.text, /close is final/);
     assert.deepEqual(closed.details?.subtreeClosed, ['p-w1', 'p-w2'], 'the answer names what it reaped');
   } finally {
@@ -269,7 +338,8 @@ test('close: a descendant the core will not close is reported, never assumed gon
   });
   try {
     const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
-    assert.match(closed.content[0]!.text, /1 worker below it still running \(p-stuck\): the close did not reach them\./);
+    assert.match(closed.content[0]!.text,
+      /1 worker still listed below it after the close \(p-stuck\): the close did not reach them\./);
   } finally {
     await root.fiber.dispose();
   }
@@ -294,9 +364,45 @@ test('interrupt: a delegating role\'s interrupt reaches every turn below it (S17
   });
   try {
     const out = await runSubagent(pi, { action: 'interrupt', agentId: 'p-owner' }, cwd);
-    assert.deepEqual(interrupted, ['p-owner', 'p-w1'], 'the target first, then the turns below it');
+    // Deepest first: the workers stop before the level that would otherwise see them keep working.
+    assert.deepEqual(interrupted, ['p-w1', 'p-owner'], 'the turns below it, then the target');
     assert.deepEqual([...live.keys()], ['p-owner', 'p-w1'], 'interrupt is not cancel: no pane is taken away');
     assert.match(out.content[0]!.text, /Interrupted 1 worker below it as well\./);
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+test('interrupt: an idle delegating level still reaches the workers running below it (S17)', async () => {
+  // The case the promise exists for: the level's own turn is over and its workers are still going. A
+  // refusal first would leave exactly that tree running behind a message saying there is nothing to
+  // stop, so the cascade runs and the refusal (about the target's own turn) says what it reached.
+  const cwd = mkdtempSync(join(tmpdir(), 'interrupt-idle-'));
+  const interrupted: string[] = [];
+  const live = new Map([
+    ['p-owner', terminalInfo({ id: 'p-owner', parent: 't0', status: 'idle' })],
+    ['p-w1', terminalInfo({ id: 'p-w1', parent: 'p-owner', status: 'working' })],
+    ['p-w2', terminalInfo({ id: 'p-w2', parent: 'p-owner', status: 'working' })],
+  ]);
+  const { root, pi } = await mountSubagent({
+    client: {
+      getTerminal: async (id) => live.get(id) ?? null,
+      listTerminals: async () => [...live.values()],
+      interrupt: async (id) => { interrupted.push(id); return 'stopped' as const; },
+    },
+    tasks: [taskRow({
+      paneId: 'p-owner', taskId: 'task-owner', cwd, kind: 'project-owner', description: 'the owner',
+    })],
+  });
+  try {
+    const refusal = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-owner' }, cwd);
+    assert.match(refusal, /has no running turn \(its agent reports idle\)/,
+      'the target itself had nothing to stop, and that is still a refusal');
+    assert.deepEqual(interrupted, ['p-w1', 'p-w2'],
+      'but the two workers below it were stopped: the refusal came after the cascade');
+    assert.match(refusal, /Interrupted 2 workers below it as well\./,
+      'and the refusal states what it reached instead of hiding it');
+    assert.deepEqual([...live.keys()], ['p-owner', 'p-w1', 'p-w2'], 'no pane is taken away by an interrupt');
   } finally {
     await root.fiber.dispose();
   }

@@ -99,9 +99,13 @@ export interface TaskRow {
    *  resumes the role it was spawned with. Absent on a row written before it was recorded; the revive
    *  then falls back to the process's role base and says nothing it cannot prove. */
   roleBase?: string;
-  /** S15/S18: what this row states about the subtree below the child it names. Absent on a
-   *  worker's row (a worker has no subtree to account for, S2) and on rows written before the field
-   *  existed. */
+  /** S15/S18: what this row states about the subtree below the child it names. Two shapes, and the
+   *  difference is load-bearing: `unaccounted` means "this role may have descendants and none of
+   *  them is verified", and is what a delegating child's row holds from spawn until its own
+   *  settlement, through a revive, and forever if it is killed mid-flight. Absent means the child
+   *  states no subtree at all — a worker's row (a worker cannot have one, S2/S13) or a row written
+   *  before the field existed. A record whose field is present but unreadable parses as
+   *  `unaccounted`, never as absent. */
   subtree?: SubtreeAccount;
   /** The checkout the spawn created, if any. */
   worktree?: WorktreeRecord;
@@ -181,6 +185,12 @@ export function classifyForeignRow(
  * `failed` only when it ended without one — closed before delivering anything, a failure notice,
  * or a kill. A child still in flight is counted in `spawned` alone: the number never claims what
  * did not happen.
+ *
+ * The child's own account is read the same way everywhere. `{kind: 'counted'}` adds its numbers;
+ * `{kind: 'unaccounted'}` adds one level nobody can count; and **no account at all** adds nothing,
+ * because that is what a worker's row is — a role without `delegate` cannot have a subtree (S2,
+ * S13). The two are not the same fact, and a row never flips between them on its own: an
+ * unreadable field parses to `unaccounted` (see `foldSubtree`), never to absent.
  */
 export function subtreeCountsOf(
   rows: ReadonlyArray<Pick<TaskRow, 'subtree' | 'closedAt' | 'gen'>>,
@@ -198,6 +208,7 @@ export function subtreeCountsOf(
       // The child may have started a tree of its own and never told us about it.
       counts.unaccounted += 1;
     }
+    // Anything else (no account at all) is a child that cannot have descendants: nothing to count.
     if (row.gen.outcome === 'settled') counts.settled += 1;
     else if (row.gen.outcome === 'failed') counts.failed += 1;
     // A row written before the word existed says only THAT a report reached the master, which is what
@@ -252,15 +263,23 @@ function asCount(value: unknown): number {
 
 const SUBTREE_KEYS = ['spawned', 'settled', 'failed', 'unaccounted'] as const;
 
-/** A subtree account out of an unknown value: half a record is no record (S6's tolerance, applied
- *  to the one field whose numbers a parent repeats upwards), so an unreadable one reads as absent —
- *  the parent then counts that child's subtree as unaccounted rather than inventing numbers. */
+/**
+ * A subtree account out of an unknown value. The two shapes a row can be in are told apart and
+ * nothing else is invented:
+ *
+ *  - the field is absent (`undefined`/`null`): the row states **no** account, which is a worker
+ *    row (a worker has nothing below it, S2/S13) or a row written before the field existed;
+ *  - the field is present and unreadable: the row states an account nobody can trust, which is
+ *    `unaccounted` — the meaning the notice and the fold already give it. Reading it as absent
+ *    would let a torn write silently claim a subtree of zero, the one number nobody verified.
+ */
 function foldSubtree(value: unknown): SubtreeAccount | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) return { kind: 'unaccounted' };
   const rec = value as Record<string, unknown>;
   if (rec.kind === 'unaccounted') return { kind: 'unaccounted' };
-  if (rec.kind !== 'counted') return null;
-  if (!SUBTREE_KEYS.every((key) => asCount(rec[key]) === rec[key])) return null;
+  if (rec.kind !== 'counted') return { kind: 'unaccounted' };
+  if (!SUBTREE_KEYS.every((key) => asCount(rec[key]) === rec[key])) return { kind: 'unaccounted' };
   return {
     kind: 'counted',
     spawned: asCount(rec.spawned),

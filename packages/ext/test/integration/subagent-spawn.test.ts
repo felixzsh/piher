@@ -20,6 +20,7 @@ import { planSettleWrite, writeReportDocument } from '../../src/report-documents
 import { planIndexMode } from '../../src/index-runtime.ts';
 import type { SubagentPortBox } from '../../src/subagent-core.ts';
 import type { TaskRow } from '../../src/task-row.ts';
+import { subtreeCountsOf } from '../../src/task-row.ts';
 import { BootFailure, NodeGitAdapter, createSpawner, planTaskSend, taskNotStartedText, type GitExecFile } from '../../src/subagent-spawn.ts';
 import {
   TempHome, fakeCore, fakeWatch, fire, jsonl, mountSubagent, readTaskView, runSubagent, runSubagentRejects,
@@ -1088,10 +1089,18 @@ test('revive: the second fact is re-derived from the role file, at the base the 
     assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
     assert.equal(revived.role, 'project-owner');
     assert.equal(revived.chain?.at(-1), 'project-owner');
-    // The accounting outlives the generation too: a revive replaces the pane, transcript and consume
-    // time, and the child's own subtree numbers stay the last thing it verified.
-    assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'counted', ...counts },
-      'the revived row still carries the subtree it reported');
+    // S15/S18: the numbers belonged to the generation that reported them, so the swap takes them with
+    // it. A revived delegating level is `unaccounted` again — nothing below it is verified until this
+    // generation says so — and the parent's fold reads exactly that instead of a settled level that has
+    // not said a word yet.
+    const revivedRow = readTaskRecord(env.cwd, taskId)!;
+    assert.deepEqual(revivedRow.subtree, { kind: 'unaccounted' },
+      'the previous generation\'s numbers do not survive as the new one\'s');
+    assert.equal(revivedRow.gen.outcome, undefined, 'and neither does how that generation ended');
+    assert.equal(revivedRow.gen.consumedAt, null, 'the new generation has reported nothing');
+    assert.deepEqual(subtreeCountsOf([revivedRow]),
+      { spawned: 1, settled: 0, failed: 0, unaccounted: 1 },
+      'so the parent counts it as a level nobody can count, not as settled');
 
     // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
     // worker, which is the same rule read the other way.

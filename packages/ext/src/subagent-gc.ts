@@ -38,66 +38,72 @@ export async function retirePane(
 
 /** What one reap of a subtree established (S17). */
 export interface SubtreeReap {
-  /** Descendants closed, deepest first — the order the enumeration walked, so no parent went
-   *  first. The target's own pane is not here: that is the close itself, and calling it a
-   *  descendant would make every worker report a subtree of one. */
+  /** Descendants closed, deepest first, in the order the enumeration found them. The target's own
+   *  pane is not here: that is the close itself, and calling it a descendant would make every
+   *  worker report a subtree of one. */
   killed: string[];
-  /** Descendants a FRESH snapshot still lists after the kills: the cascade is never trusted to have
-   *  finished, so this is read back rather than assumed (the plan's U1). */
+  /** Descendants a FRESH enumeration still lists after the last round: the cascade is never trusted
+   *  to have finished, so this is read back rather than assumed (the plan's U1). */
   stillRunning: string[];
-  /** The core did not answer for the subtree, so `stillRunning` proves nothing either way. A caller
-   *  must not claim the subtree is gone on this. */
+  /** The core did not answer for the subtree, so `killed` and `stillRunning` prove nothing either
+   *  way. A caller must not claim the subtree is gone on this. */
   unverified: boolean;
 }
+
+/** How many times the reaper re-reads the subtree before it stops closing what appears. A child
+ *  spawned inside the window costs one round; three is orders of magnitude more than a live tree
+ *  produces, and bounded so a pathological spawner cannot pin the close forever. */
+const REAP_ROUNDS = 3;
 
 /**
  * S17: close one terminal and everything below it, and read back what is still running.
  *
  * The core's own `close`/kill cascades (`die_with_parent`) but returns only the target's terminal,
  * so the completion of a cascade cannot be observed from the call that caused it (U1/U2). piher
- * therefore enumerates the subtree itself, kills it bottom-up, and confirms with a fresh snapshot —
- * one listing per attempt, not one request per level. A second attempt covers a descendant the core
- * was still closing when the first snapshot was taken; after that the remainder is reported, never
- * assumed away.
+ * owns the enumeration: each round reads the subtree again, closes what it lists deepest-first, and
+ * the next round is what sees a child spawned inside the previous one — an id list fixed before the
+ * first kill would neither close nor mention it. The target's own pane is retired LAST, and the
+ * confirmation then reads the terminals this reap closed off one fresh listing rather than walking
+ * the parent edges the target's own exit took with it. Whatever cannot be confirmed is reported.
  */
 export async function reapSubtree(
   client: Pick<CoreClientLike, 'kill' | 'remove' | 'descendants' | 'listTerminals'>,
   paneId: string,
 ): Promise<SubtreeReap> {
-  let below: TerminalInfo[];
-  try {
-    below = await client.descendants(paneId);
-  } catch {
-    // Nothing was enumerated, so nothing may be claimed: the target is still retired, and the
-    // caller says out loud that what was below it is unknown.
-    await retirePane(client, paneId);
-    return { killed: [], stillRunning: [], unverified: true };
-  }
-  const killed = below.map((t) => t.id);
-  for (const id of killed) await retirePane(client, id);
-  await retirePane(client, paneId);
-  // Confirm by the ids already enumerated, from one fresh listing: a parent's own exit may clear
-  // the edges below it, so the confirmation never walks them again. One retry covers a descendant
-  // the core was still closing when the first snapshot was taken; after that the remainder is
-  // reported.
-  const liveAmongKilled = async (): Promise<Set<string>> => {
-    const ids = new Set(killed);
-    const listed = await client.listTerminals();
-    return new Set(listed.filter((t) => t.state === 'live' && ids.has(t.id)).map((t) => t.id));
-  };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let live: Set<string>;
+  const killed: string[] = [];
+  const seen = new Set<string>();
+  for (let round = 0; round < REAP_ROUNDS; round++) {
+    let below: TerminalInfo[];
     try {
-      live = await liveAmongKilled();
+      below = await client.descendants(paneId);
     } catch {
+      // Nothing was enumerated, so nothing may be claimed: the target is still retired, and the
+      // caller says out loud that what was below it is unknown.
+      await retirePane(client, paneId);
       return { killed, stillRunning: [], unverified: true };
     }
-    if (live.size === 0) return { killed, stillRunning: [], unverified: false };
-    const still = killed.filter((id) => live.has(id));
-    if (attempt === 1) return { killed, stillRunning: still, unverified: false };
-    for (const id of still) await retirePane(client, id);
+    if (below.length === 0) break;
+    // `descendants` answers deepest first, so this order never closes a parent before its child. A
+    // terminal already closed in an earlier round is closed again rather than skipped: the core may
+    // still be taking it down, and `retirePane` tolerates a pane that is already gone.
+    for (const terminal of below) {
+      if (!seen.has(terminal.id)) { seen.add(terminal.id); killed.push(terminal.id); }
+      await retirePane(client, terminal.id);
+    }
   }
-  return { killed, stillRunning: [], unverified: false };
+  await retirePane(client, paneId);
+  // The confirmation reads the ids this reap closed, from one fresh listing: a terminal the core
+  // kept is named, and one it took down is gone from it. It never re-walks the subtree, because the
+  // target's own exit may take the parent edges the walk needs — a blind read must not pass for a
+  // clean tree.
+  const ids = new Set(killed);
+  try {
+    const listed = await client.listTerminals();
+    const still = listed.filter((t) => t.state === 'live' && ids.has(t.id)).map((t) => t.id);
+    return { killed, stillRunning: still, unverified: false };
+  } catch {
+    return { killed, stillRunning: [], unverified: true };
+  }
 }
 
 /**

@@ -191,6 +191,19 @@ test('subtreeCountsOf: one formula per level, and no number claims what was not 
   assert.deepEqual(subtreeCountsOf([]), { spawned: 0, settled: 0, failed: 0, unaccounted: 0 });
 });
 
+test('subtreeCountsOf: an absent account is a worker row, an unreadable one is unaccounted (S15)', () => {
+  // One meaning per shape, and the parser is where it is decided: a record whose field cannot be read
+  // is a level nobody can count, never a child that cannot have descendants — the two differ by one
+  // unaccounted level in the parent's numbers.
+  const absent = parseTaskRow({ taskId: 't1' })!;
+  assert.equal(absent.subtree, undefined);
+  assert.deepEqual(subtreeCountsOf([absent]), { spawned: 1, settled: 0, failed: 0, unaccounted: 0 });
+
+  const torn = parseTaskRow({ taskId: 't2', subtree: { kind: 'counted', spawned: 3 } })!;
+  assert.deepEqual(torn.subtree, { kind: 'unaccounted' });
+  assert.deepEqual(subtreeCountsOf([torn]), { spawned: 1, settled: 0, failed: 0, unaccounted: 1 });
+});
+
 test('parseTaskRow: the subtree account and the settlement outcome survive the round trip (S15)', () => {
   const counted = parseTaskRow({
     taskId: 't1',
@@ -204,8 +217,9 @@ test('parseTaskRow: the subtree account and the settlement outcome survive the r
 
   assert.deepEqual(parseTaskRow({ taskId: 't1', subtree: { kind: 'unaccounted' } })?.subtree,
     { kind: 'unaccounted' });
-  // Half an account is no account: a parent then counts that child's subtree as unaccounted instead of
-  // repeating numbers nobody verified.
+  // A present-but-unreadable account is `unaccounted`, never absent: a torn write must not read as a
+  // worker that cannot have a subtree, because that would claim a subtree of zero (S6's tolerance,
+  // applied to the one field a parent repeats upwards).
   for (const broken of [
     { kind: 'counted', spawned: 2, settled: 2, failed: 0 },
     { kind: 'counted', spawned: '2', settled: 2, failed: 0, unaccounted: 0 },
@@ -213,8 +227,12 @@ test('parseTaskRow: the subtree account and the settlement outcome survive the r
     { kind: 'somewhere-else' },
     'unaccounted',
   ]) {
-    assert.equal(parseTaskRow({ taskId: 't1', subtree: broken })?.subtree, undefined, JSON.stringify(broken));
+    assert.deepEqual(parseTaskRow({ taskId: 't1', subtree: broken })?.subtree, { kind: 'unaccounted' },
+      JSON.stringify(broken));
   }
+  // An absent field is the other fact: the row states no account at all (a worker's row).
+  assert.equal(parseTaskRow({ taskId: 't1' })?.subtree, undefined);
+  assert.equal(parseTaskRow({ taskId: 't1', subtree: null })?.subtree, undefined);
   // An unknown outcome word is dropped rather than trusted: the counts are what the parent repeats.
   assert.equal(parseTaskRow({ taskId: 't1', gen: { outcome: 'maybe' } })?.gen.outcome, undefined);
 });

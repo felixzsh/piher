@@ -1227,6 +1227,7 @@ test('subagent plugin: interrupt names the way back for a settled and for a clos
     tasks: [
       taskRow({ paneId: 'p-settled', taskId: 'task-settled', consumedAt: 1 }),
       taskRow({ paneId: 'p-closed', taskId: 'task-closed', closedAt: 1 }),
+      taskRow({ paneId: 'p-level', taskId: 'task-level', consumedAt: 1, subtree: { kind: 'unaccounted' } }),
     ],
   });
   try {
@@ -1239,6 +1240,11 @@ test('subagent plugin: interrupt names the way back for a settled and for a clos
     assert.match(closed, /closed/, 'a closed worker says it is closed');
     assert.match(closed, /new subagent/, 'and points at new work, not a revive');
     assert.match(closed, /task-closed/, 'naming the task that ended');
+    // A row that states a subtree says the subtree was not reached, rather than leaving a level with
+    // running workers behind a sentence about there being nothing to stop (S17).
+    const level = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-level' });
+    assert.match(level, /has no running turn/);
+    assert.match(level, /Its subtree could not be enumerated, so the workers below it were not reached\./);
   } finally {
     await root.fiber.dispose();
   }
