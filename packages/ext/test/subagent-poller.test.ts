@@ -346,6 +346,37 @@ test('pollLoop: a one-shot worker is reclaimed at settlement by the pair close u
   assert.deepEqual(persistent.retired, [], 'a persistent worker stays reachable for the next send');
 });
 
+test('pollLoop: a settlement is accepted only into the generation that wrote it (S15/S18)', async () => {
+  // A revive replaces the generation while a notice is in flight: the row already points at pane 2
+  // when generation 1's document is accepted. Stamped there, the row would read `settled` before its
+  // new generation said a word and would keep its predecessor's account — exactly the state the
+  // generation swap exists to clear. The fact is still delivered; the row is what stays untouched.
+  const f = fixture(makeEntry('p-gen1', { subtree: { kind: 'unaccounted' } }));
+  f.seedDoc('piher.rep.p-gen1', reportDoc('task-1', 'generation 1 is done', {
+    subtree: { spawned: 2, settled: 2, failed: 0, unaccounted: 0 },
+  }));
+  const original = f.host.injectNotice;
+  let swapped = false;
+  f.host.injectNotice = async (...args: Parameters<NonNullable<PollerHost['injectNotice']>>) => {
+    if (!swapped) {
+      swapped = true;
+      f.entry!.gen.paneId = 'p-gen2';
+      f.entry!.gen.consumedAt = null;
+      delete f.entry!.gen.outcome;
+      f.entry!.subtree = { kind: 'unaccounted' };
+    }
+    return original(...args);
+  };
+  f.onPark(() => { f.waitState('exited'); return false; });
+  await start(f);
+  assert.ok(f.notices.some((n) => /generation 1 is done/.test(n)),
+    'the master still reads the report generation 1 wrote');
+  assert.equal(f.entry!.gen.consumedAt, null, 'but the row is generation 2, which has reported nothing');
+  assert.equal(f.entry!.gen.outcome, undefined, 'and generation 1\'s ending is not generation 2\'s');
+  assert.deepEqual(f.entry!.subtree, { kind: 'unaccounted' },
+    'nor are its subtree numbers anything the new generation verified');
+});
+
 test('pollLoop: an acceptance the master deferred cannot spend a row a steer re-armed', async () => {
   // A steer reaches the master only while it is busy — which is exactly when a settlement notice sits
   // buffered, unaccepted. The acceptance then lands after `rearmAfterSteer` cleared `consumedAt` and

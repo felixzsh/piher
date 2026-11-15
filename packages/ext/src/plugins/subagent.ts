@@ -1580,20 +1580,25 @@ export default function subagentPlugin(ctx: Context): void {
     const reap = await reapSubtree(client, entry.gen.paneId);
     // The record survives the pane so the decision is durable: `list` and the refusals answer from it.
     writeCloseRecord(recordCwd, entry);
-    // S17: the answer states what the reaping OBSERVED, not what it hoped: the confirmation is the
-    // evidence, so a clean tree is reported as a read-back rather than as a count, and a pane the
-    // core kept is named instead of being counted as closed.
+    // S17: the answer states what the reaping READ, not what it hoped. A cascade's completion is
+    // not observable from the call that causes it (the plan's U1), so the only basis for "its
+    // subtree went with it" is a read of the subtree that came back empty — and when no read did,
+    // the sentence says so instead of reporting a count as if it were a clean tree.
     const subtreeLine = reap.unverified
       ? ' Its subtree could not be enumerated, so what it had below it is unaccounted.'
       : reap.stillRunning.length > 0
         ? ` ${reap.stillRunning.length} worker${reap.stillRunning.length === 1 ? '' : 's'} still`
           + ` listed below it after the close (${reap.stillRunning.join(', ')}): the close did not`
           + ' reach them.'
-        : reap.killed.length > 0
-          ? ` Its subtree went with it: ${reap.killed.length} `
-            + `worker${reap.killed.length === 1 ? '' : 's'} closed, and a fresh listing no longer`
-            + ' shows them.'
-          : '';
+        : reap.emptiedInRead !== null
+          ? reap.killed.length > 0
+            ? ` Its subtree went with it: ${reap.killed.length} `
+              + `worker${reap.killed.length === 1 ? '' : 's'} closed, and read `
+              + `${reap.emptiedInRead} of its subtree found nothing below it.`
+            : ''
+          : ` Its subtree is not confirmed gone: ${reap.reads} read${reap.reads === 1 ? '' : 's'}`
+            + ` of it still found workers, ${reap.killed.length} were closed, and anything below it`
+            + ' now is outside what this close could see.';
     const doneText = `Subagent ${taskRef(entry.gen)} closed — pane and tab gone;${checkoutLine} `
       + `close is final — start a new subagent for further work.${subtreeLine}`;
     return {

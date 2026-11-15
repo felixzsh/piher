@@ -8,6 +8,7 @@ import { Context } from '@deepseek-ai/cordis';
 import type { CoreClientLike, CoreStatus, TerminalInfo } from './core-client.ts';
 import {
   applyReportedSessionFile, isClosed, isSpent, taskForPane, type TaskEntry, type TaskObservation,
+  type SubtreeAccount,
 } from './task-row.ts';
 import { runtimePolicy, type RuntimePolicy } from './runtime-policy.ts';
 import { formatFailureNotice, formatSettlementNotice, formatSubtreeNote } from './vocab.ts';
@@ -338,23 +339,33 @@ function acceptSettlement(
     epoch: number;
     /** Which fact reached the master (S15): a settlement, or the finding that it never settled. */
     kind: SettlementEventKind;
+    /** S15: the account this settlement states, if it stated one. Written only for the generation
+     *  that wrote it, like every other fact below. */
+    account?: SubtreeAccount | null;
     /** Whether the row still answers the request this settlement was judged against. */
     stillOwnsRow: () => boolean;
   },
 ): void {
   if (input.stillOwnsRow()) {
     const row = h.tasks.get(input.taskId) ?? taskForPane(h.tasks, h.panes, input.pane);
-    if (row) {
+    // S15/S18: the settlement belongs to the generation that wrote it, and to no other. A revive
+    // replaces the pane, so a document (or a buffered notice) from generation 1 can arrive while
+    // the row already points at generation 2 — and stamping it there would count the new generation
+    // as settled before it said a word, and reclaim a live one-shot while doing it. The fact is
+    // still delivered and its cursor still moves; the row is what stays untouched.
+    if (row && row.gen.paneId === input.pane) {
       row.gen.consumedAt = input.at;
       // S15: the word the parent's accounting repeats upwards. A failure notice also reaches the
       // master, so "delivered" alone would let a failed child count as settled.
       row.gen.outcome = input.kind === 'settled' ? 'settled' : 'failed';
+      if (input.account) row.subtree = input.account;
       h.writeRecord(row);
       // S54: a one-shot worker exits once its report is written, so its pane is reclaimed here — the
-      // notice already carries the text, and the pane must not linger for the GC TTL.
+      // notice already carries the text, and the pane must not linger for the GC TTL. Only the
+      // generation that reported is reclaimed: the pane this row points at now may be a live one.
       if (row.lifecycle === 'one-shot') {
         if (h.reclaim) h.reclaim(row);
-        else void retirePane(h.client, input.pane);
+        else void retirePane(h.client, row.gen.paneId);
       }
     }
   }
@@ -477,12 +488,15 @@ export function createPoller(h: PollerHost): Poller {
       /** The identity a batch keeps when it becomes rows (E1): pane, description, outcome, report. */
       row: NoticeRow;
       payloadRef?: string;
+      /** S15: the account this fact carries, if any. Only a settlement states one, and only the
+       *  generation that wrote it may have it recorded (see `acceptSettlement`). */
+      account?: SubtreeAccount | null;
     }): Promise<'done' | 'retry'> {
       // S15/S18: what this child stated about its own subtree rides the same notice it explains,
       // so a master reads one level and no more (N2). A child that never settled states no numbers,
       // and says that instead — a delegating row that keeps `unaccounted` from the spawn is
       // exactly the mid-flight kill of S18.
-      const account = input.entry.subtree ?? null;
+      const account = input.account ?? input.entry.subtree ?? null;
       const notice = account ? `${input.notice}${formatSubtreeNote(account)}` : input.notice;
       const event = h.ledger.append({
         at: input.at,
@@ -508,6 +522,7 @@ export function createPoller(h: PollerHost): Poller {
             seq: event.seq,
             epoch,
             kind: input.kind,
+            account: input.account ?? null,
             stillOwnsRow: () => ownsRow(paneId, input.request),
           });
         }, input.row);
@@ -536,8 +551,14 @@ export function createPoller(h: PollerHost): Poller {
       /** The report states a reason instead of a text (an error, a refused tool). A settlement
        *  notice over it would read as success. */
       failure: string | null = null,
+      /** S15: the account the settlement states, when it stated one (a report document). It rides
+       *  to the acceptance, which is the one place allowed to write the row, and only for its own
+       *  generation. */
+      account: SubtreeAccount | null = null,
     ): Promise<'done' | 'retry'> {
-      if (!entry.gen.sessionFile) {
+      // A generation's transcript is its own: only the document of the generation this row points
+      // at may name it, or a stale report would repoint a live generation at a dead transcript.
+      if (!entry.gen.sessionFile && entry.gen.paneId === paneId) {
         entry.gen.sessionFile = applyReportedSessionFile(
           entry.gen.sessionFile,
           await h.session.resolveSessionFile(paneId, cwd, undefined, { minMtimeMs: request.injectTs - 2_000 }),
@@ -579,6 +600,7 @@ export function createPoller(h: PollerHost): Poller {
         card: cardFor(entry, paneId, request.description, failure !== null ? 'failed' : 'settled'),
         row,
         payloadRef: reportDocName(paneId) ?? undefined,
+        account,
       });
     }
 
@@ -607,19 +629,27 @@ export function createPoller(h: PollerHost): Poller {
         deliveredKeys: deliveredReports,
       });
       if (plan.kind !== 'deliver') return plan.kind;
-      if (!entry.gen.sessionFile && value.session) {
+      // A generation's transcript is its own: a document from another generation may not repoint
+      // the row at a transcript that generation left behind (see `handOver`).
+      if (!entry.gen.sessionFile && value.session && entry.gen.paneId === paneId) {
         entry.gen.sessionFile = value.session;
         h.writeRecord(entry);
       }
-      // S15: the child's own statement of its subtree lands on the row BEFORE the notice is
-      // accepted, so the single record write an acceptance does already carries it. A document with
-      // no counts leaves the row's account alone (a delegating row keeps `unaccounted`).
-      if (value.subtree) entry.subtree = { kind: 'counted', ...value.subtree };
+      // S15: the child's own statement of its subtree is stated here but RECORDED at acceptance,
+      // like every other settlement fact, so it lands only on the generation that wrote the
+      // document. A document with no counts says nothing about the row's account (a delegating row
+      // keeps `unaccounted`).
+      const account: SubtreeAccount | null = value.subtree
+        ? { kind: 'counted', ...value.subtree }
+        : null;
       // A document with no text states the reason instead (spec S8): an errored or refused turn has
       // no closing message, and the diagnosis — never the turn's stop word — is what the master can
       // act on.
       const failure = value.text === null ? (value.stopReason ?? null) : null;
-      if (await handOver(entry, value.text, request, value.at, value.turn ?? null, failure) === 'retry') return 'retry';
+      const handed = await handOver(
+        entry, value.text, request, value.at, value.turn ?? null, failure, account,
+      );
+      if (handed === 'retry') return 'retry';
       deliveredReports.add(reportDeliveryKey(paneId, value.at));
       entry.deliveredReport = { address: paneId, at: value.at };
       return 'delivered';
@@ -931,8 +961,12 @@ async function readReplayBody(
  *  event from: a ledger that was re-pointed while the batch went out records none of it. */
 function acceptReplay(h: PollerHost, event: SettlementEvent, epoch: number): void {
   const row = h.tasks.get(event.taskId);
-  if (row) {
+  // S15/S18: a replayed fact belongs to the generation named in it. A row that has moved on — a
+  // revive since the fact was written — must not read as settled on an older generation's word, or
+  // a restart would undo exactly what the generation swap clears.
+  if (row && row.gen.paneId === event.pane) {
     row.gen.consumedAt = event.at;
+    row.gen.outcome = event.kind === 'settled' ? 'settled' : 'failed';
     h.writeRecord(row);
   }
   h.ledger.markDelivered(event.seq, epoch);

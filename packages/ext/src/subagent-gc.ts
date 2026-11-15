@@ -42,9 +42,16 @@ export interface SubtreeReap {
    *  pane is not here: that is the close itself, and calling it a descendant would make every
    *  worker report a subtree of one. */
   killed: string[];
-  /** Descendants a FRESH enumeration still lists after the last round: the cascade is never trusted
-   *  to have finished, so this is read back rather than assumed (the plan's U1). */
+  /** Descendants a fresh listing still shows as live after the last round, whether or not this reap
+   *  closed them: named, never counted as gone. */
   stillRunning: string[];
+  /** The read (1-based) that found NOTHING below the target. It is the only evidence the answer may
+   *  rest a "its subtree went with it" on — a cascade's completion is not observable from the call
+   *  that causes it (the plan's U1), and a list of ids fixed before the kills is not that either.
+   *  `null` means the bound ran out while reads still found workers. */
+  emptiedInRead: number | null;
+  /** How many subtree reads this reap took. */
+  reads: number;
   /** The core did not answer for the subtree, so `killed` and `stillRunning` prove nothing either
    *  way. A caller must not claim the subtree is gone on this. */
   unverified: boolean;
@@ -52,19 +59,24 @@ export interface SubtreeReap {
 
 /** How many times the reaper re-reads the subtree before it stops closing what appears. A child
  *  spawned inside the window costs one round; three is orders of magnitude more than a live tree
- *  produces, and bounded so a pathological spawner cannot pin the close forever. */
-const REAP_ROUNDS = 3;
+ *  produces, and bounded so a pathological spawner cannot pin the close forever. Reaching the bound
+ *  is reported, never rounded up to a clean tree. */
+const REAP_READS = 3;
 
 /**
- * S17: close one terminal and everything below it, and read back what is still running.
+ * S17: close one terminal and everything below it, and report what was READ.
  *
  * The core's own `close`/kill cascades (`die_with_parent`) but returns only the target's terminal,
  * so the completion of a cascade cannot be observed from the call that caused it (U1/U2). piher
- * owns the enumeration: each round reads the subtree again, closes what it lists deepest-first, and
- * the next round is what sees a child spawned inside the previous one — an id list fixed before the
- * first kill would neither close nor mention it. The target's own pane is retired LAST, and the
- * confirmation then reads the terminals this reap closed off one fresh listing rather than walking
- * the parent edges the target's own exit took with it. Whatever cannot be confirmed is reported.
+ * owns the enumeration: each read lists the subtree again, closes what it lists deepest-first, and
+ * the next read is what sees a child spawned inside the previous one. The target's own pane is
+ * retired last, and then one listing says which of the closed terminals the core still keeps.
+ *
+ * Two things this can and cannot say. It CAN say "a read found nothing below the target" — that is
+ * `emptiedInRead`, and it is the only basis for a claim that the subtree is gone. It cannot say
+ * "nothing will ever be below it": a worker spawned after the last read is outside any enumeration,
+ * so a reap that hits `REAP_READS` while still finding workers answers `emptiedInRead: null` and
+ * says so instead.
  */
 export async function reapSubtree(
   client: Pick<CoreClientLike, 'kill' | 'remove' | 'descendants' | 'listTerminals'>,
@@ -72,7 +84,9 @@ export async function reapSubtree(
 ): Promise<SubtreeReap> {
   const killed: string[] = [];
   const seen = new Set<string>();
-  for (let round = 0; round < REAP_ROUNDS; round++) {
+  let emptiedInRead: number | null = null;
+  let reads = 0;
+  for (let round = 0; round < REAP_READS; round++) {
     let below: TerminalInfo[];
     try {
       below = await client.descendants(paneId);
@@ -80,9 +94,13 @@ export async function reapSubtree(
       // Nothing was enumerated, so nothing may be claimed: the target is still retired, and the
       // caller says out loud that what was below it is unknown.
       await retirePane(client, paneId);
-      return { killed, stillRunning: [], unverified: true };
+      return { killed, stillRunning: [], emptiedInRead: null, reads, unverified: true };
     }
-    if (below.length === 0) break;
+    reads += 1;
+    if (below.length === 0) {
+      emptiedInRead = reads;
+      break;
+    }
     // `descendants` answers deepest first, so this order never closes a parent before its child. A
     // terminal already closed in an earlier round is closed again rather than skipped: the core may
     // still be taking it down, and `retirePane` tolerates a pane that is already gone.
@@ -92,17 +110,17 @@ export async function reapSubtree(
     }
   }
   await retirePane(client, paneId);
-  // The confirmation reads the ids this reap closed, from one fresh listing: a terminal the core
-  // kept is named, and one it took down is gone from it. It never re-walks the subtree, because the
+  // The confirmation reads the terminals this reap closed, off one fresh listing: one the core kept
+  // is named, and one it took down is gone from it. It never re-walks the subtree, because the
   // target's own exit may take the parent edges the walk needs — a blind read must not pass for a
   // clean tree.
   const ids = new Set(killed);
   try {
     const listed = await client.listTerminals();
     const still = listed.filter((t) => t.state === 'live' && ids.has(t.id)).map((t) => t.id);
-    return { killed, stillRunning: still, unverified: false };
+    return { killed, stillRunning: still, emptiedInRead, reads, unverified: false };
   } catch {
-    return { killed, stillRunning: [], unverified: true };
+    return { killed, stillRunning: [], emptiedInRead: null, reads, unverified: true };
   }
 }
 
