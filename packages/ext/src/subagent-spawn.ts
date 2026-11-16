@@ -434,6 +434,8 @@ export interface Spawner {
       spaceId?: string | null;
       /** S2: the space the child's own cwd belongs to, when the caller asked for none by name. */
       cwdSpace?: AppPlacement | null;
+      /** S5: the caller named a `cwd`, so no resolved space means no placement — never a fallback. */
+      cwdNamed?: boolean;
       visible: boolean;
       /** The task the terminal is made for: written as its `piher.task` label, which is what makes the
        *  address identifiable later (spec S18/S26). */
@@ -637,8 +639,8 @@ export function createSpawner(h: SpawnerHost): Spawner {
    *
    * Three cases do ask for a pane: a worker in its own checkout names the checkout's `herdr.space`
    * (the app's worktree button), a spawn whose `cwd` resolves to a space names that space and joins
-   * the tab it already has (S1/S2), and an explicit `tab` joins a tab of this master's space. Two
-   * workers on the same checkout or in the same space share one tab instead of making two.
+   * the tab it already has (S1/S2), and an explicit `tab` with no `cwd` joins a tab of this master's
+   * space. Workers in one checkout or one space share its tab instead of making one each.
    */
   async function spawnPaneInTaskTab(
     placement: {
@@ -647,7 +649,10 @@ export function createSpawner(h: SpawnerHost): Spawner {
       zone?: WorktreeZone;
       spaceId?: string | null;
       cwdSpace?: AppPlacement | null;
-      /** Only an explicit `tab` puts the worker in this master's space. */
+      /** S5: the caller named a `cwd`, so a space that resolved to nothing means no placement at all
+       *  — never the caller's own space as a fallback. */
+      cwdNamed?: boolean;
+      /** Only an explicit `tab`, with no `cwd` to resolve, puts the worker in this master's space. */
       visible: boolean;
       /** The task this terminal is made for, written as its `piher.task` label (spec S18/S26). */
       taskId: string;
@@ -664,20 +669,28 @@ export function createSpawner(h: SpawnerHost): Spawner {
     });
     const placementLabels = await h.client.placementLabels();
     // A second worker on the same checkout joins the tab the app already made in its space, so a
-    // worker and the reviewer that reads it sit side by side instead of in two tabs of one space.
-    // The space of a `cwd` brings its tab with it: the app listed it, so nothing has to be read back.
+    // worker and the reviewer that reads it sit side by side instead of in two tabs of one space. A
+    // `cwd` space answers from the app's own listing, which already carries its tabs (S3).
     const space = placement.spaceId
-      ? { spaceId: placement.spaceId, tabId: await tabInCheckoutSpace(placement.spaceId) }
-      : placement.cwdSpace ?? null;
+      ? { spaceId: placement.spaceId, tabId: await tabInSpace(placement.spaceId) }
+      : placement.cwdSpace
+        ? {
+          spaceId: placement.cwdSpace.spaceId,
+          // A named tab joins the one a sibling already sits in; the first pane of a space finds
+          // nothing to read and takes the tab the app lists for it.
+          tabId: (placement.visible ? await tabInSpace(placement.cwdSpace.spaceId) : '')
+            || placement.cwdSpace.tabId,
+        }
+        : null;
     const labels = space
       ? {
         ...withoutPlacement(placementLabels),
         'herdr.space': space.spaceId,
         ...(space.tabId ? { 'herdr.tab': space.tabId } : {}),
       }
-      : !placement.visible
-        ? withoutPlacement(placementLabels)
-        : plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels;
+      : placement.visible && !placement.cwdNamed
+        ? plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels
+        : withoutPlacement(placementLabels);
     const terminal = await h.client.run({
       argv: [...argv],
       cwd,
@@ -687,15 +700,13 @@ export function createSpawner(h: SpawnerHost): Spawner {
       labels: { ...labels, [TASK_LABEL]: placement.taskId },
       noNotify: true,
     });
-    return space
-      ? { tabId: space.tabId, paneId: terminal.id, tabName: '' }
-      : !placement.visible
-        ? { tabId: '', paneId: terminal.id, tabName: '' }
-        : {
-          tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
-          paneId: terminal.id,
-          tabName: plan.tabName,
-        };
+    if (space) return { tabId: space.tabId, paneId: terminal.id, tabName: '' };
+    if (!placement.visible || placement.cwdNamed) return { tabId: '', paneId: terminal.id, tabName: '' };
+    return {
+      tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
+      paneId: terminal.id,
+      tabName: plan.tabName,
+    };
   }
 
   /** S1/S2/S5: the space of a directory, as the app and the core agree on it — the app's spaces
@@ -716,15 +727,15 @@ export function createSpawner(h: SpawnerHost): Spawner {
     }
   }
 
-  /** The tab the app already made inside a checkout's space, if a terminal is there already.
+  /** The tab a space already has, if a terminal there already carries one.
    *
    * A space spawn names only `herdr.space`: the app creates the space and a tab inside it, and writes
-   * the tab id back onto the terminal it adopted. Reading it from the sibling is what keeps the
-   * second spawn of a checkout in that same tab; the first one of a checkout finds nothing here and
-   * lets the app make the tab. A worker of ours wins over an unrelated terminal that happens to sit
-   * in the space, and any failure falls back to today's behaviour (a tab of its own).
+   * the tab id back onto the terminal it adopted. Reading it from a sibling is what keeps the next
+   * spawn of that space — a checkout's, or a repository's (S3) — in the same tab; the first pane
+   * there finds nothing to read. A worker of ours wins over an unrelated terminal that happens to
+   * sit in the space, and any failure falls back to the caller's own behaviour.
    */
-  async function tabInCheckoutSpace(spaceId: string): Promise<string> {
+  async function tabInSpace(spaceId: string): Promise<string> {
     try {
       const terminals = await h.client.listTerminals({ all: true });
       const inSpace = terminals.filter((t) => t.labels['herdr.space'] === spaceId && t.labels['herdr.tab']);
@@ -967,12 +978,14 @@ export function createSpawnAction(h: SpawnActionHost) {
       : classifyWorktreeZone({ cwd, masterCwd, worktrees: await git.listWorktrees(masterCwd) });
     // A checkout piher just made gets its own app space, named by the label the app adopts.
     const spaceId = worktreeRecord ? checkoutSpaceId(worktreeRecord.path) : null;
-    // An explicit `tab` is the only reason to give a worker a pane in this master's space.
+    // An explicit `tab` is the only reason to give a worker a pane in this master's space — and only
+    // when there is no `cwd` to resolve, because a directory decides its own space (S1).
     const visible = tab != null && String(tab).trim() !== '';
-    // S1/S2/S4: a spawn that names its `cwd` belongs in that directory's space. Only a persistent
-    // role opens that pane — a process that exits with its report leaves nothing to look at — and only
-    // the caller that named no tab, which still means a tab of this master's space until P2 moves it.
-    const cwdSpace = !worktreeRecord && cwdParam && !visible && roleLifecycle !== 'one-shot'
+    // S1/S2/S4/S5: a spawn that names its `cwd` belongs in that directory's space. A persistent role
+    // opens the pane; a one-shot opens one only when the caller named a tab. A `tab` names a tab
+    // INSIDE that space, so the space is resolved here too and read back below.
+    const cwdNamed = cwdParam !== null;
+    const cwdSpace = !worktreeRecord && cwdNamed && (visible || roleLifecycle !== 'one-shot')
       ? await spaceOfCwd(cwd)
       : null;
     // D86 trust: pass -a only for the master's checkout/worktrees; external dirs stay behind pi's Trust dialog.
@@ -991,7 +1004,9 @@ export function createSpawnAction(h: SpawnActionHost) {
           zone,
           spaceId,
           cwdSpace,
-          // An explicit `tab` is the only reason to give a worker a pane in this master's space.
+          cwdNamed,
+          // An explicit `tab` with no `cwd` is the only reason to give a worker a pane in this
+          // master's space; with a `cwd`, the directory has already decided.
           visible,
           taskId,
         },
