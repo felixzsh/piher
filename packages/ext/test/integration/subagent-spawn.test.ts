@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CoreError, type CoreClientLike, type CoreStatus, type SendResult } from '../../src/core-client.ts';
+import { CoreError, type CoreClientLike, type CoreStatus, type SendResult, type TerminalInfo } from '../../src/core-client.ts';
 import type { CommandDocumentValue } from '../../src/command-documents.ts';
 import type { RuntimePolicy } from '../../src/runtime-policy.ts';
 import {
@@ -18,6 +18,7 @@ import { sessionStatePath } from '../../src/session-state.ts';
 import { HRESUME_LABEL, TASK_LABEL } from '../../src/subagent-session.ts';
 import { planSettleWrite, writeReportDocument } from '../../src/report-documents.ts';
 import { planIndexMode } from '../../src/index-runtime.ts';
+import type { AppSpace } from '../../src/space-placement.ts';
 import type { SubagentPortBox } from '../../src/subagent-core.ts';
 import type { TaskRow } from '../../src/task-row.ts';
 import { subtreeCountsOf } from '../../src/task-row.ts';
@@ -415,6 +416,8 @@ interface WorkerEnv {
   port: SubagentPortBox;
   /** Every task and follow-up the worker received, in delivery order, with its channel. */
   frames: Delivery[];
+  /** The terminals the fake core lists: the cwds a space lookup joins the app's spaces to (S2). */
+  terminals: TerminalInfo[];
   /** Terminals retired after a failed spawn (kill), in call order. */
   retired: string[];
   /** env blocks handed to `terminal.run` in spawn order. */
@@ -503,7 +506,7 @@ interface WorkerEnv {
  * hands out p2, p3, … for multi-worker tests. */
 async function withWorkerEnv(
   fn: (env: WorkerEnv) => Promise<void>,
-  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean; deps?: Record<string, unknown> } = {},
+  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean; deps?: Record<string, unknown>; appSpaces?: () => readonly AppSpace[] | null } = {},
 ): Promise<void> {
   const home = new TempHome('piher-spawn-home-');
   const cwd = mkdtempSync(join(tmpdir(), 'piher-spawn-cwd-'));
@@ -518,7 +521,8 @@ async function withWorkerEnv(
   /** A gated poll loop parks until `wakeWorker` simulates the core's turn event. */
   let wake = false;
   const env: WorkerEnv = {
-    cwd, home, pi: undefined as never, port: undefined as never, frames: [], retired: [], spawnEnvs: [], spawnLabels: [],
+    cwd, home, pi: undefined as never, port: undefined as never, frames: [], terminals: [],
+    retired: [], spawnEnvs: [], spawnLabels: [],
     paneLabels: new Map(),
     parkPollers: () => { parked = true; }, rejectSend: false, sendError: null, sendDelayMs: 0, paneGone: false, paneFinished: false,
     finishedPanes: new Set<string>(), answerAndExit: false,
@@ -703,6 +707,7 @@ async function withWorkerEnv(
       },
     }),
     read: async () => ({ text: '', complete: true }),
+    listTerminals: async () => env.terminals,
     run: async (o) => {
       env.spawnEnvs.push(o.env ?? {});
       env.spawnLabels.push(o.labels ?? {});
@@ -722,6 +727,8 @@ async function withWorkerEnv(
     const mounted = await mountSubagent({
       client: clientOpts,
       deps: {
+        // S6: the app is one port, and a test that does not name it has none — never the real window.
+        appSpaces: { list: async () => (opts.appSpaces ? opts.appSpaces() : null) },
         // S8: role names resolve at this workspace, the base a spawn records and hands its child.
         getRoleBase: () => cwd,
         ...((sessionPath || opts.policy || opts.brokenSessionRoot)
@@ -2446,4 +2453,82 @@ test('L14: a child that goes straight to working is ready, and its brief is queu
       env.notReady.delete('p2');
     });
   }, { policy: { readinessTimeoutMs: 800 } });
+});
+
+/* ── placement from the child's cwd (S1/S2/S4/S5) ───────────────── */
+
+/** The app's answer for a workspace: one space, its tab, and the terminal the core runs there. */
+const repoSpace = (): AppSpace[] => ([
+  { id: 'sp-repo', tabs: [{ id: 'tb-repo', terminals: ['t-repo'] }] },
+]);
+
+test('spawn cwd: the pane names that directory\'s space and joins its tab (S1/S2)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const subdir = join(env.cwd, 'packages', 'ext');
+    mkdirSync(subdir, { recursive: true });
+    // The join S2 asks for: the app says which terminals a space holds, the core says where each
+    // runs.
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const result = await runSubagent(
+      env.pi,
+      { description: 'repo task', prompt: PROMPT, cwd: subdir },
+      env.cwd,
+    );
+    assert.match(result.content[0]!.text, /^started subagent/);
+    // A subdirectory is inside the repo's space, and the pane joins the tab that space already has
+    // instead of making one in the caller's space.
+    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp-repo', 'the directory names the space');
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-repo', 'the tab the space already has');
+  }, { appSpaces: repoSpace });
+});
+
+test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    mkdirSync(join(env.cwd, '.piher', 'roles'), { recursive: true });
+    writeFileSync(
+      join(env.cwd, '.piher', 'roles', 'sweeper.json'),
+      JSON.stringify({
+        role: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] },
+      }),
+    );
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    // A process that exits right after its report leaves no pane: its resolved space is no reason to
+    // open one, and the spawn is still a success.
+    const quiet = await runSubagent(
+      env.pi,
+      { description: 'sweep once', prompt: PROMPT, role: 'sweeper', cwd: env.cwd },
+      env.cwd,
+    );
+    assert.match(quiet.content[0]!.text, /one-shot/);
+    assert.equal('herdr.space' in env.spawnLabels[0]!, false, 'no space label for a one-shot');
+    assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab label either');
+    // Naming a tab is still what asks for a pane: that placement is today's, unchanged until P2.
+    await runSubagent(
+      env.pi,
+      {
+        description: 'sweep in a tab', prompt: PROMPT, role: 'sweeper', cwd: env.cwd, tab: 'review',
+      },
+      env.cwd,
+    );
+    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp0', 'the caller\'s own space, as before');
+    assert.notEqual(env.spawnLabels[1]!['herdr.tab'], 'tb-repo', 'never the resolved space\'s tab');
+  }, { appSpaces: repoSpace, paneSeq: true });
+});
+
+test('spawn cwd: an app that does not answer costs the pane, never the spawn (S5/S6)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const result = await runSubagent(
+      env.pi,
+      { description: 'pane-less task', prompt: PROMPT, cwd: env.cwd },
+      env.cwd,
+    );
+    assert.match(result.content[0]!.text, /^started subagent/, 'the spawn succeeds with no window');
+    const noSpace = 'herdr.space' in env.spawnLabels[0]!;
+    assert.equal(noSpace, false, 'no space: no placement, no fallback');
+    assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab of the caller\'s either');
+  }, { appSpaces: () => null });
 });
