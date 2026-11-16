@@ -39,14 +39,21 @@ U1. Does the app adopt an unknown **tab** id by creating the tab, as it does for
 | P1 | A spawn with `cwd:` in a repo that has a space names that space, so the pane appears there; one-shot roles still open none | a unit test resolves the space id from a spaces+terminals fixture, the tiebreak included, and a fake-core spawn asserts `herdr.space` on the terminal; a one-shot spawn with no `tab` asserts no placement label | on · `cd packages/ext && npm test` | none |
 | P2 | `tab` names a tab of the resolved space and a second spawn joins it, by labels alone; no space or no app means no placement and a successful spawn | two spawned terminals carry the same `herdr.tab` inside the repo's space; with the app refusing, both spawns still succeed and carry no placement label | on · `cd packages/ext && npm test` | P1 |
 | P3 | `resume` and revive land in the recorded space and tab; a space that is gone means no placement | a record round-trip asserts the same space and tab after a restart, and a deleted space asserts no placement and no error | on · `cd packages/ext && npm test` | P1 |
-| P4 | The matrices from the spec's `done when`, on the seven repos of one workspace | seven leads, seven spaces, zero panes in the root's space, one lead's workers in its tab, one explorer with no pane, and a closed-app run that still spawns | off · live acceptance, no runnable test | P2, P3 |
+| P4 | The matrices from the spec's `done when`, on the seven repos of one workspace | seven leads, seven spaces, zero panes in the root's space, one lead's workers in its tab, one explorer with no pane, the same `tab` name in two spaces makes two tabs, and a closed-app run that still spawns | off · live acceptance, no runnable test | P2, P3 |
 
 ## Log
 
 P1 done: `053aab4` (tests `8285936`, RED quoted: `tsc` could not resolve `src/space-placement.ts`),
-Risk: item 1 (spawn path + app boundary), `cd packages/ext && npm test` → 711 tests, 710 pass, 0 fail,
-1 skipped (pre-existing `E10 open`), 21.7 s, tsc clean, Route: delegated (worker `t1nr`).
-Review: `t1nt` interrupted after 30 min without a report; the parent read the whole src diff instead.
+Risk: item 1 (spawn path + app boundary), suite green:
+711 tests, 710 pass, 0 fail, 1 skipped (pre-existing `E10 open`), 21.7 s, tsc clean.
+Route: delegated (worker `t1nr`).
+Review: `t1nt` interrupted after 30 min without a report;
+the parent read the whole src diff instead.
 Spec amended during the phase: S4's lifecycle gate scopes the `cwd:` path (a checkout's space keeps
-today's behaviour). Open for P4: a `cwd:` shallower than the space's terminal (a terminal `cd`'d deep)
-resolves to no space, which is what S2 says but has never been seen live.
+today's behaviour). Open for P4: a `cwd:` shallower than the space's terminal
+(a terminal `cd`'d deep) resolves to no space, which is what S2 says but has never been seen live.
+
+P2 done: `e95b91c` (tests `cdfce2d`, RED: 3 failing `cwd`/`tab` spawns), Risk: item 1, suite green:
+714 tests, 713 pass, 0 fail, 1 skipped (pre-existing `E10 open`), 17.8 s, tsc clean.
+Route: delegated (worker `t1nr`); review: the parent read the src diff (79 changed lines).
+Spec amended: S3's name-to-id minting moves to P4; a `cwd:` spawn joins the space's tab.
