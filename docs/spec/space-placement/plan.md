@@ -57,3 +57,9 @@ P2 done: `e95b91c` (tests `cdfce2d`, RED: 3 failing `cwd`/`tab` spawns), Risk: i
 714 tests, 713 pass, 0 fail, 1 skipped (pre-existing `E10 open`), 17.8 s, tsc clean.
 Route: delegated (worker `t1nr`); review: the parent read the src diff (79 changed lines).
 Spec amended: S3's name-to-id minting moves to P4; a `cwd:` spawn joins the space's tab.
+
+P3 done: `a33eba9` (tests `470e14d`, RED: 2 failing round-trips), Risk: item 1, suite green:
+716 tests, 715 pass, 0 fail, 1 skipped (pre-existing `E10 open`), 19.5 s, tsc clean.
+Route: delegated (worker `t1nr`); review: the parent read the src diff (133+/14-).
+Open: old rows carry no recorded space and keep P2's placement (no migration);
+live adoption is P4's.
