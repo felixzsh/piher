@@ -2603,3 +2603,72 @@ test('spawn cwd: an app that does not answer costs the pane, never the spawn (S5
     assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab of the caller\'s either');
   }, { appSpaces: () => null });
 });
+
+test('resume: a relaunched task lands in the recorded space and tab (S7)', async () => {
+  // The app answers with a space that no longer holds a terminal in that directory, so a relaunch
+  // that re-resolved would find nothing: only the record can place this pane.
+  let spaces: AppSpace[] = [{ id: 'sp-repo', tabs: [{ id: 'tb-repo', terminals: ['t-repo'] }] }];
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const subdir = join(env.cwd, 'packages', 'ext');
+    mkdirSync(subdir, { recursive: true });
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const spawned = await runSubagent(
+      env.pi,
+      { description: 'placed once', prompt: PROMPT, cwd: subdir, tab: 'work' },
+      env.cwd,
+    );
+    const taskId = spawned.details?.taskId as string;
+    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp-repo');
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-repo');
+    // The record keeps the placement: the pane's space and tab are a fact about the task, not about
+    // whatever the window says later.
+    await waitFor(() => readTaskRecord(env.cwd, taskId)?.gen.sessionFile != null);
+    const recorded = readTaskRecord(env.cwd, taskId)!;
+    assert.equal(recorded.gen.spaceId, 'sp-repo', 'the space is written down');
+    assert.equal(recorded.gen.tabId, 'tb-repo', 'so is the tab');
+
+    // A restart, and a window whose space holds no terminal in that directory any more.
+    await env.remount!('restart');
+    spaces = [{ id: 'sp-repo', tabs: [] }];
+    env.paneGone = true;
+    const resumed = await runSubagent(env.pi, { action: 'resume', taskId }, env.cwd);
+    assert.match(resumed.content[0]!.text, /resumed subagent/);
+    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp-repo', 'the recorded space, not a lookup');
+    assert.equal(env.spawnLabels[1]!['herdr.tab'], 'tb-repo', 'and the recorded tab');
+  }, { appSpaces: () => spaces, sessionFile: (cwd) => join(cwd, 'sub-session.jsonl') });
+});
+
+test('resume: a space that is gone means no placement, and no error (S7)', async () => {
+  let spaces: AppSpace[] = [{ id: 'sp-repo', tabs: [{ id: 'tb-repo', terminals: ['t-repo'] }] }];
+  let appReads = 0;
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const spawned = await runSubagent(
+      env.pi,
+      { description: 'placed once more', prompt: PROMPT, cwd: env.cwd, tab: 'work' },
+      env.cwd,
+    );
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => readTaskRecord(env.cwd, taskId)?.gen.sessionFile != null);
+    await env.remount!('restart');
+    // The person closed that space: the record still names it, so the relaunch simply opens none.
+    spaces = [];
+    const readsBefore = appReads;
+    env.paneGone = true;
+    const resumed = await runSubagent(env.pi, { action: 'resume', taskId }, env.cwd);
+    assert.match(resumed.content[0]!.text, /resumed subagent/, 'the worker returns with no window');
+    assert.equal(
+      'herdr.space' in env.spawnLabels[1]!, false, 'no placement: never a different space',
+    );
+    assert.equal('herdr.tab' in env.spawnLabels[1]!, false, 'and no tab of anybody\'s');
+    assert.equal(appReads - readsBefore, 1, 'one read that the space is gone, never a retry');
+  }, {
+    appSpaces: () => {
+      appReads += 1;
+      return spaces;
+    },
+    sessionFile: (cwd) => join(cwd, 'sub-session.jsonl'),
+  });
+});
