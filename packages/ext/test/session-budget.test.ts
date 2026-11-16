@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createNoticeBuffer, NOTICE_BODY_BUDGET_BYTES, planNoticeBatch, type NoticeRow } from '../src/index-notices.ts';
+import { createNoticeBuffer, NOTICE_BODY_BUDGET_BYTES, planNoticeBatch, type NoticeRow, type OwedBody } from '../src/index-notices.ts';
 import { mountSubagent } from './test-utils.ts';
 import {
   formatSessionReportBytes,
@@ -155,6 +155,74 @@ test('E6: once the ceiling is spent the debt is abandoned, and the text says why
   assert.equal(plan.bodiesAbandoned, true, 'the ceiling ends the debt instead of queueing it forever');
   assert.equal(plan.bodiesThrough, undefined, 'and no body cursor moves to a seq it did not carry');
   assert.match(plan.text, /session report budget: 32768 B of 32768 B of report text already delivered in this session/);
+});
+
+test('E6: an owed body the room cannot pay is abandoned, not promised to a delivery that never comes', () => {
+  // The live shape: 31969 B of 32768 B spent, 799 B left, and six bodies of 1800–2900 B owed. Every
+  // owed body is bigger than the room, so no delivery could ever bring one of them.
+  const budget: SessionReportBudget = { deliveredBytes: 31969, ceilingBytes: SESSION_REPORT_BUDGET_BYTES };
+  const owed: OwedBody[] = [1800, 2100, 2400, 2600, 2900, 2000].map((size, i) => ({
+    seq: i + 1,
+    id: `w${i + 1}`,
+    text: `w${i + 1}: ` + 'x'.repeat(size - 4),
+  }));
+  const plan = planNoticeBatch(noticesFor(1, 1900), NOTICE_BODY_BUDGET_BYTES, budget, owed)!;
+  assert.equal(plan.inline.length, 0);
+  assert.equal(plan.bodiesThrough, undefined, 'no cursor moves to a body that did not travel');
+  assert.equal(plan.bodiesAbandoned, true, 'the room ends the debt instead of queueing it forever');
+  assert.deepEqual(plan.withheld, ['w1'], 'the row this delivery carries is the one it withheld');
+  assert.doesNotMatch(plan.text, /the next delivery brings/, 'and nothing is promised: no delivery can come');
+  for (const body of owed) {
+    assert.match(plan.text, new RegExp(`action:"output", agentId:"${body.id}"`), `${body.id} names its read once`);
+  }
+  assert.match(plan.text, /action:"output", agentId:"w1"/, 'the row this delivery carries names its read too');
+  assert.match(plan.text, /session report budget: 31969 B of 32768 B/, 'the numbers are stated once');
+
+  // The same state one delivery later: the row travels, the withheld and budget lines do not come back.
+  const again = planNoticeBatch(noticesFor(1, 1900), NOTICE_BODY_BUDGET_BYTES, budget, [], plan.withholding)!;
+  assert.match(again.text, /w1 · fase 1 · settled · 1900 B/, 'the row is the delivery');
+  assert.match(again.text, /action:"output", agentId:"w1"/);
+  assert.doesNotMatch(again.text, /the next delivery brings/);
+  assert.doesNotMatch(again.text, /session report budget/, 'a state that did not change says nothing twice');
+});
+
+test('E6: room enough still inlines the body, byte for byte', () => {
+  const roomy: SessionReportBudget = { deliveredBytes: SESSION_REPORT_BUDGET_BYTES - 2048, ceilingBytes: SESSION_REPORT_BUDGET_BYTES };
+  const only = [{ content: 'Background subagent w1 (fase 1) finished.', row: rowFor(1, 1900) }];
+  const plan = planNoticeBatch(only, NOTICE_BODY_BUDGET_BYTES, roomy, [])!;
+  assert.equal(plan.text, only[0]!.content, 'unchanged, byte for byte');
+  assert.deepEqual(plan.inline, ['w1']);
+  assert.equal(plan.inlineBytes, 1900);
+  assert.equal(plan.bodiesAbandoned, undefined, 'a body the room can pay for is delivered, not abandoned');
+});
+
+test('E6: a session that cannot pay its debt states it once, and then stops printing the two lines', async () => {
+  const sent: string[] = [];
+  let owed: OwedBody[] = [1800, 2100, 2400, 2600, 2900, 2000].map((size, i) => ({
+    seq: i + 1,
+    id: `w${i + 1}`,
+    text: `w${i + 1}: ` + 'x'.repeat(size - 4),
+  }));
+  let deliveredBytes = 31969;
+  const buf = createNoticeBuffer({
+    isBusy: () => false,
+    send: async (content) => { sent.push(content); },
+    sessionBudget: () => ({ deliveredBytes, ceilingBytes: SESSION_REPORT_BUDGET_BYTES }),
+    recordDeliveryBytes: (bytes) => { deliveredBytes += bytes; },
+    owedBodies: async () => owed,
+    // What the ledger does: the body cursor moves to the row cursor, and the debt is gone.
+    onBodiesAbandoned: () => { owed = []; },
+  });
+  // Six turns, each settling one more worker with a body the 799 B left cannot pay for.
+  for (let turn = 9; turn <= 14; turn += 1) {
+    await buf.deliverNotice(`settled w${turn}`, `w${turn}`, null, undefined, rowFor(turn, 1900));
+  }
+  assert.equal(sent.length, 6, 'every delivery carries its row');
+  const budgetLines = sent.filter((text) => /session report budget/.test(text)).length;
+  const promises = sent.filter((text) => /the next delivery brings/.test(text)).length;
+  assert.equal(budgetLines, 1, 'the numbers are stated once, not every turn');
+  assert.equal(promises, 0, 'and no delivery is promised a body the room cannot pay for');
+  assert.deepEqual(owed, [], 'the debt is dropped instead of held for the rest of the session');
 });
 
 test('E6: a lone settlement keeps its text while the session has room, and becomes a pointer after it', () => {

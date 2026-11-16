@@ -73,10 +73,38 @@ export interface NoticeBatchPlan {
   inlineBytes: number;
   /** The last owed seq this delivery carried: the body cursor may advance to it, and no further. */
   bodiesThrough?: number;
-  /** The session ceiling has no room left for report text, so this delivery carried no body and none
-   *  can arrive later in this session. The debt is abandoned (the facts stay, and `output` still reads
-   *  a single report): a debt that can never be paid would hold the cursor and its panes for good. */
+  /** The session has no room left for the report text it owes — none at all, or not enough for a body
+   *  that is owed — so nothing more can arrive in it. The debt is abandoned (the facts stay, and
+   *  `output` still reads a single report): a debt that can never be paid would hold the cursor and
+   *  its panes for good. */
   bodiesAbandoned?: true;
+  /** What this delivery says about the report text it could not carry. The buffer passes the last one
+   *  back in, so a delivery that repeats it adds no line. */
+  withholding: WithholdingState;
+}
+
+/** What a delivery says about the report text it could not carry: the bodies a later delivery still
+ *  owes, whether the session ceiling is why, and which bodies it has already declared abandoned. A
+ *  delivery whose state is the previous delivery's has nothing to add, so it adds no line. */
+export interface WithholdingState {
+  /** Sorted ids a later delivery still owes — the promise line's content. An abandoned body is not
+   *  promised, so it is not here: it is not waiting for anything. */
+  promised: string[];
+  /** True when the session ceiling, not the per-delivery budget, is why nothing travelled. */
+  sessionShaped: boolean;
+  /** Sorted ids already declared abandoned. Memory, not a line: a body's row named the read once, and
+   *  the delivery that finally drops its fact must not name it again. */
+  declared: string[];
+}
+
+/** A delivery that owes nothing and withholds nothing: what a lone settlement leaves behind. */
+const NOTHING_HELD: WithholdingState = { promised: [], sessionShaped: false, declared: [] };
+
+/** Whether two deliveries say the same thing about withheld text. `declared` is memory, not a line. */
+function sameWithholding(a: WithholdingState, b: WithholdingState): boolean {
+  return a.sessionShaped === b.sessionShaped
+    && a.promised.length === b.promised.length
+    && a.promised.every((id, i) => id === b.promised[i]);
 }
 
 /** One call that reads a report whose body is not in the delivery. The address is the pane id, so
@@ -89,7 +117,8 @@ export function reportPointer(id: string, indent = '  '): string {
 export type { OwedBody };
 
 /** How a delivery that could not carry every body answers for them. It names no call, because there
- *  is nothing to call: the next delivery brings them (S27/S28). The count is the promise. */
+ *  is nothing to call: the next delivery brings them (S27/S28). The count is the promise — so it is
+ *  only said of a body a later delivery can still pay for. */
 export function pendingBodiesLine(withheld: readonly string[]): string {
   const n = withheld.length;
   return `${n} report${n === 1 ? ' body' : ' bodies'} withheld above: the next delivery brings`
@@ -99,6 +128,13 @@ export function pendingBodiesLine(withheld: readonly string[]): string {
 /** One owed body as its own block: the row already went out, so this only has to say whose text it is. */
 function formatOwedBody(body: OwedBody): string {
   return `${body.id} · report sent earlier\n${body.text}`;
+}
+
+/** One owed body this session can never pay for: its row went out long ago, so this names whose report
+ *  it was and the one call that still reads it, and promises nothing — there is no delivery left. */
+function formatAbandonedBody(body: OwedBody): string {
+  return `${body.id} · report sent earlier, not delivered: this session has no room left for report`
+    + ` text\n${reportPointer(body.id, '')}`;
 }
 
 /** How a batch describes one row: identity first, then what the delivery did with its report. A row
@@ -117,12 +153,18 @@ export function formatNoticeRow(row: NoticeRow): string {
  *  First-fit would fill the remaining space with a smaller later body, and then the body cursor could
  *  not be a prefix — an earlier body would still be owed below a later one already delivered. Bodies
  *  owed from earlier deliveries go first, because they are older and must not be starved by a stream
- *  of new settlements. */
+ *  of new settlements.
+ *
+ *  The room a session has left only shrinks, so a body bigger than it can never arrive: it is declared
+ *  abandoned — its own row names the read — instead of being promised to a delivery that cannot come,
+ *  and a debt the room cannot pay is dropped rather than held. `previous` is what the last delivery
+ *  said about withheld text: a delivery that would only repeat it adds no line. */
 export function planNoticeBatch(
   notices: readonly NoticeDelivery[],
   bodyBudget: number = NOTICE_BODY_BUDGET_BYTES,
   session?: SessionReportBudget | null,
   owed: readonly OwedBody[] = [],
+  previous?: WithholdingState | null,
 ): NoticeBatchPlan | null {
   if (notices.length === 0 && owed.length === 0) return null;
   const inline: string[] = [];
@@ -138,26 +180,39 @@ export function planNoticeBatch(
     // would silence the rest of the session's settlements.
     if (row?.body != null && session != null && bytes > remainingReportBytes(session)) {
       withheld.push(row.id);
-      const text = [formatNoticeRow(row), reportPointer(row.id), sessionBudgetLine(session)].join('\n');
-      return { text, inline, withheld, inlineBytes: 0 };
+      // One body bigger than the whole room left can never arrive, so this is not a withheld body but
+      // an abandoned one: the row keeps its identity, the read is named, and nothing is promised.
+      const state: WithholdingState = { promised: [], sessionShaped: true, declared: [row.id] };
+      const repeats = previous != null && sameWithholding(state, previous);
+      const text = repeats
+        ? [formatNoticeRow(row), reportPointer(row.id)].join('\n')
+        : [formatNoticeRow(row), reportPointer(row.id), sessionBudgetLine(session)].join('\n');
+      return { text, inline, withheld, inlineBytes: 0, withholding: state, bodiesAbandoned: true };
     }
     if (row?.body != null) inline.push(row.id);
-    return { text: lone.content, inline, withheld, inlineBytes: bytes };
+    return { text: lone.content, inline, withheld, inlineBytes: bytes, withholding: NOTHING_HELD };
   }
   // The stricter of the two ceilings: a delivery never gets more than its own budget, and never more
   // than the session has left.
   const remaining = session == null ? Number.POSITIVE_INFINITY : remainingReportBytes(session);
   const allowance = Math.min(bodyBudget, remaining);
+  /** The room a session has left only shrinks, so a body bigger than it can never arrive. */
+  const unpayable = (bytes: number): boolean => bytes > remaining;
   let spent = 0;
   /** Once a body fails to fit, every later body waits: the cursor is a prefix, not a set. */
   let sealed = false;
   let bodiesThrough: number | undefined;
-  // No room left for the whole session: nothing is owed that could ever be delivered, so the debt is
-  // abandoned with a line that says why. The rows carry the facts; `output` reads a report on demand.
-  const abandoned = remaining <= 0;
-  for (const body of owed) {
-    if (abandoned) break;
-    const bytes = Buffer.byteLength(body.text, 'utf8');
+  const owedBytes = owed.map((body) => Buffer.byteLength(body.text, 'utf8'));
+  // A debt the room can never pay — none left at all, or not enough for a body that is owed — is the
+  // same situation, and both end the debt instead of holding a delivery that can never come.
+  const abandonedOwed = remaining <= 0 || owedBytes.some(unpayable);
+  /** Bodies declared abandoned by this delivery: named with the one call that reads them, and never
+   *  promised. `declared` is the memory that keeps a body's declaration to one. */
+  const abandoned: string[] = [];
+  const alreadyDeclared = new Set(previous?.declared ?? []);
+  for (const [i, body] of owed.entries()) {
+    if (abandonedOwed) break;
+    const bytes = owedBytes[i] as number;
     if (spent + bytes > allowance) {
       sealed = true;
       break;
@@ -166,7 +221,15 @@ export function planNoticeBatch(
     blocks.push(formatOwedBody(body));
     bodiesThrough = body.seq;
   }
-  if (abandoned) sealed = true;
+  if (abandonedOwed) {
+    sealed = true;
+    for (const body of owed) {
+      // Its row already named the read: declaring it a second time is the noise, not the news.
+      if (alreadyDeclared.has(body.id)) continue;
+      blocks.push(formatAbandonedBody(body));
+      abandoned.push(body.id);
+    }
+  }
   for (const notice of notices) {
     const row = notice.row;
     // A notice with no row (a pane-closed or blind-watch warning) is one line of identity already.
@@ -184,6 +247,12 @@ export function planNoticeBatch(
       } else {
         sealed = true;
         withheld.push(row.id);
+        // A body the room cannot pay for is not withheld, it is declared: its own row names the read,
+        // and no later delivery is promised something this one already knows cannot come.
+        if (abandonedOwed || unpayable(bytes)) {
+          abandoned.push(row.id);
+          lines.push(reportPointer(row.id));
+        }
       }
     } else {
       // No body in this row: name the read that gets what the worker did, whatever the ending was.
@@ -192,17 +261,33 @@ export function planNoticeBatch(
     if (row.note !== undefined) lines.push(row.note);
     blocks.push(lines.join('\n'));
   }
-  if (withheld.length > 0) blocks.push(pendingBodiesLine(withheld));
+  /** Only a body a later delivery can still pay for is promised, and the promise is the count. */
+  const promised = withheld.filter((id) => !abandoned.includes(id)).sort();
+  const state: WithholdingState = {
+    promised,
+    sessionShaped: session != null && allowance < bodyBudget,
+    // An id is kept only while it can still come back as a debt; a batch body can, one still owed can.
+    declared: [...new Set([
+      ...abandoned,
+      ...(previous?.declared ?? []).filter((id) => owed.some((body) => body.id === id)),
+    ])].sort(),
+  };
+  // The same state twice is not news. A delivery that carries no report and says what the last one
+  // said adds no withheld line and no budget line — the rows and the pointers are the whole message.
+  const repeats = previous != null && sameWithholding(state, previous)
+    && inline.length === 0 && bodiesThrough === undefined;
+  if (promised.length > 0 && !repeats) blocks.push(pendingBodiesLine(promised));
   // E6: when the session ceiling — not the per-delivery budget — shaped this delivery, the delivery
   // says so with its own numbers. Under the ceiling the text is byte for byte what it always was.
-  if (session != null && allowance < bodyBudget) blocks.push(sessionBudgetLine(session));
+  if (state.sessionShaped && !repeats) blocks.push(sessionBudgetLine(session as SessionReportBudget));
   return {
     text: blocks.join('\n\n'),
     inline,
     withheld,
     inlineBytes: spent,
+    withholding: state,
     ...(bodiesThrough === undefined ? {} : { bodiesThrough }),
-    ...(abandoned ? { bodiesAbandoned: true as const } : {}),
+    ...(abandonedOwed ? { bodiesAbandoned: true as const } : {}),
   };
 }
 
@@ -285,11 +370,17 @@ export function createNoticeBuffer(opts: {
       return [];
     }
   };
-  const trackOwed = (owed: readonly OwedBody[], through: number | undefined, withheld: readonly string[]): void => {
+  /** What the last delivery said about the report text it could not carry. A delivery that would say
+   *  the same thing again adds no line, so a session that spent its room once stops repeating itself. */
+  let said: WithholdingState | null = null;
+  const trackOwed = (owed: readonly OwedBody[], plan: NoticeBatchPlan | null): void => {
     owedPaneIds.clear();
+    // Nothing is owed behind an abandoned debt: its panes are reaped with it.
+    if (plan?.bodiesAbandoned) return;
+    const through = plan?.bodiesThrough;
     for (const body of owed) if (through === undefined || body.seq > through) owedPaneIds.add(body.id);
     // A body this delivery withheld is owed from now on, whether or not the ledger already says so.
-    for (const id of withheld) owedPaneIds.add(id);
+    for (const id of plan?.withheld ?? []) owedPaneIds.add(id);
   };
   const settleBodies = (plan: NoticeBatchPlan | null): void => {
     if (plan?.bodiesAbandoned) {
@@ -342,7 +433,7 @@ export function createNoticeBuffer(opts: {
       // was, and over it the plan is the row and the pointer that say why (E6). A body owed from an
       // earlier delivery rides first, so a stream of settlements cannot starve it.
       const owed = await readOwed();
-      const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, sessionOf(), owed);
+      const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, sessionOf(), owed, said);
       const text = plan?.text ?? content;
       const keepsCard = text === content && owed.length === 0 ? card ?? undefined : undefined;
       let accepted: boolean | void;
@@ -362,7 +453,9 @@ export function createNoticeBuffer(opts: {
       if (content !== '' && paneId !== undefined) pendingPaneIds.delete(paneId);
       acceptAll([notice]);
       settleBodies(plan);
-      trackOwed(owed, plan?.bodiesThrough, plan?.withheld ?? []);
+      trackOwed(owed, plan);
+      // Only a delivery pi took may be remembered: a notice still in RAM has said nothing yet.
+      if (plan) said = plan.withholding;
       recordBytes(plan?.inlineBytes ?? 0);
     },
     noticePending: () => {
@@ -394,6 +487,7 @@ export function createNoticeBuffer(opts: {
         bodyBudget,
         sessionOf(),
         owed,
+        said,
       );
       if (plan && plan.text !== '') {
         let accepted: boolean | void;
@@ -423,16 +517,20 @@ export function createNoticeBuffer(opts: {
           // Both cursors move inside the same step, and only for what pi took: a crash between them
           // would otherwise re-deliver a row whose body was already paid for (or the reverse).
           settleBodies(plan);
-          trackOwed(owed, plan?.bodiesThrough, plan?.withheld ?? []);
+          trackOwed(owed, plan);
         } finally {
           batch?.end();
         }
         // E6: what pi took is what the session has carried. Recorded after acceptance, like the
         // cursor, so a refused send or a notice still in RAM adds nothing.
         recordBytes(plan.inlineBytes);
+        said = plan.withholding;
       } else {
-        // Nothing was sent: every body that was owed is still owed.
-        trackOwed(owed, undefined, []);
+        // Nothing was sent, so every body that was owed is still owed — but a debt this plan abandons
+        // is dropped from the ledger here: it needs no message to end, and holding it would keep a
+        // cursor and its panes for a delivery that never comes.
+        settleBodies(plan);
+        trackOwed(owed, null);
       }    },
   };
 }
