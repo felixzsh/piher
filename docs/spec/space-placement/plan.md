@@ -70,3 +70,15 @@ rule. Rerun in a fresh session on this checkout: spawn one worker per repo with 
 `tab`, then read `hc get <pane> --json`: `herdr.space` must be the repo's own space, and the root's
 space must hold no new pane. Six leads (panes t1ny,t1p0,t1nz,t1p1,t1p2,t1p3) already orient
 themselves; their summaries double as the multi-repo map when they settle.
+
+P4 done: live run after `/reload` at `1b41912`, Risk: none (live acceptance only, no code changed by
+the run). Four spawns, each label read with `hc get <pane> --json`:
+- worker `cwd:` herdr-core, no tab -> `herdr.space` = herdr-core's own space `sp650ef6…`
+- worker `cwd:` gentle-shell, `tab: p4` -> gentle-shell's space `sp6d7ad3…`
+- worker `cwd:` pi-herdr-agents, `tab: p4` -> pi-herdr-agents' space `spbd3475…` (same name, other
+  space, no collision)
+- explorer `cwd:` herdr-app, no tab -> no `herdr.space`, no `herdr.tab` (one-shot opens no pane)
+And the root's space kept its 3 tabs: no pane of the run landed in it.
+Not exercised: a lead spawning its workers (the tab join is asserted by tests, not seen live), a run
+with the app closed, and the S2 corner where a `cwd:` is shallower than the space's terminal.
+Deviation: six repos, not seven — `probe-shell` is `/tmp` and carries no lead.
