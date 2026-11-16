@@ -436,6 +436,9 @@ export interface Spawner {
       cwdSpace?: AppPlacement | null;
       /** S5: the caller named a `cwd`, so no resolved space means no placement — never a fallback. */
       cwdNamed?: boolean;
+      /** S7: the placement the task recorded when it was created. A revive reuses it as it is — no
+       *  lookup by directory, and a space that is gone means no placement, never a different one. */
+      recorded?: { spaceId: string; tabId: string } | null;
       visible: boolean;
       /** The task the terminal is made for: written as its `piher.task` label, which is what makes the
        *  address identifiable later (spec S18/S26). */
@@ -445,7 +448,7 @@ export interface Spawner {
     /** Overrides on this process's env; `undefined` removes a key instead of leaving it inherited. */
     envOver: Record<string, string | undefined>,
     argv: readonly string[],
-  ): Promise<{ tabId: string; paneId: string; tabName: string }>;
+  ): Promise<{ spaceId: string; tabId: string; paneId: string; tabName: string }>;
   /** S1/S2: the space a spawn in `cwd` belongs to, and the tab it joins there; null when the app does
    *  not answer or owns no such directory (S5), and null when this host has no app at all. */
   spaceOfCwd(cwd: string): Promise<AppPlacement | null>;
@@ -652,6 +655,9 @@ export function createSpawner(h: SpawnerHost): Spawner {
       /** S5: the caller named a `cwd`, so a space that resolved to nothing means no placement at all
        *  — never the caller's own space as a fallback. */
       cwdNamed?: boolean;
+      /** S7: the placement the task recorded at creation. Reused as it is — no lookup by directory,
+       *  and a space that is gone means no placement rather than a different one. */
+      recorded?: { spaceId: string; tabId: string } | null;
       /** Only an explicit `tab`, with no `cwd` to resolve, puts the worker in this master's space. */
       visible: boolean;
       /** The task this terminal is made for, written as its `piher.task` label (spec S18/S26). */
@@ -661,7 +667,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
     /** Overrides on this process's env; `undefined` removes a key instead of leaving it inherited. */
     envOver: Record<string, string | undefined>,
     argv: readonly string[],
-  ): Promise<{ tabId: string; paneId: string; tabName: string }> {
+  ): Promise<{ spaceId: string; tabId: string; paneId: string; tabName: string }> {
     const plan = planTabPlacement({
       desiredTab: placement.desiredTab,
       description: placement.description,
@@ -673,22 +679,27 @@ export function createSpawner(h: SpawnerHost): Spawner {
     // `cwd` space answers from the app's own listing, which already carries its tabs (S3).
     const space = placement.spaceId
       ? { spaceId: placement.spaceId, tabId: await tabInSpace(placement.spaceId) }
-      : placement.cwdSpace
-        ? {
-          spaceId: placement.cwdSpace.spaceId,
-          // A named tab joins the one a sibling already sits in; the first pane of a space finds
-          // nothing to read and takes the tab the app lists for it.
-          tabId: (placement.visible ? await tabInSpace(placement.cwdSpace.spaceId) : '')
-            || placement.cwdSpace.tabId,
-        }
-        : null;
+      : placement.recorded
+        ? await recordedPlacement(placement.recorded)
+        : placement.cwdSpace
+          ? {
+            spaceId: placement.cwdSpace.spaceId,
+            // A named tab joins the one a sibling already sits in; the first pane of a space finds
+            // nothing to read and takes the tab the app lists for it.
+            tabId: (placement.visible ? await tabInSpace(placement.cwdSpace.spaceId) : '')
+              || placement.cwdSpace.tabId,
+          }
+          : null;
+    // S5/S7: a spawn whose placement was already decided — by a directory it named, or by the space
+    // its task recorded — never falls back to the caller's space when that placement is gone.
+    const decided = placement.cwdNamed || placement.recorded != null;
     const labels = space
       ? {
         ...withoutPlacement(placementLabels),
         'herdr.space': space.spaceId,
         ...(space.tabId ? { 'herdr.tab': space.tabId } : {}),
       }
-      : placement.visible && !placement.cwdNamed
+      : placement.visible && !decided
         ? plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels
         : withoutPlacement(placementLabels);
     const terminal = await h.client.run({
@@ -700,13 +711,31 @@ export function createSpawner(h: SpawnerHost): Spawner {
       labels: { ...labels, [TASK_LABEL]: placement.taskId },
       noNotify: true,
     });
-    if (space) return { tabId: space.tabId, paneId: terminal.id, tabName: '' };
-    if (!placement.visible || placement.cwdNamed) return { tabId: '', paneId: terminal.id, tabName: '' };
+    if (space) return { spaceId: space.spaceId, tabId: space.tabId, paneId: terminal.id, tabName: '' };
+    if (!placement.visible || decided) return { spaceId: '', tabId: '', paneId: terminal.id, tabName: '' };
     return {
+      spaceId: '',
       tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
       paneId: terminal.id,
       tabName: plan.tabName,
     };
+  }
+
+  /** S7: the placement a task recorded, if that space still exists. A space the person closed means
+   *  no placement — never a different space, and never a lookup by directory: the record is the fact,
+   *  and the one read here only asks whether it is still there.
+   */
+  async function recordedPlacement(
+    recorded: { spaceId: string; tabId: string },
+  ): Promise<{ spaceId: string; tabId: string } | null> {
+    if (!h.appSpaces) return null;
+    try {
+      const spaces = await h.appSpaces.list();
+      if (!spaces?.some((space) => space.id === recorded.spaceId)) return null;
+      return recorded;
+    } catch {
+      return null;
+    }
   }
 
   /** S1/S2/S5: the space of a directory, as the app and the core agree on it — the app's spaces
@@ -1039,6 +1068,8 @@ export function createSpawnAction(h: SpawnActionHost) {
         gen: {
           paneId,
           slug,
+          // S7: the placement is written with the task, so a revive lands where the pane did.
+          spaceId: spawned.spaceId,
           tabId: spawned.tabId,
           tabName: spawned.tabName,
           sessionFile: null,

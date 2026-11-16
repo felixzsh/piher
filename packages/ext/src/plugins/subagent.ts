@@ -907,6 +907,15 @@ export default function subagentPlugin(ctx: Context): void {
         // worker reappears in a different workspace than the one its checkout lives in.
         zone: entry.worktree ? { zone: 'worktree', tabName: basename(entry.worktree.path) } : undefined,
         spaceId: entry.worktree ? checkoutSpaceId(entry.worktree.path) : null,
+        // S7: anything else goes back to the space and tab its own record names, as recorded facts —
+        // never resolved again, and never a different space when that one is gone. A row written
+        // before the field existed records none, and keeps the placement it always had.
+        recorded: !entry.worktree && (entry.gen.spaceId || latest.gen.spaceId)
+          ? {
+            spaceId: entry.gen.spaceId || latest.gen.spaceId,
+            tabId: entry.gen.tabId || latest.gen.tabId,
+          }
+          : null,
         taskId: entry.taskId,
       },
       entry.cwd,
@@ -940,6 +949,7 @@ export default function subagentPlugin(ctx: Context): void {
     const previousPaneId = entry.gen.paneId;
     Object.assign(entry.gen, {
       paneId: spawned.paneId,
+      spaceId: spawned.spaceId,
       tabId: spawned.tabId,
       tabName: spawned.tabName,
       sessionFile: resumeFile,

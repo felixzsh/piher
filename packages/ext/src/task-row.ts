@@ -66,6 +66,10 @@ export type SubtreeAccount = ({ kind: 'counted' } & SubtreeCounts) | { kind: 'un
 export interface TaskGeneration {
   paneId: string;
   slug: string;
+  /** S7: the app space the pane landed in, and the tab inside it — the placement the spawn resolved,
+   *  reused as it is by a revive instead of being resolved again. Empty when the spawn placed no
+   *  pane (`herdr.space` is the app's, so a row written before it existed carries none). */
+  spaceId: string;
   tabId: string;
   tabName: string;
   /** The worker's transcript: resume needs it to exist. */
@@ -332,6 +336,7 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     gen: {
       paneId: asString(gen.paneId),
       slug: asString(gen.slug),
+      spaceId: asString(gen.spaceId),
       tabId: asString(gen.tabId),
       tabName: asString(gen.tabName),
       sessionFile: typeof gen.sessionFile === 'string' ? gen.sessionFile : null,

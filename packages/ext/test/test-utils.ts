@@ -317,6 +317,8 @@ export type TaskSeed = Partial<Omit<TaskRow, 'gen' | 'lifecycle' | 'closedAt'>> 
   closedAt?: number | null;
   paneId?: string;
   slug?: string;
+  /** S7: the recorded placement; tests that care about it say so, the rest place nothing. */
+  spaceId?: string;
   tabId?: string;
   tabName?: string;
   sessionFile?: string | null;
@@ -332,6 +334,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
   const {
     paneId = 't2',
     slug = '',
+    spaceId = '',
     tabId = 'tb0',
     tabName = 'main',
     sessionFile = null,
@@ -359,6 +362,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
     gen: {
       paneId,
       slug,
+      spaceId,
       tabId,
       tabName,
       sessionFile,
