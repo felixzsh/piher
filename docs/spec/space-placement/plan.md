@@ -1,0 +1,44 @@
+# Plan — a child's pane belongs to its repo's space
+
+spec: `docs/spec/space-placement/spec.md` · contracts it amends: the `spawn` input row of
+`docs/spec/contracts.md` (what `tab` now scopes to) · decision to add at acceptance: D121 in
+`docs/decisions.md` (the rule and the reason the old `visible: tab != null` gate died) · untouched:
+`docs/spec/hc-native/spec.md`, `docs/spec/delegation-depth/spec.md`
+
+base: `master` @ `9aa4202` · push: **no** · parallel: **no** (one checkout, phases sequential) ·
+red-at-end: **not allowed** (a phase that leaves the suite red is not accepted)
+
+Delivery policy is the one already agreed for this repository's work: base `master`, no push, no
+parallel phases, every boundary green. Nothing here is provisional; `spec-loop` starts from this
+file alone.
+
+checks (once, run at every phase boundary):
+
+```sh
+cd packages/ext && npm test     # tsc --noEmit + the whole suite (240 s timeout inside the script)
+```
+
+## Non-goals
+
+- Arranging, renaming or closing the person's spaces (see the spec's non-goals).
+- A pane policy knob, a config key, or a new tool argument. The lifecycle rule is the policy.
+- Touching the workspace mod in `~/.config/herdr-app`: it already files a space into the workspace
+  that owns its repo, and this work only feeds it the right space id.
+
+## Unknowns
+
+U1. Does the app adopt an unknown **tab** id by creating the tab, as it does for an unknown space?
+    → **resolved before P1** by reading the app's own source (`window.rs:2304`, `adopt`): yes, it
+    makes an unknown space or tab under the label's id, unnamed, and splits into an existing tab.
+    Placement is label-only, so P2 carries no app call and S6's write clause is superseded.
+
+## Phases
+
+| Phase | Outcome (one line) | Acceptance (can fail) | TDD | blocked_by |
+| --- | --- | --- | --- | --- |
+| P1 | A spawn with `cwd:` in a repo that has a space names that space, so the pane appears there; one-shot roles still open none | a unit test resolves the space id from a spaces+terminals fixture, the tiebreak included, and a fake-core spawn asserts `herdr.space` on the terminal; a one-shot spawn with no `tab` asserts no placement label | on · `cd packages/ext && npm test` | none |
+| P2 | `tab` names a tab of the resolved space and a second spawn joins it, by labels alone; no space or no app means no placement and a successful spawn | two spawned terminals carry the same `herdr.tab` inside the repo's space; with the app refusing, both spawns still succeed and carry no placement label | on · `cd packages/ext && npm test` | P1 |
+| P3 | `resume` and revive land in the recorded space and tab; a space that is gone means no placement | a record round-trip asserts the same space and tab after a restart, and a deleted space asserts no placement and no error | on · `cd packages/ext && npm test` | P1 |
+| P4 | The matrices from the spec's `done when`, on the seven repos of one workspace | seven leads, seven spaces, zero panes in the root's space, one lead's workers in its tab, one explorer with no pane, and a closed-app run that still spawns | off · live acceptance, no runnable test | P2, P3 |
+
+## Log
