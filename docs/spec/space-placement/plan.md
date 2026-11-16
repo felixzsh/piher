@@ -63,3 +63,10 @@ P3 done: `a33eba9` (tests `470e14d`, RED: 2 failing round-trips), Risk: item 1, 
 Route: delegated (worker `t1nr`); review: the parent read the src diff (133+/14-).
 Open: old rows carry no recorded space and keep P2's placement (no migration);
 live adoption is P4's.
+
+P4 BLOCKED, not accepted: this live session loaded the extension before P1, and piher does
+not hot-reload it — a `cwd:`+`tab:` probe landed in the caller's space (`tbpiher-probe`), the old
+rule. Rerun in a fresh session on this checkout: spawn one worker per repo with `cwd:` and no
+`tab`, then read `hc get <pane> --json`: `herdr.space` must be the repo's own space, and the root's
+space must hold no new pane. Six leads (panes t1ny,t1p0,t1nz,t1p1,t1p2,t1p3) already orient
+themselves; their summaries double as the multi-repo map when they settle.
