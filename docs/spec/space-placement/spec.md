@@ -43,6 +43,10 @@ them, otherwise the lowest space id, so a repeated spawn never alternates betwee
 there; every later pane with the same name joins it. A spawn with no `tab` joins the tab the space
 already has, which is what a checkout does today.
 
+*(Amended during P2: a `cwd:` spawn does not mint a tab id from the name. The first pane takes
+the tab the space already has, and a later spawn joins the tab a sibling sits in, read back from
+the core. Minting one id per (space, name) is P4's, proven live with two repos.)*
+
 ## S4 — lifecycle gates the pane, not the role name
 
 A **persistent** role (`lead`, `worker`, and anything whose manifest does not say `one-shot`)
