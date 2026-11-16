@@ -2494,8 +2494,8 @@ test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async 
       }),
     );
     env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
-    // A process that exits right after its report leaves no pane: its resolved space is no reason to
-    // open one, and the spawn is still a success.
+    // A process that exits right after its report leaves no pane: its resolved space is no reason
+    // to open one, and the spawn is still a success.
     const quiet = await runSubagent(
       env.pi,
       { description: 'sweep once', prompt: PROMPT, role: 'sweeper', cwd: env.cwd },
@@ -2504,7 +2504,8 @@ test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async 
     assert.match(quiet.content[0]!.text, /one-shot/);
     assert.equal('herdr.space' in env.spawnLabels[0]!, false, 'no space label for a one-shot');
     assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab label either');
-    // Naming a tab is still what asks for a pane: that placement is today's, unchanged until P2.
+    // Naming a tab is what asks a one-shot for a pane, and from P2 that pane lives in the space its
+    // cwd names — the caller's space is only for a spawn that resolves no directory at all.
     await runSubagent(
       env.pi,
       {
@@ -2512,9 +2513,79 @@ test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async 
       },
       env.cwd,
     );
-    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp0', 'the caller\'s own space, as before');
-    assert.notEqual(env.spawnLabels[1]!['herdr.tab'], 'tb-repo', 'never the resolved space\'s tab');
+    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp-repo', 'the space its cwd names');
+    assert.equal(env.spawnLabels[1]!['herdr.tab'], 'tb-repo', 'in the tab that space already has');
   }, { appSpaces: repoSpace, paneSeq: true });
+});
+
+test('spawn cwd+tab: the space decides, and the next spawn joins its tab (S1/S3)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const subdir = join(env.cwd, 'packages', 'ext');
+    mkdirSync(subdir, { recursive: true });
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const first = await runSubagent(
+      env.pi,
+      { description: 'repo work', prompt: PROMPT, cwd: subdir, tab: 'work' },
+      env.cwd,
+    );
+    assert.match(first.content[0]!.text, /^started subagent/);
+    // A named tab does not pull the pane into the caller's space: the directory decides, and the
+    // tab is one that space already has.
+    assert.equal(
+      env.spawnLabels[0]!['herdr.space'], 'sp-repo', 'the directory\'s space, not the caller\'s',
+    );
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-repo', 'the tab that space already has');
+    // The app adopts that pane into its tab and writes the tab id back onto the terminal, which is
+    // where the next spawn reads it: a live sibling outranks the app's own listing.
+    env.terminals.push(terminalInfo({
+      id: 't-adopted', cwd: subdir, labels: { 'herdr.space': 'sp-repo', 'herdr.tab': 'tb-two' },
+    }));
+    const second = await runSubagent(
+      env.pi,
+      { description: 'repo work again', prompt: PROMPT, cwd: subdir, tab: 'work' },
+      env.cwd,
+    );
+    const third = await runSubagent(
+      env.pi,
+      { description: 'repo work once more', prompt: PROMPT, cwd: subdir, tab: 'work' },
+      env.cwd,
+    );
+    assert.match(second.content[0]!.text, /^started subagent/);
+    assert.match(third.content[0]!.text, /^started subagent/);
+    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp-repo');
+    assert.equal(env.spawnLabels[2]!['herdr.space'], 'sp-repo');
+    assert.equal(env.spawnLabels[1]!['herdr.tab'], 'tb-two', 'the tab the space has, read back');
+    assert.equal(env.spawnLabels[2]!['herdr.tab'], 'tb-two', 'repeats join, never alternate');
+  }, { appSpaces: repoSpace, paneSeq: true });
+});
+
+test('spawn cwd+tab: no app means no placement, and the spawn still succeeds (S5)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    const result = await runSubagent(
+      env.pi,
+      { description: 'no window', prompt: PROMPT, cwd: env.cwd, tab: 'work' },
+      env.cwd,
+    );
+    assert.match(result.content[0]!.text, /^started subagent/, 'the spawn succeeds with no window');
+    assert.equal(
+      'herdr.space' in env.spawnLabels[0]!, false, 'never the caller\'s space as a fallback',
+    );
+    assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'no tab either');
+  }, { appSpaces: () => null });
+});
+
+test('spawn tab without cwd: the caller\'s own space, as it always was (S8)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    await runSubagent(env.pi, { description: 'beside me', prompt: PROMPT, tab: 'review' }, env.cwd);
+    // A tab with no directory to resolve it keeps today's placement: the caller's space, which is
+    // what the root uses to put a worker beside itself.
+    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp0', 'the caller\'s own space');
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tbpiher-review', 'and a tab named inside it');
+  }, { appSpaces: repoSpace });
 });
 
 test('spawn cwd: an app that does not answer costs the pane, never the spawn (S5/S6)', async () => {
