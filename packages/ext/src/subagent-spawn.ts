@@ -14,6 +14,7 @@ import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationC
 import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
+import { resolveAppPlacement, type AppPlacement, type AppSpaces } from './space-placement.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
 import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
@@ -400,6 +401,8 @@ interface SpawnerHost {
   env: CoreEnv | null;
   runtime: { nodePath: string; cliPath: string; extPath: string };
   git: GitIo;
+  /** S6: the app's space list. Absent means this host has no app, so a spawn names no space. */
+  appSpaces?: AppSpaces;
   /** Test override. Production reads `runtimePolicy.readinessTimeoutMs`. */
   readinessTimeoutMs?: number;
 }
@@ -429,6 +432,8 @@ export interface Spawner {
       description: string;
       zone?: WorktreeZone;
       spaceId?: string | null;
+      /** S2: the space the child's own cwd belongs to, when the caller asked for none by name. */
+      cwdSpace?: AppPlacement | null;
       visible: boolean;
       /** The task the terminal is made for: written as its `piher.task` label, which is what makes the
        *  address identifiable later (spec S18/S26). */
@@ -439,6 +444,9 @@ export interface Spawner {
     envOver: Record<string, string | undefined>,
     argv: readonly string[],
   ): Promise<{ tabId: string; paneId: string; tabName: string }>;
+  /** S1/S2: the space a spawn in `cwd` belongs to, and the tab it joins there; null when the app does
+   *  not answer or owns no such directory (S5), and null when this host has no app at all. */
+  spaceOfCwd(cwd: string): Promise<AppPlacement | null>;
   launchParts(resumeFile?: string | null, roleModel?: string | null, roleThinking?: string | null, approve?: boolean): string[];
   approveFor(cwd: string, masterCwd: string): Promise<boolean>;
   /** Wait for the core to say the worker's agent is up and idle (never a ping on a private socket),
@@ -627,10 +635,10 @@ export function createSpawner(h: SpawnerHost): Spawner {
    * terminals and nests pane-less children under their parent (`mods/agents/main.js:176`), with
    * `peek` to watch one on demand. A pane beside the master was noise nobody asked for.
    *
-   * Two cases do ask for a pane: a worker in its own checkout names the checkout's `herdr.space`
-   * (the app's worktree button), and an explicit `tab` joins a tab of this master's space. A second
-   * worker on that same checkout also joins the tab the app made there, so a worker and its reviewer
-   * sit in one tab instead of two.
+   * Three cases do ask for a pane: a worker in its own checkout names the checkout's `herdr.space`
+   * (the app's worktree button), a spawn whose `cwd` resolves to a space names that space and joins
+   * the tab it already has (S1/S2), and an explicit `tab` joins a tab of this master's space. Two
+   * workers on the same checkout or in the same space share one tab instead of making two.
    */
   async function spawnPaneInTaskTab(
     placement: {
@@ -638,6 +646,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
       description: string;
       zone?: WorktreeZone;
       spaceId?: string | null;
+      cwdSpace?: AppPlacement | null;
       /** Only an explicit `tab` puts the worker in this master's space. */
       visible: boolean;
       /** The task this terminal is made for, written as its `piher.task` label (spec S18/S26). */
@@ -656,12 +665,15 @@ export function createSpawner(h: SpawnerHost): Spawner {
     const placementLabels = await h.client.placementLabels();
     // A second worker on the same checkout joins the tab the app already made in its space, so a
     // worker and the reviewer that reads it sit side by side instead of in two tabs of one space.
-    const checkoutTab = placement.spaceId ? await tabInCheckoutSpace(placement.spaceId) : '';
-    const labels = placement.spaceId
+    // The space of a `cwd` brings its tab with it: the app listed it, so nothing has to be read back.
+    const space = placement.spaceId
+      ? { spaceId: placement.spaceId, tabId: await tabInCheckoutSpace(placement.spaceId) }
+      : placement.cwdSpace ?? null;
+    const labels = space
       ? {
         ...withoutPlacement(placementLabels),
-        'herdr.space': placement.spaceId,
-        ...(checkoutTab ? { 'herdr.tab': checkoutTab } : {}),
+        'herdr.space': space.spaceId,
+        ...(space.tabId ? { 'herdr.tab': space.tabId } : {}),
       }
       : !placement.visible
         ? withoutPlacement(placementLabels)
@@ -675,8 +687,8 @@ export function createSpawner(h: SpawnerHost): Spawner {
       labels: { ...labels, [TASK_LABEL]: placement.taskId },
       noNotify: true,
     });
-    return placement.spaceId
-      ? { tabId: checkoutTab, paneId: terminal.id, tabName: '' }
+    return space
+      ? { tabId: space.tabId, paneId: terminal.id, tabName: '' }
       : !placement.visible
         ? { tabId: '', paneId: terminal.id, tabName: '' }
         : {
@@ -684,6 +696,24 @@ export function createSpawner(h: SpawnerHost): Spawner {
           paneId: terminal.id,
           tabName: plan.tabName,
         };
+  }
+
+  /** S1/S2/S5: the space of a directory, as the app and the core agree on it — the app's spaces
+   *  joined to the core's terminal cwds, never a guess from a folder name. Every failure is the same
+   *  answer (no placement): a closed window, an unreachable core, a directory in no space.
+   */
+  async function spaceOfCwd(cwd: string): Promise<AppPlacement | null> {
+    if (!h.appSpaces) return null;
+    try {
+      const spaces = await h.appSpaces.list();
+      if (!spaces) return null;
+      const terminals = await h.client.listTerminals({ all: true });
+      const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, terminal.cwd]));
+      const ownSpaceId = (await h.client.placementLabels())['herdr.space'] ?? null;
+      return resolveAppPlacement({ cwd, spaces, terminalCwds, ownSpaceId });
+    } catch {
+      return null;
+    }
   }
 
   /** The tab the app already made inside a checkout's space, if a terminal is there already.
@@ -727,6 +757,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
 
   return {
     spawnPaneInTaskTab,
+    spaceOfCwd,
     launchParts: (resumeFile, roleModel, roleThinking, approve) => buildLaunchParts(h.runtime, { resumeFile, roleModel, roleThinking, approve: approve ?? false }),
     approveFor,
     waitReady,
@@ -774,7 +805,7 @@ interface SpawnActionHost {
 export function createSpawnAction(h: SpawnActionHost) {
   const { client, env, git, tasks, panes } = h;
   const { resolveSessionFile } = h.session;
-  const { spawnPaneInTaskTab, launchParts, waitReady, deliverFirstTask, readinessTimeoutMs } = h.spawn;
+  const { spawnPaneInTaskTab, spaceOfCwd, launchParts, waitReady, deliverFirstTask, readinessTimeoutMs } = h.spawn;
   const { startPoller } = h.poller;
 
   /** E2/E12: what a boot that never confirmed its delivery asks before it may be called a failure.
@@ -936,6 +967,14 @@ export function createSpawnAction(h: SpawnActionHost) {
       : classifyWorktreeZone({ cwd, masterCwd, worktrees: await git.listWorktrees(masterCwd) });
     // A checkout piher just made gets its own app space, named by the label the app adopts.
     const spaceId = worktreeRecord ? checkoutSpaceId(worktreeRecord.path) : null;
+    // An explicit `tab` is the only reason to give a worker a pane in this master's space.
+    const visible = tab != null && String(tab).trim() !== '';
+    // S1/S2/S4: a spawn that names its `cwd` belongs in that directory's space. Only a persistent
+    // role opens that pane — a process that exits with its report leaves nothing to look at — and only
+    // the caller that named no tab, which still means a tab of this master's space until P2 moves it.
+    const cwdSpace = !worktreeRecord && cwdParam && !visible && roleLifecycle !== 'one-shot'
+      ? await spaceOfCwd(cwd)
+      : null;
     // D86 trust: pass -a only for the master's checkout/worktrees; external dirs stay behind pi's Trust dialog.
     const approve = worktreeRecord != null || isPathUnder(cwd, masterCwd) || zone.zone === 'worktree';
 
@@ -951,8 +990,9 @@ export function createSpawnAction(h: SpawnActionHost) {
           description: spec.description,
           zone,
           spaceId,
+          cwdSpace,
           // An explicit `tab` is the only reason to give a worker a pane in this master's space.
-          visible: tab != null && String(tab).trim() !== '',
+          visible,
           taskId,
         },
         cwd,

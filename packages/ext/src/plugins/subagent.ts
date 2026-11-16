@@ -69,7 +69,7 @@ import type { SettlementCard } from '../settlement-card.ts';
 import { DELEGATION_ENV, childDelegation, levelOf, parseDelegationContext } from '../delegation-core.ts';
 import { delegateEnv } from '../index-runtime.ts';
 import { createGitIo, createSpawnAction, createSpawner } from '../subagent-spawn.ts';
-import { createCheckoutIo, createCheckoutSpace } from '../worktree-io.ts';
+import { HerdrApp, createCheckoutIo } from '../worktree-io.ts';
 import {
   interruptSubtree,
   createGcController,
@@ -94,6 +94,7 @@ import { collectRosterTasks, planCompactRoster } from '../compact-roster.ts';
 import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommandDocument, type CommandPickup } from '../command-documents.ts';
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
+import type { AppSpaces } from '../space-placement.ts';
 import type { NoticeRow } from '../index-notices.ts';
 import type { WorkerWidgetRow } from '../tree-view.ts';
 
@@ -147,6 +148,8 @@ export interface SubagentDeps {
   /** Test seam for the checkout piher may create and the app space that shows it (S71). */
   checkoutIo?: CheckoutIo;
   checkoutSpace?: CheckoutSpace;
+  /** Test seam for the app's own space list, the only authority on where a `cwd` belongs (S2/S6). */
+  appSpaces?: AppSpaces;
 }
 
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
@@ -567,7 +570,11 @@ export default function subagentPlugin(ctx: Context): void {
   }
   const git = createGitIo();
   const checkout = d.checkoutIo ?? createCheckoutIo();
-  const checkoutSpace = d.checkoutSpace ?? createCheckoutSpace();
+  // One adapter for the window: the space list a placement joins, and the close a checkout's space
+  // ends with. Both are the app's, and both are best effort (S6).
+  const app = new HerdrApp();
+  const checkoutSpace = d.checkoutSpace ?? app;
+  const appSpaces = d.appSpaces ?? app;
 
   /** True while another row of this session still works in the checkout at `path`. The app space is
    *  the checkout's, not the worker's: a reviewer and the worker it reads share one, and closing it
@@ -703,7 +710,14 @@ export default function subagentPlugin(ctx: Context): void {
     sessionsDir: defaultAgentSessionsDir,
     getTaskIdForPane: (paneId: string) => panes.get(paneId) ?? null,
   });
-  const spawn = createSpawner({ client, env, runtime, git, readinessTimeoutMs: d.policy?.readinessTimeoutMs });
+  const spawn = createSpawner({
+    client,
+    env,
+    runtime,
+    git,
+    appSpaces,
+    readinessTimeoutMs: d.policy?.readinessTimeoutMs,
+  });
   const pollerHost: PollerHost = {
     client,
     sessionRoot,

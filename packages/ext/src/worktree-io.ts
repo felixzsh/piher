@@ -2,13 +2,16 @@
  * Adapter for the checkout piher may create (S71): `git worktree` plumbing, injectable so the spawn
  * paths stay testable without a real repository.
  *
- * There is no app adapter. The app's `Open worktree` lists `git worktree list`, so a checkout made
- * here shows up there by itself, and a space is the person's to open — piher never talks to the app.
+ * Opening a checkout in the app needs no adapter: `Open worktree` lists `git worktree list`, so a
+ * checkout made here shows up there by itself. Everything else piher needs from the window — the
+ * space a spawn belongs in, and closing a space a checkout opened — is `HerdrApp`, the one place
+ * that talks to `herdr-app`.
  */
 import { execFile as nodeExecFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { runtimePolicy } from './runtime-policy.ts';
+import type { AppSpace, AppSpaces } from './space-placement.ts';
 import type { CheckoutIo, CheckoutSpace } from './worktree.ts';
 
 const execFile = promisify(nodeExecFile);
@@ -120,15 +123,14 @@ export function createCheckoutIo(): CheckoutIo {
   return new NodeCheckoutIo();
 }
 
-/** The app is a UI: a window that does not answer must not hold a close for long. */
+/** The app is a UI: a window that does not answer must hold neither a spawn nor a close for long. */
 const APP_TIMEOUT_MS = 5000;
 
 /**
- * Closing a space, which only the app can do. Opening one costs nothing (the label makes the app
- * create it), so this is the single place piher talks to `herdr-app`, and only when a worker that
- * opened a space is done with it.
+ * Reading and closing a space, which only the app can do. Opening one costs nothing (the label makes
+ * the app create it), so this is the single place piher talks to `herdr-app`.
  */
-export class HerdrAppSpaceCloser implements CheckoutSpace {
+export class HerdrApp implements CheckoutSpace, AppSpaces {
   private readonly bin: string;
   private readonly timeoutMs: number;
   private readonly exec: Exec;
@@ -137,6 +139,22 @@ export class HerdrAppSpaceCloser implements CheckoutSpace {
     this.bin = bin;
     this.timeoutMs = timeoutMs;
     this.exec = exec;
+  }
+
+  /** The window's spaces, their tabs and the terminals inside them — the answer a placement joins the
+   *  core's terminal cwds to. A window that is closed, missing or unreadable is no answer at all
+   *  (S5/S6): the spawn goes on with no pane, and it never sees an error. */
+  async list(): Promise<readonly AppSpace[] | null> {
+    try {
+      const { stdout } = await this.exec(this.bin, ['ls'], {
+        timeout: this.timeoutMs,
+        encoding: 'utf8',
+        maxBuffer: MAX_BUFFER,
+      });
+      return parseAppSpaces(stdout);
+    } catch {
+      return null;
+    }
   }
 
   async close(spaceId: string): Promise<string | null> {
@@ -172,6 +190,51 @@ function errorOf(stdout: unknown): string | null {
   }
 }
 
-export function createCheckoutSpace(): CheckoutSpace {
-  return new HerdrAppSpaceCloser();
+/**
+ * `herdr-app ls` → its spaces, cut to what a placement reads: a space, its tabs, and the core address
+ * of every terminal inside them. Anything that is not that shape is no answer (null): the app's word
+ * is read best effort, and a shape piher does not recognise must not become a wrong space.
+ */
+export function parseAppSpaces(stdout: unknown): AppSpace[] | null {
+  const root = parseJson(stdout);
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return null;
+  const listing = (root as Record<string, unknown>)['spaces'];
+  if (!Array.isArray(listing)) return null;
+  const spaces: AppSpace[] = [];
+  for (const raw of listing) {
+    if (raw === null || typeof raw !== 'object') return null;
+    const space = raw as Record<string, unknown>;
+    const id = space['id'];
+    if (typeof id !== 'string' || !id) return null;
+    const rawTabs = space['tabs'];
+    if (!Array.isArray(rawTabs)) return null;
+    const tabs: Array<{ id: string; terminals: string[] }> = [];
+    for (const rawTab of rawTabs) {
+      if (rawTab === null || typeof rawTab !== 'object') return null;
+      const tab = rawTab as Record<string, unknown>;
+      const tabId = tab['id'];
+      if (typeof tabId !== 'string' || !tabId) return null;
+      const rawTerminals = tab['terminals'];
+      if (!Array.isArray(rawTerminals)) return null;
+      const terminals: string[] = [];
+      for (const entry of rawTerminals) {
+        const terminal = entry !== null && typeof entry === 'object'
+          ? (entry as Record<string, unknown>)['terminal']
+          : null;
+        if (typeof terminal === 'string' && terminal) terminals.push(terminal);
+      }
+      tabs.push({ id: tabId, terminals });
+    }
+    spaces.push({ id, tabs });
+  }
+  return spaces;
+}
+
+function parseJson(stdout: unknown): unknown {
+  if (typeof stdout !== 'string' || stdout.trim() === '') return null;
+  try {
+    return JSON.parse(stdout.trim());
+  } catch {
+    return null;
+  }
 }
