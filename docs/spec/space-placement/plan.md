@@ -42,3 +42,11 @@ U1. Does the app adopt an unknown **tab** id by creating the tab, as it does for
 | P4 | The matrices from the spec's `done when`, on the seven repos of one workspace | seven leads, seven spaces, zero panes in the root's space, one lead's workers in its tab, one explorer with no pane, and a closed-app run that still spawns | off · live acceptance, no runnable test | P2, P3 |
 
 ## Log
+
+P1 done: `053aab4` (tests `8285936`, RED quoted: `tsc` could not resolve `src/space-placement.ts`),
+Risk: item 1 (spawn path + app boundary), `cd packages/ext && npm test` → 711 tests, 710 pass, 0 fail,
+1 skipped (pre-existing `E10 open`), 21.7 s, tsc clean, Route: delegated (worker `t1nr`).
+Review: `t1nt` interrupted after 30 min without a report; the parent read the whole src diff instead.
+Spec amended during the phase: S4's lifecycle gate scopes the `cwd:` path (a checkout's space keeps
+today's behaviour). Open for P4: a `cwd:` shallower than the space's terminal (a terminal `cd`'d deep)
+resolves to no space, which is what S2 says but has never been seen live.
