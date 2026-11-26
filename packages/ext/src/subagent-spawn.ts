@@ -815,7 +815,7 @@ interface SpawnActionHost {
   subSemaphore: Semaphore;
   tasks: Map<string, TaskEntry>;
   panes: Map<string, string>;
-  writeRecord(entry: TaskEntry): void;
+  writeRecord(entry: TaskEntry): boolean;
   appendView(taskId: string): void;
   /** A spawn that never started leaves no record and no view id behind. */
   dropTask?(taskId: string): void;
@@ -1083,8 +1083,14 @@ export function createSpawnAction(h: SpawnActionHost) {
       // Spawn writes the record and the view, then answers (domain: spawn reads nothing).
       tasks.set(taskId, entry);
       panes.set(paneId, taskId);
-      h.writeRecord(entry);
-      h.appendView(taskId);
+      // No record, no view id: outside a git repository nothing durable is written, and an id the
+      // session cannot resolve after a restart can neither be listed nor closed (a dangling row).
+      const durable = h.writeRecord(entry);
+      if (durable) h.appendView(taskId);
+      // Bookkeeping never fails a spawn, but a task with no record must not be a surprise either.
+      const recordNote = durable
+        ? ''
+        : ' No git repository here, so this task has no record: after a restart it cannot be listed or closed.';
       // Keep the brief: an upstream failure is nobody's fault in the task, and `retry` re-sends this
       // text instead of making the master spend tokens writing it again.
       saveTaskPrompt(taskId, spec.prompt);
@@ -1179,7 +1185,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       return {
         content: [{
           type: 'text',
-          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${roleLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you close it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}. Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
+          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${roleLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you close it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}.${recordNote} Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
         }],
         details: {
           paneId,

@@ -12,7 +12,7 @@ import { CoreError, type CoreClientLike, type CoreStatus, type SendResult, type 
 import type { CommandDocumentValue } from '../../src/command-documents.ts';
 import type { RuntimePolicy } from '../../src/runtime-policy.ts';
 import {
-  readTaskRecord, repoTasksDir, taskRecordPath, TASK_VIEW_NAME,
+  readTaskRecord, repoTasksDir, taskRecordPath, TASK_VIEW_NAME, writeTaskView,
 } from '../../src/task-store.ts';
 import { sessionStatePath } from '../../src/session-state.ts';
 import { HRESUME_LABEL, TASK_LABEL } from '../../src/subagent-session.ts';
@@ -1591,6 +1591,11 @@ test('tasks: a spawn outside a git repository still runs, records nothing and sa
       const spawned = await runSubagent(env.pi, { description: 'no-repository task', prompt: PROMPT }, env.cwd);
       await waitFor(() => env.frames.length === 1);
       assert.match(spawned.content[0]!.text, /^started subagent/, 'the spawn is not failed by bookkeeping');
+      assert.match(
+        spawned.content[0]!.text,
+        /has no record: after a restart it cannot be listed or closed/,
+        'the acknowledgement says the task has nowhere to live',
+      );
       assert.equal(repoTasksDir(env.cwd), null);
       assert.match(spawned.details?.taskId as string, /^[0-9a-f-]{8,}$/, 'the task exists even with nowhere to record it');
       await waitFor(() => logged.some((l) => /no delegation ledger/.test(l)));
@@ -1605,6 +1610,33 @@ test('tasks: a spawn outside a git repository still runs, records nothing and sa
   } finally {
     console.error = origError;
   }
+});
+
+test('tasks: with no record to answer for it, no view id is written — and one left behind says why', async () => {
+  const masterSession = (cwd: string) => join(cwd, 'master-session.jsonl');
+  // An id an older run left in the view, with no record behind it: the case that used to answer
+  // "unknown subagent id" with an empty list, after a reload lost the live row.
+  const dangling = 'ffffffff-0000-4111-8222-333333333333';
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await runSubagent(env.pi, { description: 'no-repository view', prompt: PROMPT }, env.cwd);
+    await waitFor(() => env.frames.length === 1);
+    const taskId = spawned.details?.taskId as string;
+    assert.match(taskId, /^[0-9a-f-]{8,}$/);
+    assert.equal(
+      readTaskView(masterSession(env.cwd)),
+      null,
+      'the spawn wrote no view id: nothing durable can answer for it',
+    );
+
+    writeTaskView(masterSession(env.cwd), [dangling]);
+    await env.remount!('reload');
+    assert.match(
+      await runSubagentRejects(env.pi, { action: 'close', agentId: dangling.slice(0, 8) }, env.cwd),
+      /has no record in this repository/,
+      'a view id no record answers for names the reason instead of reading as unknown',
+    );
+  }, { gitRepo: false, sessionFile: masterSession });
 });
 
 test('tasks: a real git worktree resolves to the main checkout (git, not a simulation)', () => {

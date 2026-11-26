@@ -468,9 +468,10 @@ export default function subagentPlugin(ctx: Context): void {
     return ledger;
   }
 
-  /** Write one task record: the task, its current generation and its decision. */
-  function writeRecord(entry: TaskEntry): void {
-    writeTaskRecord(entry.cwd, entry);
+  /** Write one task record: the task, its current generation and its decision. False when the
+   *  spawn sits outside a git repository, where no record can exist. */
+  function writeRecord(entry: TaskEntry): boolean {
+    return writeTaskRecord(entry.cwd, entry);
   }
 
   /**
@@ -1043,6 +1044,17 @@ export default function subagentPlugin(ctx: Context): void {
     }
     const recordError = taskIdResolutionError(recordRes, 'subagent id', rawId);
     if (recordError) return { error: recordError };
+    // A view id the records here cannot answer for: delegated where nothing durable was written
+    // (no git repository), or into another repository. Naming that beats "unknown id" for a task
+    // this very session started.
+    const unrecorded = viewIds.filter((id) => !records.some((r) => r.taskId === id));
+    const dangling = resolveTaskIdPrefix(rawId, unrecorded);
+    if (dangling.kind === 'resolved') {
+      return {
+        error: `Error: task ${dangling.taskId} has no record in this repository, so there is nothing `
+          + 'to close here: a spawn outside a git repository leaves none, and nothing of it survives a restart.',
+      };
+    }
     return { error: `Error: unknown subagent id "${rawId}" (see action list)` };
   }
 
