@@ -171,7 +171,7 @@ task's state comes from.
 
 | # | question | resolution |
 | --- | --- | --- |
-| U1 | From which hc version do `doc.get`/`doc.set` and `events.subscribe` exist, so the pin is honest? | **resolved**: present in `schema/hc.openrpc.json` at tag `v0.1.16`, the current pin. No bump needed |
+| U1 | From which hc version do `doc.get`/`doc.set` and `events.subscribe` exist, so the pin is honest? | **resolved**: present in `schema/hc.openrpc.json` at tag `v0.1.16`, the version piher still runs on. The pin itself moved to `v0.1.22` when `events.subscribe` gained `docs` (herdr-core#273, E10): the snapshot in `test/fixtures/hc-contract.json` is that tag, and an older core ignores the field |
 | U2 | Does a worker's own `events.subscribe` (from inside its terminal) receive `status`/`turn`/`doc` promptly, and stay cheap enough to hold for the life of the session? | **resolved**: 2.2–12.7 ms write→event over five writes; 9 events and 1.7 KiB in 25 s of an idle core; a `doc.set` from inside a subscriber's own terminal reached it in the same millisecond window. Constraint found: the subscription takes over its connection (S24) |
 | U3 | Is `terminal.send` reliable for the first task of a just-booted worker without an external wait? | **resolved, negative**: no. An immediate send returns `started: null`, leaves the text unsubmitted in the composer, and the worker never runs a turn (3/3). After the worker reports `idle`, the same send returns `started: true` and ends `turn: 1`. Hence S22: wait for readiness and gate on `started` |
 | U4 | Do documents survive `hc server restart`? | **resolved, yes**: value and `version` survived `server restart` and a `stop` + `start` on a private core (`HC_SESSION=probe-spike`), with a new pid and the same core id |

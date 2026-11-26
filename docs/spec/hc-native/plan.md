@@ -438,3 +438,12 @@ withholds, and an inbox that answers "what happened since I last looked" in one 
 thirteen criteria are pinned by tests; E10 is a core limitation with a named request; the fixed costs are
 measured (3,311 B of tool schema per request, 212 MB per worker, 20 workers fit this machine and 40 do
 not).
+L25. **E10 closed, one day after the request was written**: herdr-core#273 shipped in `hc` 0.1.22 —
+`events.subscribe { docs: [...] }`, a name or a prefix ending in `*` — which is the `docs_of` E10 asked
+for, under another name. The worker's watch now names the one document it is steered at instead of
+taking the whole core's documents, so a `doc.set` costs one delivery per worker only when that worker
+is the one being steered. Two consequences kept on purpose: an empty name list still asks for every
+document (the old request is unchanged), and the caller's name check stays, because a core older than
+0.1.22 ignores the field and delivers everything — the contract test's snapshot moved to 0.1.22
+(`hc schema`), which is also what makes `docs` a checked input rather than an invention. E10 left
+`open-invariants.test.ts`, that file is gone, and the suite has no skipped test left.

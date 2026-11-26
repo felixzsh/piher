@@ -6,7 +6,8 @@ exige que el modelo sea listo.
 
 Convención del repo: un test **saltado** en `packages/ext/test/open-invariants.test.ts` es un
 invariante **abierto**, con su evidencia y lo que debe pasar para cerrarse. Cuando se cierra, el
-test se muda al fichero que posee ese comportamiento y este documento cambia de estado.
+test se muda al fichero que posee ese comportamiento y este documento cambia de estado. **Hoy no
+queda ninguno abierto**: los catorce están cerrados y cada uno lo posee el test que lo mide.
 
 | # | invariante | estado | qué lo mide |
 |---|---|---|---|
@@ -19,7 +20,7 @@ test se muda al fichero que posee ese comportamiento y este documento cambia de 
 | E7 | el master no necesita preguntar para enterarse | **cerrado** | `triggerTurn` en cada settlement; `test/index-parts.test.ts` |
 | E8 | el estado de piher sobrevive a la compactación del master | **cerrado** | `test/compaction.test.ts`: el buffer se pausa entre `session_before_compact` y `session_compact`/`..._failed` y un settlement anunciado en la ventana se entrega tras el corte, nunca dentro del prefijo; y el roster se re-inyecta desde los registros (en vivo / settled-unread / fallido), acotado a 1.200 B con treinta tareas |
 | E9 | una ráfaga de N spawns no produce falsos fallos | **cerrado** | `test/integration/subagent-spawn.test.ts`: diez spawns en una tanda, diez settlements, cero fallos de arranque |
-| E10 | el coste por worker no crece con N en el core | **abierto — límite del core** | un `doc` event no llega a una suscripción filtrada (medido en P3, S23/S24), así que cada worker mantiene una suscripción sin filtro y cada `doc.set` se entrega a N+1 sockets. Piher ya filtra en O(1) local; el arreglo es del core: `events.subscribe { docs_of: [...] }` o un namespace por terminal |
+| E10 | el coste por worker no crece con N en el core | **cerrado** (herdr-core#273, `hc` 0.1.22) | la suscripción del worker **nombra** su documento (`docs: ['piher.cmd.<address>']`) en vez de pedirlos todos, así que un `doc.set` ya no se entrega a cada worker: `test/integration/core-client.test.ts` (los parámetros nombran el documento, y `docs` es un input real del esquema) y `test/integration/index-integration.test.ts` (un worker montado suscribe a lo suyo y un documento ajeno no entra). El core ignora el campo por debajo de 0.1.22 y entrega todos: el chequeo de nombre del llamador sigue ahí por eso |
 | E11 | el roster refleja la realidad, incluido un pane matado por fuera | **cerrado** | `test/subagent-poller.test.ts`: un pane matado por fuera (o barrido: el core ya no lo lista) llega como **un** hecho `pane-gone` con la razón del core (`killed`, el código de salida, o un cierre sin palabra), la identidad (pane, tarea, descripción, duración) y la llamada `output` que lee lo que dejó; se anuncia al **observarlo**, sin esperar al presupuesto de silencio, y un aviso rechazado se reintenta con la misma `(taskId, at)`. Un settle seguido de la muerte del pane entrega solo el settle; un pane que nunca arrancó sigue siendo el fallo de spawn (`test/integration/subagent-spawn.test.ts`) |
 | E12 | el master nunca re-hace trabajo ya hecho | **cerrado** | `test/integration/subagent-spawn.test.ts`: el aviso de un hijo que settleó no invita a relanzar; uno que nunca arrancó sí |
 | E13 | un hijo que ya está trabajando es ready, y el aviso no puede negarlo | **cerrado** (`a33b116`) | nacido en vivo en L14: 86 s de espera y "did not take its first message" sobre un pane que estaba trabajando |
@@ -34,7 +35,9 @@ test se muda al fichero que posee ese comportamiento y este documento cambia de 
   alcanzable cuando el pane, el registro y la conversación ya no lo están.
 - **E3, E4, E7** están cerrados y hay que mantenerlos cerrados: son la razón por la que el refactor
   hc-native valió la pena.
-- **E9, E10** son de escala: aparecen con N, no con la lógica.
+- **E9, E10** son de escala: aparecen con N, no con la lógica. E10 se cerró cuando el core pudo
+  nombrar documentos; la medición que lo abrió (un `doc` event no llega a una suscripción filtrada)
+  sigue siendo cierta y es la razón de que la suscripción de documentos sea una conexión aparte.
 
 ## Fuera de piher, por definición
 

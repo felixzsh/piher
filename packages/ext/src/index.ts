@@ -299,7 +299,8 @@ export default async function (pi: ExtensionAPI) {
 
   /* ── P3 (spec S15, S24): how a `send` reaches this worker ── */
   /** The command subscription. A second connection, because `events.subscribe` takes over the one it
-   *  is sent on, and unfiltered, because a `doc` event is core-global (spec S24, S23). */
+   *  is sent on, and it names the one document this worker is steered at (spec S24, S23) instead of
+   *  every document the core holds. */
   let commandWatch: DocWatch | null = null;
   /** The id of the last command applied, so a re-read never applies the same one twice. */
   let appliedCommandId: string | null = null;
@@ -369,9 +370,10 @@ export default async function (pi: ExtensionAPI) {
     commandWatch?.close();
     commandWatch = null;
     if (!name) return;
-    commandWatch = client.watchDocuments((changed) => {
+    commandWatch = client.watchDocuments([name], (changed) => {
       // `null` is a (re)subscription: a command written while disconnected is still in the core, so
-      // read once. A named event for anything else is not ours — documents are core-global.
+      // read once. The core sends only the document named above; a core older than 0.1.22 ignores the
+      // field and sends every one, and this check is what keeps a foreign command out.
       if (changed !== null && changed !== name) return;
       requestCommandApply();
     });

@@ -9,8 +9,9 @@
  * Two consequences of the core's own rules shape this module:
  *  - a `doc` event carries the name and the version, never the value (S23), so the trigger is the
  *    event and the value is one `doc.get`;
- *  - `events.subscribe` takes over its connection (S24), and a document is core-global, so the
- *    worker's watch is a second, unfiltered subscription (see `CoreClientLike.watchDocuments`).
+ *  - `events.subscribe` takes over its connection (S24), so the worker's watch is a second
+ *    subscription. It names the one document it is steered at instead of taking the whole core's
+ *    documents, which is what the older unfiltered watch had to do (see `CoreClientLike.watchDocuments`).
  *
  * Pure planners decide; adapters do I/O. `report-documents.ts` owns the naming rules and the
  * compare-and-swap write both documents share.

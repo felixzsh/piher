@@ -350,9 +350,9 @@ npm run test:mutation
 
 `test/integration/` gathers what spawns a process, opens a socket, touches a real git worktree or
 boots the composition root; the rest is pure logic. That is directory order, not a separate command —
-the same `npm test` runs both, in about half a minute. One test stays skipped on purpose: E10, the
-per-worker subscription cost, is a limit of the core, written down in
-[docs/spec/hc-native/invariants.md](docs/spec/hc-native/invariants.md).
+the same `npm test` runs both, in about half a minute, and nothing is skipped: every invariant in
+[docs/spec/hc-native/invariants.md](docs/spec/hc-native/invariants.md) is closed and pinned by a test
+that runs.
 
 ## License
 

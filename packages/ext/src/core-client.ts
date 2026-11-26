@@ -1,9 +1,10 @@
 /**
  * Minimal herdr-core (`hc`) client used inside the pi extension.
  *
- * Written against hc 0.1.16 (protocol generation 1); the request shapes piher builds are pinned to the
+ * Written against hc 0.1.22 (protocol generation 1); the request shapes piher builds are pinned to the
  * OpenRPC snapshot in test/fixtures/hc-contract.json (`hc schema`). After a core upgrade, regenerate
- * the fixture and re-run the contract test.
+ * the fixture and re-run the contract test. An older core keeps working: everything added since is an
+ * optional field, and a core that does not know it ignores it (`docs` on `events.subscribe`, 0.1.22).
  *  - Transport is JSON-RPC 2.0, one message per line, plain mode; one connection per request.
  *  - Errors carry a stable `data.kind` (not_found, blocked, status_mismatch, finished, unavailable…);
  *    `CoreError.kind` exposes it so callers branch on kind, never on message text.
@@ -15,8 +16,9 @@
  */
 import * as net from 'node:net';
 
-/** Core release the request shapes were written and contract-tested against. */
-export const CORE_VERSION_PINNED = '0.1.16';
+/** Core release the request shapes were written and contract-tested against. That is the pin, not the
+ *  minimum: piher still runs on 0.1.16, where the optional fields it sends since are ignored. */
+export const CORE_VERSION_PINNED = '0.1.22';
 
 /* ── Types ──────────────────────────────────────────────────────────── */
 
@@ -186,10 +188,11 @@ export interface CoreClientLike {
    *  than a request per level (`hc ls --json` drops the field, the core's `terminal.list` does
    *  not). Live terminals only: a finished one needs no reaping. */
   descendants(paneId: string): Promise<TerminalInfo[]>;
-  /** `doc` notifications for the whole core. A document is core-global and `events.subscribe` takes
-   *  over the connection it is sent on (spec S23, S24), so this is a second, unfiltered
-   *  subscription: a `children_of` or `terminal`-scoped one never sees a `doc` event. */
-  watchDocuments(onDoc: (name: string | null) => void): DocWatch;
+  /** `doc` notifications for the documents named here (`piher.cmd.t7`, or a prefix ending in `*`).
+   *  It is a second subscription because `events.subscribe` takes over the connection it is sent on
+   *  (spec S23, S24), and naming only documents hears only documents. An empty list hears every one:
+   *  so does a core older than 0.1.22, which ignores the field, so callers keep their own name check. */
+  watchDocuments(docs: readonly string[], onDoc: (name: string | null) => void): DocWatch;
   waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult>;
   kill(id: string): Promise<void>;
   /** Remove a finished terminal; a missing one is not an error. */
@@ -608,15 +611,20 @@ export class CoreWatch implements WorkerWatch {
 /* ── Implementation ──────────────────────────────────────────────────── */
 
 /**
- * The `doc` half of `events.subscribe` (spec S23, S24). Unfiltered on purpose: a document is
- * core-global, and a subscription scoped by `children_of`, `labels` or `terminal` receives no `doc`
- * event at all (measured). It therefore owns a connection of its own — the subscription carries only
- * notifications — and re-reads after every (re)subscription, because a command written during a
- * disconnect is still in the core and would otherwise be lost.
+ * The `doc` half of `events.subscribe` (spec S23, S24): the documents named here, and no others.
+ * It owns a connection of its own — the subscription carries only notifications — and it may not be
+ * scoped by `children_of`, `labels` or `terminal` either, since a document concerns no terminal and
+ * such a filter receives no `doc` event at all (measured). It re-reads after every (re)subscription,
+ * because a command written during a disconnect is still in the core and would otherwise be lost.
+ *
+ * `docs` arrived in hc 0.1.22 (herdr-core#273). An older core ignores the field and delivers every
+ * document — what this watch asked for before — so nothing here has to know the core's version, and
+ * the caller's name check stays the thing that keeps a foreign document out.
  */
 export class CoreDocWatch implements DocWatch {
   connected = false;
   private readonly socketPath: string;
+  private readonly docs: string[];
   private readonly onDoc: (name: string | null) => void;
   private sock: net.Socket | null = null;
   private closed = false;
@@ -624,10 +632,17 @@ export class CoreDocWatch implements DocWatch {
   private idleTimer: NodeJS.Timeout | undefined;
   private retryTimer: NodeJS.Timeout | undefined;
 
-  constructor(env: CoreEnv, onDoc: (name: string | null) => void) {
+  constructor(env: CoreEnv, docs: readonly string[], onDoc: (name: string | null) => void) {
     this.socketPath = env.socketPath;
+    // A copy: a caller's array must not change under a live subscription.
+    this.docs = [...docs];
     this.onDoc = onDoc;
     this.connect();
+  }
+
+  /** The subscribe params. Naming nothing is the old request: every document the core can deliver. */
+  private params(): Record<string, unknown> {
+    return this.docs.length ? { docs: this.docs } : {};
   }
 
   close(): void {
@@ -653,8 +668,7 @@ export class CoreDocWatch implements DocWatch {
     let buf = '';
     sock.on('connect', () => {
       this.armIdle(sock);
-      // No filters: `doc` events are core-global, and only an unfiltered subscription carries them.
-      sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'events.subscribe', params: {} }) + '\n');
+      sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'events.subscribe', params: this.params() }) + '\n');
     });
     sock.on('data', (chunk) => {
       this.armIdle(sock);
@@ -879,8 +893,8 @@ export class CoreClient implements CoreClientLike {
     return this.watch;
   }
 
-  watchDocuments(onDoc: (name: string | null) => void): DocWatch {
-    return new CoreDocWatch(this.env, onDoc);
+  watchDocuments(docs: readonly string[], onDoc: (name: string | null) => void): DocWatch {
+    return new CoreDocWatch(this.env, docs, onDoc);
   }
 
   async waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult> {

@@ -6,7 +6,7 @@ import { createServer, type Server, type Socket } from 'node:net';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { CoreClient, CoreError, CoreWatch, childEnvironment, coreUnavailableHint, detectCoreEnv, subtreeOf } from '../../src/core-client.ts';
+import { CoreClient, CoreDocWatch, CoreError, CoreWatch, childEnvironment, coreUnavailableHint, detectCoreEnv, subtreeOf } from '../../src/core-client.ts';
 import { terminalInfo } from '../test-utils.ts';
 
 
@@ -416,5 +416,85 @@ test('watch: close resolves pending waiters with false', async () => {
     const pending = watch.changed('t2', watch.version('t2'), 60_000);
     watch.close();
     assert.equal(await pending, false);
+  });
+});
+
+/* ── CoreDocWatch: the documents it named, and the older cores that cannot filter ── */
+
+/** A core socket that acknowledges a subscription and then sends one document, then `missed`. */
+async function withDocServer(
+  body: (server: { socketPath: string; subscriptions: Array<Record<string, unknown>> }) => Promise<void>,
+): Promise<void> {
+  const socketPath = testSocketPath('piher-docwatch');
+  const subscriptions: Array<Record<string, unknown>> = [];
+  const server: Server = createServer((sock) => {
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.on('error', () => {});
+    sock.on('data', (chunk) => {
+      buf += chunk;
+      const idx = buf.indexOf('\n');
+      if (idx < 0) return;
+      const req = JSON.parse(buf.slice(0, idx)) as { id: number; method: string; params: Record<string, unknown> };
+      buf = buf.slice(idx + 1);
+      assert.equal(req.method, 'events.subscribe');
+      subscriptions.push(req.params);
+      // `channel: null` is plain mode: this connection now carries only notifications (S24).
+      send(sock, { jsonrpc: '2.0', id: req.id, result: { channel: null, seq: 0, terminals: [] } });
+      // The measured payload (hc 0.1.20): the name and the version, never the value.
+      send(sock, { jsonrpc: '2.0', method: 'event', params: { seq: 1, type: 'doc', data: { name: 'piher.cmd.t1', version: 2 } } });
+      // A subscriber that fell behind: its snapshot is about terminals, so the honest answer is a re-read.
+      send(sock, { jsonrpc: '2.0', method: 'missed', params: { seq: 2, terminals: [] } });
+    });
+  });
+  const { promise: listening, resolve } = Promise.withResolvers<void>();
+  server.listen(socketPath, resolve);
+  await listening;
+  try {
+    await body({ socketPath, subscriptions });
+  } finally {
+    server.close();
+    if (process.platform !== 'win32') rmSync(dirname(socketPath), { recursive: true, force: true });
+  }
+}
+
+/** One doc watch over the fake core, and the names it reported. */
+async function watchDocs(
+  server: { socketPath: string; subscriptions: Array<Record<string, unknown>> },
+  docs: readonly string[],
+): Promise<Array<string | null>> {
+  const seen: Array<string | null> = [];
+  const three = Promise.withResolvers<void>();
+  const watch = new CoreDocWatch({ socketPath: server.socketPath, terminalId: 't1' }, docs, (name) => {
+    seen.push(name);
+    if (seen.length === 3) three.resolve();
+  });
+  try {
+    await three.promise;
+  } finally {
+    watch.close();
+  }
+  return seen;
+}
+
+test('doc watch: names the documents it wants, and a reply or `missed` still asks for a re-read', async () => {
+  await withDocServer(async (server) => {
+    const seen = await watchDocs(server, ['piher.cmd.t1']);
+    // E10's property, pinned here: the subscription carries what this worker is steered at, not the
+    // whole core's documents. hc 0.1.22 reads `docs` (herdr-core#273); an older core ignores it.
+    assert.deepEqual(server.subscriptions, [{ docs: ['piher.cmd.t1'] }], 'the subscription names its document');
+    // `null` is a (re)subscription and a lost stream: a command written meanwhile is still in the core.
+    assert.deepEqual(seen, [null, 'piher.cmd.t1', null]);
+    // The name is a real input of the core this client is written against, not an invention.
+    const method = schema.methods.find((m) => m.name === 'events.subscribe')!;
+    const known = new Set(method.params.map((p) => p.name));
+    for (const key of Object.keys(server.subscriptions[0]!)) assert.ok(known.has(key), `unknown param ${key}`);
+  });
+});
+
+test('doc watch: naming nothing asks for every document, as the unfiltered watch always did', async () => {
+  await withDocServer(async (server) => {
+    await watchDocs(server, []);
+    assert.deepEqual(server.subscriptions, [{}], 'no names, no filter: every document reaches it');
   });
 });

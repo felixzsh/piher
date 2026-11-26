@@ -1004,8 +1004,15 @@ async function withDocCore(
   const terminals = new Map<string, { state?: string; status?: string; turn?: number }>();
   const docs = new Map<string, { value: unknown; version: number }>();
   const subscriptions: Array<{ params: Record<string, unknown>; notify: (name: string, version: number) => void }> = [];
+  /** The core's own rule (hc 0.1.22): a subscriber that named documents hears those, exactly or
+   *  through a trailing `*`; one that named none hears every one (herdr-core#273). */
+  const wantsDoc = (params: Record<string, unknown>, name: string): boolean => {
+    const named = Array.isArray(params.docs) ? params.docs.map(String) : [];
+    if (named.length === 0) return true;
+    return named.some((pattern) => pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : name === pattern);
+  };
   const notifyAll = (name: string, version: number): void => {
-    for (const sub of subscriptions) sub.notify(name, version);
+    for (const sub of subscriptions) if (wantsDoc(sub.params, name)) sub.notify(name, version);
   };
   /** Every connection this server accepted, so the end of a test can close them: a mounted master
    *  keeps its settlement watch open, and an open socket is a handle nobody in the test owns. */
@@ -1047,7 +1054,8 @@ async function withDocCore(
         buf = buf.slice(idx + 1);
         calls.push({ method: req.method, params: req.params });
         if (req.method === 'events.subscribe') {
-          // No filters can be asserted here: only an unfiltered subscription carries `doc` events.
+          // A document concerns no terminal, so nothing here is scoped by one: the filter this test
+          // can assert is the documents the subscriber named (see `wantsDoc`).
           subscription(req.params);
           // `channel: null` is plain mode: this connection now carries only notifications (S24).
           sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { channel: null, seq: 0, terminals: [] } })}\n`);
@@ -1147,9 +1155,10 @@ test('P3: a send steers the worker while its tool call is in flight, through its
       await fire(pi, 'session_start', { reason: 'new' }, ctx);
       await waitFor(() => core.subscriptions.length === 1);
       assert.equal(core.subscriptions.length, 1, 'the worker holds one document subscription');
-      // S24/S23: the subscription is unfiltered, and it is a connection of its own — a scoped one
-      // never sees a `doc` event, and the subscription carries only notifications.
-      assert.deepEqual(core.subscriptions[0]!.params, {}, 'the subscription carries no filter');
+      // S24/S23: the subscription is a connection of its own — a `terminal`-scoped one never sees a
+      // `doc` event, and the subscription carries only notifications. E10: it also names the one
+      // document this worker is steered at, instead of taking the whole core's documents.
+      assert.deepEqual(core.subscriptions[0]!.params, { docs: ['piher.cmd.t2'] }, 'the subscription names its command document');
       assert.ok(core.calls.some((c) => c.method === 'events.subscribe'), 'subscribed over the core socket');
 
       // The master sends while the worker is mid-tool-call.
@@ -1183,10 +1192,10 @@ test('P3: a send steers the worker while its tool call is in flight, through its
       await new Promise((resolve) => setTimeout(resolve, 60));
       assert.equal(pi.userSent.length, 1, 'a re-read never applies the same command twice');
 
-      // Another document's event is not ours: documents are core-global, so the watch sees them all.
-      core.write('piher.cmd.t9', {
-        id: 'cmd-other', taskId: 'task-steer', type: 'follow_up', text: 'not for me', deliverAs: 'steer',
-      });
+      // Another document's event is not ours. A core that reads `docs` never sends it here; an older
+      // core ignores the filter and delivers every document, so hand this one in directly — the name
+      // check is what keeps it out.
+      core.subscriptions[0]!.notify('piher.cmd.t9', 1);
       await new Promise((resolve) => setTimeout(resolve, 60));
       assert.equal(pi.userSent.length, 1, 'another worker’s command is ignored');
 
