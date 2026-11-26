@@ -458,9 +458,10 @@ export default function subagentPlugin(ctx: Context): void {
   const reportBytes = openSessionReportBytes({
     file: sessionReportBytesPath(settlementLedgerPath(d.getCwd?.() ?? process.cwd(), d.getSessionId())),
   });
-  /** Point the ledger — and the counter that rides beside it — at the repository the session actually
-   *  restored in (a checkpoint may have moved it). No file means no repository: the facts and the
-   *  count then live in this process only. */
+  /** Point the ledger — and the counter that rides beside it — at the workspace the session actually
+   *  restored in (a checkpoint may have moved it). A directory in no repository keeps its records
+   *  under the agent dir, so the facts survive there too; no file at all means the session has no id
+   *  to name one, and the count then lives in this process only. */
   function ledgerFor(cwd: string): SettlementLedger {
     const file = settlementLedgerPath(cwd, d.getSessionId());
     ledger.repoint(file);
@@ -1044,15 +1045,14 @@ export default function subagentPlugin(ctx: Context): void {
     }
     const recordError = taskIdResolutionError(recordRes, 'subagent id', rawId);
     if (recordError) return { error: recordError };
-    // A view id the records here cannot answer for: delegated where nothing durable was written
-    // (no git repository), or into another repository. Naming that beats "unknown id" for a task
-    // this very session started.
+    // A view id the records here cannot answer for: the spawn's write failed, or the record was
+    // deleted. Naming that beats "unknown id" for a task this very session started.
     const unrecorded = viewIds.filter((id) => !records.some((r) => r.taskId === id));
     const dangling = resolveTaskIdPrefix(rawId, unrecorded);
     if (dangling.kind === 'resolved') {
       return {
-        error: `Error: task ${dangling.taskId} has no record in this repository, so there is nothing `
-          + 'to close here: a spawn outside a git repository leaves none, and nothing of it survives a restart.',
+        error: `Error: task ${dangling.taskId} has no record here, so there is nothing to close: `
+          + 'a task is known by its record, and this one has none.',
       };
     }
     return { error: `Error: unknown subagent id "${rawId}" (see action list)` };
@@ -1163,15 +1163,10 @@ export default function subagentPlugin(ctx: Context): void {
         if (liveError) return toolError(liveError);
       }
     }
-    // S41: one task directory per repository, so resume resolves against the current one — never a
-    // sweep of other checkouts this master happened to spawn into.
+    // S41: one task directory per workspace — a repository, or a directory that is in no
+    // repository — so resume resolves against the current one, never a sweep of other checkouts.
     const cwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
     const dir = repoTasksDir(cwd);
-    if (dir === null) {
-      return toolError(
-        `resume needs a git repository: task records live inside the repository (<repo>/.piher/tasks) and ${cwd} is not in one.`,
-      );
-    }
     const records = listTaskRecords(cwd);
     const resolution = resolveTaskIdPrefix(rawTaskId, records.map((e) => e.taskId));
     if (resolution.kind !== 'resolved') {

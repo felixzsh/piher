@@ -16,6 +16,20 @@ import { writeTaskRecord, writeTaskView } from '../src/task-store.ts';
 
 export { listTaskRecords, readTaskRecord, readTaskView, repoTasksDir } from '../src/task-store.ts';
 
+// A directory in no repository keeps its task records under the agent dir, so a test that mounts the
+// plugin on a fake path would otherwise write into the developer's real `~/.pi/agent` and read the
+// previous run's rows back: one agent dir per test process keeps every file hermetic without each
+// test having to say so.
+if (process.env.PI_CODING_AGENT_DIR === undefined) {
+  const agentDir = mkdtempSync(join(tmpdir(), 'piher-test-agent-'));
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  process.on('exit', () => {
+    try {
+      rmSync(agentDir, { recursive: true, force: true });
+    } catch { /* a temp dir the OS will collect */ }
+  });
+}
+
 export interface CleanupContext {
   /** Temp dir removed when the test body settles. */
   tempDir(prefix: string): { readonly path: string; dispose(): void };

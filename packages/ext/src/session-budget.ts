@@ -125,7 +125,7 @@ function writeCount(file: string, value: number): void {
 }
 
 /** Open (or create) this session's counter. `file: null` keeps it in memory, which is what a session
- *  with no repository and no place for state gets. */
+ *  with no id to name a file gets. */
 export function openSessionReportBytes(opts: {
   file: string | null;
   ceiling?: number;

@@ -14,6 +14,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
+import { repoTasksDir } from '../src/task-store.ts';
 import {
   formatSettlementEvent, openSettlementLedger, parseSettlementCursor, parseSettlementLedger,
   planLedgerReplay, planOwedBodies, settlementKey, settlementLedgerPath, type SettlementEvent, type SettlementLedger,
@@ -224,10 +225,20 @@ test('ledger path: beside the task records of the repository, named per session;
     tmp.dispose();
   }
   const outside = { path: mkdtempSync(join(tmpdir(), 'piher-norepo-')), dispose() {} };
+  const agentDir = mkdtempSync(join(tmpdir(), 'piher-norepo-agent-'));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   try {
-    assert.equal(settlementLedgerPath(outside.path, 'sess-1'), null, 'no repository, no ledger: memory only');
+    // A directory in no repository keeps its ledger too, under the agent dir and keyed by itself.
+    const loose = settlementLedgerPath(outside.path, 'sess-1');
+    assert.ok(loose, 'a ledger for a directory in no repository');
+    assert.ok(loose.startsWith(join(agentDir, 'piher', 'tasks')), `under the agent dir: ${loose}`);
+    assert.equal(dirname(loose), repoTasksDir(outside.path), 'beside the records it describes');
   } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
     rmSync(outside.path, { recursive: true, force: true });
+    rmSync(agentDir, { recursive: true, force: true });
   }
 });
 

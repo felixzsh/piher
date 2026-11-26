@@ -90,11 +90,26 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
   assert.equal(settlementLedgerPath(join(wt, 'src'), 'sess-1'),
     join(repoTasksDir(main)!, 'settlement-sess-1.jsonl'), 'the worktree ledger resolves to the main checkout');
 
-  // No working tree: no tasks at all, and no fallback location.
+  // No working tree: the directory keeps its own records under the agent dir, keyed by itself,
+  // so delegation there is durable too — and two directories never share a history.
+  const agentDir = cleanup.tempDir('ledger-agent').path;
+  cleanup.env().set('PI_CODING_AGENT_DIR', agentDir);
   const outside = cleanup.tempDir('ledger-out').path;
   assert.equal(mainWorktreeRoot(outside), null);
-  assert.equal(repoTasksDir(outside), null);
-  assert.equal(repoTasksDir(join(outside, 'gone')), null, 'a collected checkout resolves to nothing');
+  const loose = repoTasksDir(outside);
+  assert.ok(loose.startsWith(join(agentDir, 'piher', 'tasks')), `records go under the agent dir: ${loose}`);
+  assert.equal(repoTasksDir(outside), loose, 'the same directory finds the same records');
+  assert.notEqual(
+    repoTasksDir(cleanup.tempDir('ledger-out-two').path),
+    loose,
+    'two directories in no repository never share one history',
+  );
+  assert.notEqual(repoTasksDir(join(outside, 'gone')), loose, 'a subdirectory is its own workspace');
+  assert.equal(
+    settlementLedgerPath(outside, 'sess-1'),
+    join(loose, 'settlement-sess-1.jsonl'),
+    'the ledger hangs off the same directory it writes rows into',
+  );
 
   // A gitdir redirect without a commondir (submodule) owns no working tree here.
   const sub = cleanup.tempDir('ledger-sub').path;

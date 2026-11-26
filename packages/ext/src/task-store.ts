@@ -9,9 +9,11 @@
  * Nothing durable is pruned by age or by count (S8).
  */
 import {
-  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { sessionStatePath } from './session-state.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { parseTaskDocument, toTaskRow, type TaskEntry, type TaskRow } from './task-row.ts';
@@ -21,14 +23,35 @@ export const TASKS_DIR_NAME = 'tasks';
 export const TASK_VIEW_NAME = 'tasks.json';
 
 /**
- * The task directory of the repository containing `cwd`: one directory per repository inside
- * the main checkout, so every worktree of a repository shares it. Outside a git repository
- * there is no directory and no fallback. `.piher/tasks/` must be git-ignored (never the
- * parent `.piher/`, whose `roles/` are meant to be committed).
+ * The task directory of the workspace containing `cwd`: one directory per repository inside the
+ * main checkout, so every worktree of a repository shares it. A directory outside every
+ * repository keeps its own records under the agent dir instead (see {@link looseTasksDir}):
+ * delegation stays durable there too, and `.piher/tasks/` must be git-ignored in a repository
+ * (never the parent `.piher/`, whose `roles/` are meant to be committed).
  */
-export function repoTasksDir(cwd: string): string | null {
+export function repoTasksDir(cwd: string): string {
   const root = mainWorktreeRoot(cwd);
-  return root === null ? null : join(root, '.piher', TASKS_DIR_NAME);
+  return root === null ? looseTasksDir(cwd) : join(root, '.piher', TASKS_DIR_NAME);
+}
+
+/** The agent dir, the one the brief cache beside it also uses. */
+function agentBaseDir(): string {
+  return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
+}
+
+/**
+ * Records for a directory that sits in no repository: the directory is the key, so two unrelated
+ * directories never share a delegation history and the same one always finds it again. Without
+ * this, a task delegated from such a directory had no record anywhere: `list` could not print it
+ * and `close` could not close it once the process that held the row was gone.
+ */
+function looseTasksDir(cwd: string): string {
+  let real = resolve(cwd);
+  try {
+    real = realpathSync(cwd);
+  } catch { /* a directory that is gone keeps the key it had */ }
+  const key = createHash('sha256').update(real).digest('hex').slice(0, 16);
+  return join(agentBaseDir(), 'piher', TASKS_DIR_NAME, key);
 }
 
 export function taskRecordPath(dir: string, taskId: string): string {
@@ -49,34 +72,14 @@ function writeDocument(file: string, doc: unknown): boolean {
   }
 }
 
-/** One log line per checkout with no repository, so a long session outside git stays readable. */
-const noRepoLogged = new Set<string>();
-
-function logNoRepo(cwd: string): void {
-  // A checkout the spawn itself removed is not a misconfiguration: the rows it wrote while it
-  // existed are its history, and a line about a path that no longer exists only reads as an error.
-  if (!existsSync(cwd)) return;
-  if (noRepoLogged.has(cwd)) return;
-  noRepoLogged.add(cwd);
-  console.error(
-    `[piher] no delegation ledger: ${cwd} is not inside a git repository, ` +
-      'so delegation history is not recorded and resume needs one',
-  );
-}
-
 /**
  * Write one task record: the task, its current generation and its decision. Best-effort —
  * bookkeeping must never break delegation. Only the durable row is written; the transient
  * memory state stays out of the document (S11, S12).
  */
 export function writeTaskRecord(cwd: string, entry: TaskEntry): boolean {
-  const dir = repoTasksDir(cwd);
-  if (dir === null) {
-    logNoRepo(cwd);
-    return false;
-  }
   const row: TaskRow = toTaskRow(entry);
-  return writeDocument(taskRecordPath(dir, row.taskId), { version: 1, rows: [row] });
+  return writeDocument(taskRecordPath(repoTasksDir(cwd), row.taskId), { version: 1, rows: [row] });
 }
 
 /**
@@ -84,10 +87,9 @@ export function writeTaskRecord(cwd: string, entry: TaskEntry): boolean {
  * leaves use). What never started leaves nothing behind; anything else goes through `close`.
  */
 export function deleteTaskRecord(cwd: string, taskId: string): void {
-  const dir = repoTasksDir(cwd);
-  if (dir === null || taskId.trim() === '') return;
+  if (taskId.trim() === '') return;
   try {
-    rmSync(taskRecordPath(dir, taskId), { force: true });
+    rmSync(taskRecordPath(repoTasksDir(cwd), taskId), { force: true });
   } catch (err) {
     swallow('task-store.delete-record', err);
   }
@@ -95,10 +97,9 @@ export function deleteTaskRecord(cwd: string, taskId: string): void {
 
 /** Read one task record by id. A missing, torn or foreign document is "no record", never raised. */
 export function readTaskRecord(cwd: string, taskId: string): TaskRow | null {
-  const dir = repoTasksDir(cwd);
-  if (dir === null || taskId.trim() === '') return null;
+  if (taskId.trim() === '') return null;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(taskRecordPath(dir, taskId), 'utf8'));
+    const parsed: unknown = JSON.parse(readFileSync(taskRecordPath(repoTasksDir(cwd), taskId), 'utf8'));
     const row = parseTaskDocument(parsed).rows[0] ?? null;
     // The file name is the address: a row for another task inside is a foreign document.
     if (!row || row.taskId !== taskId) return null;
@@ -113,7 +114,6 @@ export function readTaskRecord(cwd: string, taskId: string): TaskRow | null {
  *  resolves against. Unreadable files are skipped, not fatal. */
 export function listTaskRecords(cwd: string): TaskRow[] {
   const dir = repoTasksDir(cwd);
-  if (dir === null) return [];
   let names: string[];
   try {
     names = readdirSync(dir);

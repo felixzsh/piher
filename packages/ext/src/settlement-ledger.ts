@@ -214,18 +214,17 @@ export function planLedgerReplay(input: {
   return out;
 }
 
-/** `<repo>/.piher/tasks/settlement-<sessionId>.jsonl`; null when the session has no id or the
- *  checkout is not a git repository. The name stays out of `listTaskRecords`, which reads `.json`. */
+/** `<workspace>/tasks/settlement-<sessionId>.jsonl`; null when the session has no id. The name
+ *  stays out of `listTaskRecords`, which reads `.json`. */
 export function settlementLedgerPath(cwd: string, sessionId: string): string | null {
   const id = sessionId.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 64);
   if (id === '') return null;
-  const dir = repoTasksDir(cwd);
-  return dir === null ? null : join(dir, `settlement-${id}.jsonl`);
+  return join(repoTasksDir(cwd), `settlement-${id}.jsonl`);
 }
 
 export interface SettlementLedger {
-  /** The backing file, or null when this session has nowhere durable to write (no repository). Then
-   *  every method still works, in memory only — the session behaves exactly as it did before. */
+  /** The backing file, or null when the session has no id to name one. Then every method still
+   *  works, in memory only — the session behaves exactly as it did before. */
   readonly file: string | null;
   events(): readonly SettlementEvent[];
   lastSeq(): number;
@@ -315,7 +314,7 @@ export function planOwedBodies(input: {
 
 /**
  * Open (or create) the ledger for a session. `file: null` keeps everything in memory, which is what
- * a session with no repository and no place for state gets.
+ * a session with no id to name a file gets.
  */
 export function openSettlementLedger(opts: { file: string | null }): SettlementLedger {
   let file: string | null = null;

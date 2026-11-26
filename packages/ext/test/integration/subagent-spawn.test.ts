@@ -15,6 +15,7 @@ import {
   readTaskRecord, repoTasksDir, taskRecordPath, TASK_VIEW_NAME, writeTaskView,
 } from '../../src/task-store.ts';
 import { sessionStatePath } from '../../src/session-state.ts';
+import { mainWorktreeRoot } from '../../src/storage-layout.ts';
 import { HRESUME_LABEL, TASK_LABEL } from '../../src/subagent-session.ts';
 import { planSettleWrite, writeReportDocument } from '../../src/report-documents.ts';
 import { planIndexMode } from '../../src/index-runtime.ts';
@@ -1581,59 +1582,51 @@ test('admission: resumes waiting for their pane cannot hold a spawn behind them'
   });
 });
 
-test('tasks: a spawn outside a git repository still runs, records nothing and says why', async () => {
-  const logged: string[] = [];
-  const origError = console.error;
-  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
-  try {
-    await withWorkerEnv(async (env) => {
-      env.parkPollers();
-      const spawned = await runSubagent(env.pi, { description: 'no-repository task', prompt: PROMPT }, env.cwd);
-      await waitFor(() => env.frames.length === 1);
-      assert.match(spawned.content[0]!.text, /^started subagent/, 'the spawn is not failed by bookkeeping');
-      assert.match(
-        spawned.content[0]!.text,
-        /has no record: after a restart it cannot be listed or closed/,
-        'the acknowledgement says the task has nowhere to live',
-      );
-      assert.equal(repoTasksDir(env.cwd), null);
-      assert.match(spawned.details?.taskId as string, /^[0-9a-f-]{8,}$/, 'the task exists even with nowhere to record it');
-      await waitFor(() => logged.some((l) => /no delegation ledger/.test(l)));
-      assert.ok(logged.some((l) => /no delegation ledger/.test(l) && l.includes(env.cwd)), 'one line names the reason');
-      const taskId = spawned.details?.taskId as string;
-      assert.match(
-        await runSubagentRejects(env.pi, { action: 'resume', taskId: 'ffffffff-0000-4111-8222-333333333333' }, env.cwd),
-        /resume needs a git repository/,
-        `no task directory can answer for ${taskId}`,
-      );
-    }, { gitRepo: false });
-  } finally {
-    console.error = origError;
-  }
+test('tasks: a spawn outside a git repository records under the agent dir, and says nothing to warn about', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await runSubagent(env.pi, { description: 'no-repository task', prompt: PROMPT }, env.cwd);
+    await waitFor(() => env.frames.length === 1);
+    assert.match(spawned.content[0]!.text, /^started subagent/, 'the spawn is not failed by bookkeeping');
+    assert.doesNotMatch(
+      spawned.content[0]!.text,
+      /could not be written/,
+      'the acknowledgement has nothing to warn about: the record lands in the agent dir',
+    );
+    assert.equal(mainWorktreeRoot(env.cwd), null, 'the directory is in no repository');
+    const dir = repoTasksDir(env.cwd);
+    assert.ok(dir.startsWith(join(process.env.PI_CODING_AGENT_DIR!, 'piher', 'tasks')), `records go to the agent dir: ${dir}`);
+    const taskId = spawned.details?.taskId as string;
+    assert.match(taskId, /^[0-9a-f-]{8,}$/);
+    const row = readTaskRecord(env.cwd, taskId);
+    assert.ok(row, 'the task has a record: it can be listed, closed and resumed after a restart');
+    assert.equal(row.taskId, taskId);
+    // Resume gets past the lookup instead of refusing for want of a repository.
+    assert.match(
+      await runSubagentRejects(env.pi, { action: 'resume', taskId: 'ffffffff-0000-4111-8222-333333333333' }, env.cwd),
+      /no history for task/,
+      'resume reads this directory\'s records, not a missing repository',
+    );
+  }, { gitRepo: false });
 });
 
-test('tasks: with no record to answer for it, no view id is written — and one left behind says why', async () => {
+test('tasks: outside a repository the record and its view id outlive a restart, and an id left behind says why', async () => {
   const masterSession = (cwd: string) => join(cwd, 'master-session.jsonl');
   // An id an older run left in the view, with no record behind it: the case that used to answer
-  // "unknown subagent id" with an empty list, after a reload lost the live row.
+  // "unknown subagent id" with an empty list.
   const dangling = 'ffffffff-0000-4111-8222-333333333333';
   await withWorkerEnv(async (env) => {
     env.parkPollers();
     const spawned = await runSubagent(env.pi, { description: 'no-repository view', prompt: PROMPT }, env.cwd);
     await waitFor(() => env.frames.length === 1);
     const taskId = spawned.details?.taskId as string;
-    assert.match(taskId, /^[0-9a-f-]{8,}$/);
-    assert.equal(
-      readTaskView(masterSession(env.cwd)),
-      null,
-      'the spawn wrote no view id: nothing durable can answer for it',
-    );
+    assert.deepEqual(readTaskView(masterSession(env.cwd)), [taskId], 'the view names a task its record answers for');
 
     writeTaskView(masterSession(env.cwd), [dangling]);
     await env.remount!('reload');
     assert.match(
       await runSubagentRejects(env.pi, { action: 'close', agentId: dangling.slice(0, 8) }, env.cwd),
-      /has no record in this repository/,
+      /has no record here/,
       'a view id no record answers for names the reason instead of reading as unknown',
     );
   }, { gitRepo: false, sessionFile: masterSession });
@@ -1650,7 +1643,8 @@ test('tasks: a real git worktree resolves to the main checkout (git, not a simul
     mkdirSync(join(repo, 'packages'));
     assert.equal(repoTasksDir(join(repo, 'packages')), repoTasksDir(repo), 'a subdirectory resolves to its repository');
     assert.equal(repoTasksDir(wt), join(repo, '.piher', 'tasks'), 'the worktree writes the repository tasks');
-    assert.equal(repoTasksDir(dirname(repo)), null, 'no tasks above the repository');
+    // A directory above the repository is in no repository, so it keeps its own records elsewhere.
+    assert.notEqual(repoTasksDir(dirname(repo)), repoTasksDir(repo), 'no tasks above the repository');
   } finally {
     rmSync(wt, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

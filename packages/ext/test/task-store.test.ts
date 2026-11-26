@@ -125,22 +125,24 @@ test('deleteTaskRecord: what never started leaves nothing behind', () => {
   }
 });
 
-test('no repository: writes are dropped with one line, reads stay empty', () => {
+test('no repository: records live under the agent dir, keyed by the directory', () => {
   const outside = mkdtempSync(join(tmpdir(), 'piher-store-out-'));
+  const other = mkdtempSync(join(tmpdir(), 'piher-store-other-'));
+  const agentDir = mkdtempSync(join(tmpdir(), 'piher-store-agent-'));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agentDir;
   try {
-    const logged: string[] = [];
-    const origError = console.error;
-    console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
-    try {
-      assert.equal(writeTaskRecord(outside, taskRow({ cwd: outside })), false);
-      assert.equal(writeTaskRecord(outside, taskRow({ cwd: outside })), false);
-    } finally {
-      console.error = origError;
-    }
-    assert.equal(logged.filter((l) => l.includes(outside)).length, 1, 'one line per checkout');
-    assert.equal(readTaskRecord(outside, 'x'), null);
-    assert.deepEqual(listTaskRecords(outside), []);
+    assert.equal(writeTaskRecord(outside, taskRow({ cwd: outside })), true);
+    const dir = repoTasksDir(outside);
+    assert.ok(dir.startsWith(join(agentDir, 'piher', 'tasks')), `records go under the agent dir: ${dir}`);
+    assert.ok(existsSync(taskRecordPath(dir, 'task-1')), 'the record is on disk');
+    assert.equal(readTaskRecord(outside, 'task-1')?.taskId, 'task-1', 'and it reads back');
+    assert.equal(listTaskRecords(outside).length, 1);
+    assert.equal(repoTasksDir(other) === dir, false, 'two directories never share a history');
+    assert.equal(repoTasksDir(join(outside, 'sub')) === dir, false, 'a subdirectory is its own workspace');
   } finally {
-    rmSync(outside, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    for (const path of [outside, other, agentDir]) rmSync(path, { recursive: true, force: true });
   }
 });
