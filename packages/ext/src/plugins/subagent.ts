@@ -1123,6 +1123,20 @@ export default function subagentPlugin(ctx: Context): void {
       alive = true; // a probe that fails must not spawn a second pane over a live one
     }
     if (alive) return false;
+    // B: a generation this young is still coming up, whatever the probe says. Reading "gone" inside
+    // the boot budget is the core or pi starting — a second pane here would put two pi processes on
+    // one session file, and a steer whose row is not settled yet is not a reason to guess. Only the
+    // implicit revive pays this: `resume` is the operator saying they know the pane is gone.
+    const budget = d.policy?.readinessTimeoutMs ?? runtimePolicy.readinessTimeoutMs;
+    const ageMs = Date.now() - (entry.gen.startedAt || 0);
+    if (entry.gen.consumedAt === null && ageMs >= 0 && ageMs < budget) {
+      throw new ToolError(
+        `Error: task ${entry.taskId} started ${Math.round(ageMs / 1000)}s ago and has not reported yet — `
+        + `that is inside its ${Math.round(budget / 1000)}s boot budget, so its pane is coming up, not `
+        + 'gone. Use action "output" to read it, or action "close" to retire the task: a revive now '
+        + 'would put a second pi on the same session.',
+      );
+    }
     await reviveEntry(entry);
     return true;
   }

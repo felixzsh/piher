@@ -1081,6 +1081,30 @@ test('send: the revived worker\'s report reaches the master (S7/S12)', async () 
   }, { paneSeq: true });
 });
 
+test('revive: a generation still inside its boot budget is not duplicated (B)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await runSubagent(env.pi, { description: 'hola', prompt: PROMPT }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: hola');
+    env.paneGone = true;
+    const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'sigue aqui' }, env.cwd);
+    const revived = sent.details?.paneId as string;
+    assert.notEqual(revived, paneId, 'the first send revived it');
+    // The new pane has not reported, and it is seconds old: a probe that reads "gone" in that window
+    // is the boot, and a second revive would put two pi on the same session file. The harness clears
+    // `paneGone` when a terminal is made, so the boot's blind window is what this sets again.
+    env.paneGone = true;
+    const rejected = await runSubagentRejects(env.pi, { action: 'send', agentId: revived, message: 'again' }, env.cwd);
+    assert.match(rejected, /has not reported yet/);
+    assert.match(rejected, /boot budget/);
+    assert.match(rejected, /second pi on the same session/);
+    assert.equal(env.spawnEnvs.length, 2, 'no second generation while the first is still coming up');
+  }, { paneSeq: true });
+});
+
 test('revive: the second fact is re-derived from the role file, at the base the SPAWN used (S14)', async () => {
   // No PIHER_ROLE_BASE here on purpose: the base is the one the spawn recorded on the row. This test
   // therefore fails if the revive resolves anywhere else (the process cwd holds no such role).
