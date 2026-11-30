@@ -1060,6 +1060,27 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
   });
 });
 
+test('send: the revived worker\'s report reaches the master (S7/S12)', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await runSubagent(env.pi, { description: 'hola', prompt: PROMPT }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: hola');
+    // The pane is gone; the send revives the task into a NEW pane, and the settlement document is
+    // named after the pane — so the watch has to follow the generation, not stay on the dead id.
+    env.paneGone = true;
+    const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'sigue aqui' }, env.cwd);
+    const revived = sent.details?.paneId as string;
+    assert.notEqual(revived, paneId, 'the revive lives in a new pane');
+    // This waits for `consumedAt` to move: with no watch on the new pane it would never move.
+    await env.settle(revived, taskId, 'REPORT: segunda vuelta');
+    const settled = readTaskRecord(env.cwd, taskId)!;
+    assert.notEqual(settled.gen.consumedAt, null, 'the watch followed the generation and consumed it');
+  }, { paneSeq: true });
+});
+
 test('revive: the second fact is re-derived from the role file, at the base the SPAWN used (S14)', async () => {
   // No PIHER_ROLE_BASE here on purpose: the base is the one the spawn recorded on the row. This test
   // therefore fails if the revive resolves anywhere else (the process cwd holds no such role).
@@ -1437,10 +1458,12 @@ test('P3: a send steers a worker that is mid-turn, and the result reports the de
       assert.notEqual(settledAt, null, 'the worker was settled before the send');
       const rejected = await runSubagentRejects(env.pi, { action: 'send', agentId: 'p2', message: 'anyone there?' }, env.cwd);
       // S16 keeps the diagnosis this replaces: a live pane whose extension host is not watching.
-      assert.match(rejected, /is alive but its message channel is dead/);
+      assert.match(rejected, /is alive and its message channel did not confirm the write/);
       assert.match(rejected, /piher\.cmd\.p2/);
-      assert.match(rejected, /NOTHING/);
-      assert.match(rejected, /action "resume"/);
+      assert.match(rejected, /Nothing is confirmed delivered/);
+      assert.match(rejected, /action "close" retires the row/);
+      // `resume` only works in the task's own workspace: offering it here was a dead end.
+      assert.doesNotMatch(rejected, /action "resume"/);
       assert.equal(env.commands.length, panesBefore + 1, 'the write did land in the core');
       const held = await env.client.docGet('piher.cmd.p2');
       assert.equal((held?.value as { text?: string } | null)?.text, 'anyone there?', 'the command stays queued (S12)');

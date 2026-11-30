@@ -280,15 +280,25 @@ function writtenOnlyText(ref: string, paneId: string, commandId: string): string
  * lost; or its document watch is reconnecting and will read it within seconds (a core restart). The
  * write landed, so nothing is lost — but nothing is confirmed delivered either, and a master that
  * called that delivered would wait for a turn that may never start.
+ *
+ * `revived` says this very call brought the pane up: a worker that just booted is not a dead channel,
+ * and the row is already watched (`send` re-arms it when it revives), so its answer arrives by
+ * itself. Naming `resume` is someone else's advice — it only works in the task's own workspace, and
+ * the task's record lives in the child's repository.
  */
-function unreadCommandText(paneId: string, taskId: string, command: string, budgetMs: number): string {
-  return `Error: subagent pane ${paneId} is alive but its message channel is dead (${command} was not `
-    + `confirmed read within ${budgetMs} ms): the worker's extension host is not running there; or it `
-    + 'read the command and could not clear it; or its document watch is reconnecting after a core '
-    + 'restart and will read it within seconds. NOTHING is confirmed delivered and the command stays '
-    + 'in the core, so a worker that comes back applies it — check action "output" before resending, '
-    + 'or raise PIHER_COMMAND_PICKUP_MS if the core is just slow. '
-    + `action "resume" with taskId ${taskId} restarts it in a new pane; action "close" retires the row.`;
+function unreadCommandText(paneId: string, taskId: string, command: string, budgetMs: number, revived = false): string {
+  const tail = revived
+    ? 'The pane was just revived by this call, so this is its boot, not a dead channel: the command '
+      + 'stays in the core and the worker applies it once its extension host is up. Its row is '
+      + 'watched, so the report arrives by itself — check action "output" before resending.'
+    : 'Nothing is confirmed delivered and the command stays in the core, so a worker that comes back '
+      + 'applies it — check action "output" before resending, or raise PIHER_COMMAND_PICKUP_MS if the '
+      + 'core is just slow.';
+  const state = revived ? 'booting' : 'alive';
+  return `Error: subagent pane ${paneId} is ${state} and its message channel did not confirm the write `
+    + `(${command} was not read within ${budgetMs} ms): the worker's extension host is not up yet; or `
+    + 'it read the command and could not clear it; or its document watch is reconnecting and will read '
+    + `it within seconds. ${tail} action "close" retires the row ${taskId}.`;
 }
 
 /** The `resume` refusal for a task with no session anywhere: it names the three places the session
@@ -980,6 +990,11 @@ export default function subagentPlugin(ctx: Context): void {
     if (previousPaneId !== entry.gen.paneId) panes.delete(previousPaneId);
     panes.set(entry.gen.paneId, entry.taskId);
     writeRecord(entry);
+    // S7/S12: the generation changed, so the settlement document's name changed with it
+    // (`piher.rep.<pane>`). Arm the watch for the pane that now exists: the previous generation's
+    // watch reads an address nobody writes again, and a revive that left its report unread would
+    // settle in silence. The boundary is this generation's start, and a later steer re-arms it again.
+    await startPoller(entry.gen.paneId, entry.cwd, entry.gen.startedAt, entry.description);
     return entry;
   }
 
@@ -1360,8 +1375,9 @@ export default function subagentPlugin(ctx: Context): void {
       const boot = boots.get(entry.gen.paneId);
       if (boot) await boot;
       // A pane the core no longer lists cannot read a document, and housekeeping reclaims the panes
-      // of settled workers: revive first (S3) and write to the generation that now exists.
-      await ensureLive(entry);
+      // of settled workers: revive first (S3) and write to the generation that now exists. `revived`
+      // says this call brought the pane up, which is what an unread command then means: a boot.
+      const revived = await ensureLive(entry);
       const written = await writeCommandDocument(client, entry.gen.paneId, command);
       if (!written.ok) {
         return toolError(`Error: failed to reach subagent ${entry.gen.paneId}: ${written.reason} — nothing was delivered.`);
@@ -1385,7 +1401,7 @@ export default function subagentPlugin(ctx: Context): void {
             content: [{ type: 'text', text: writtenOnlyText(taskRef(entry.gen), entry.gen.paneId, command.id) }],
             details: { paneId: entry.gen.paneId },
           }
-          : toolError(unreadCommandText(entry.gen.paneId, entry.taskId, document, commandPickupMs));
+          : toolError(unreadCommandText(entry.gen.paneId, entry.taskId, document, commandPickupMs, revived));
       }
       return {
         content: [{ type: 'text', text: steerResultText(taskRef(entry.gen), entry.gen.paneId, command.id, pickup) }],

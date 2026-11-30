@@ -918,7 +918,7 @@ test('subagent plugin: a send whose command cannot be written fails fast and say
     assert.ok(Date.now() - startedAt < 20_000, `no readiness budget for a live pane (took ${Date.now() - startedAt}ms)`);
     assert.match(text, /nothing was delivered/);
     assert.match(text, /doc\.set failed/, 'the reason the core refused the write is named');
-    assert.doesNotMatch(text, /its message channel is dead/, 'there is no private channel to blame any more');
+    assert.doesNotMatch(text, /did not confirm the write/, 'there is no private channel to blame any more');
   } finally {
     await root.fiber.dispose();
   }
@@ -937,15 +937,15 @@ test('subagent plugin: a live pane whose extension host is not watching is refus
     const startedAt = Date.now();
     const text = await runSubagentRejects(pi, { action: 'send', agentId: 't-silent', message: 'hola' });
     assert.ok(Date.now() - startedAt < 5_000, 'the wait is the pickup budget, not a readiness budget');
-    assert.match(text, /its message channel is dead/);
-    assert.match(text, /extension host is not running/);
-    assert.match(text, /NOTHING/);
+    assert.match(text, /did not confirm the write/);
+    assert.match(text, /extension host is not up yet/);
+    assert.match(text, /Nothing is confirmed delivered/);
     assert.match(text, /piher\.cmd\.t-silent/, 'the refusal names the document that holds it');
-    assert.match(text, /action "resume" with taskId task-silent/);
+    assert.doesNotMatch(text, /action "resume"/, 'resume cannot run from another workspace');
     assert.match(text, /action "output" before resending/, 'the command is queued, so a resend may double it');
     // A doc watch reconnecting after a core restart leaves the same trace while the host is alive and
     // will read seconds later: the refusal names that instead of asserting one cause.
-    assert.match(text, /document watch is reconnecting after a core restart/);
+    assert.match(text, /document watch is reconnecting and will read it within seconds/);
     assert.match(text, /raise PIHER_COMMAND_PICKUP_MS/);
   } finally {
     await root.fiber.dispose();
@@ -966,7 +966,7 @@ test('subagent plugin: a zero pickup budget reports the write alone, as the knob
     assert.match(text, /^Message written for subagent /, 'the documented mode reports the write alone');
     assert.match(text, /PIHER_COMMAND_PICKUP_MS=0 does not wait/);
     assert.match(text, /piher\.cmd\.t-nowait/);
-    assert.doesNotMatch(text, /message channel is dead/, 'nothing failed: the ack was never asked for');
+    assert.doesNotMatch(text, /did not confirm the write/, 'nothing failed: the ack was never asked for');
   } finally {
     await root.fiber.dispose();
   }
