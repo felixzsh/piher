@@ -552,6 +552,12 @@ export interface SubagentPort {
   /** The session ceiling ended report text: every fact delivered so far has its body settled or
    *  abandoned, so the cursor can move to the row cursor instead of holding a debt nobody can pay. */
   abandonOwedBodies?(): void;
+  /** E1/S30: re-announce the settlements the ledger holds and the master never accepted. Called at
+   *  every idle boundary, not only at a start: a notice refused by the host, a crash between the
+   *  append and the send, or a reload in between otherwise leaves a finished worker nobody is told
+   *  about, and the master waits for a report that will never be announced again. At-least-once,
+   *  deduplicated by `(taskId, at)`. */
+  reconcileSettlements?(): Promise<void>;
   /** E8b: what a compaction re-states, from the records: who is running, what settled and is unread,
    *  what failed. Null when this host holds no records to state. */
   compactRoster?(): string | null;

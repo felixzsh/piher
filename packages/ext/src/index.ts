@@ -497,6 +497,15 @@ export default async function (pi: ExtensionAPI) {
       const notice = `Note: ${running.length} background subagent(s) still running: ${brief}. If your task depends on them, wait for their settlement (subagent list to check status); if you will not wait, state why you are abandoning them.`;
       void sendUserMessageAs(notice, 'followUp');
     }
+    // S30: before the flush, so a settlement the ledger holds and the master never accepted rides the
+    // same delivery instead of waiting for the next start — a lost notice is a delay, never a silence.
+    if (lastStopReason !== ABORT_STOP_REASON && !aborted) {
+      try {
+        await subagentPort.current?.reconcileSettlements?.();
+      } catch {
+        // A failed reconciliation is not a failed turn: the facts stay in the ledger for the next one.
+      }
+    }
     if (lastStopReason !== ABORT_STOP_REASON && !aborted) void notices.flush('followUp');
     // One report for this settle, resolved from the settle's own boundary: the closing words of this
     // turn and the core's turn. Both are captured HERE, synchronously — the document write runs off the

@@ -709,6 +709,8 @@ export default function subagentPlugin(ctx: Context): void {
     // E6: the ceiling is a promise to the context, so it wins over the body debt. Everything delivered
     // has its body settled here; the facts stay, and `output` still reads one report on request.
     abandonOwedBodies: () => ledger.markBodiesDelivered(ledger.deliveredSeq()),
+    // S30: what the ledger holds and the master never read, re-announced when the session is idle.
+    reconcileSettlements: () => reconcileSettlements(),
     // E8b: the state a compaction re-states, from the ledger and the records — never from what the
     // conversation said before the summary replaced it.
     compactRoster: () => buildCompactRoster(),
@@ -831,6 +833,19 @@ export default function subagentPlugin(ctx: Context): void {
       await replaySettlements(pollerHost);
     } catch (err) {
       console.error(`piher: settlement replay failed: ${(err as Error)?.message ?? err}`);
+    }
+  }
+
+  /** S30: the same replay at every idle boundary. A settlement fact the master never accepted — a
+   *  notice the host refused, a crash between the ledger append and the send — is re-announced the
+   *  next time this session can hear it, so a lost notice is a delay and never a silence the master
+   *  waits on. Idempotent by `(taskId, at)`: nothing already read is shown twice. */
+  async function reconcileSettlements(): Promise<void> {
+    if (!client.available) return;
+    try {
+      await replaySettlements(pollerHost);
+    } catch (err) {
+      console.error(`piher: settlement reconcile failed: ${(err as Error)?.message ?? err}`);
     }
   }
 

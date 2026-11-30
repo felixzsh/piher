@@ -423,6 +423,33 @@ const cursorOnDisk = (world: World): number => {
   }
 };
 
+test('S30: the idle sweep re-announces it in the same process, without a reload', async () => {
+  const world = createWorld();
+  try {
+    // The worker settles while the master is mid-turn: the fact is in the ledger, the notice in RAM.
+    let busy = true;
+    const live = boot(world, { busy: () => busy });
+    await runLoop(live, world);
+    assert.equal(live.accepted.length, 0, 'the notice only reached the buffer');
+    assert.equal(live.ledger.deliveredSeq(), 0, 'pi accepted nothing');
+    // The run loop closes the row to end the watch: a test device, not a settled task, and a closed row
+    // is final for the planner. The fact is what is re-delivered here.
+    live.tasks.get(TASK)!.closedAt = null;
+
+    // The turn ends: the same process reconciles before flushing. No reload, no new boot.
+    busy = false;
+    assert.equal(await replaySettlements(live.host), 1, 'the idle boundary delivers what a start would');
+    assert.equal(live.accepted.filter((text) => text.includes(REPORT_TEXT)).length, 1,
+      'the report body arrives exactly once');
+    assert.equal(recordOf(world).gen.consumedAt, REPORT_AT, 'the row carries the settlement it accepted');
+    assert.equal(live.ledger.deliveredSeq(), 1, 'and the cursor moves only now');
+    // A loss is therefore a delay, never a silence: the next boundary has nothing left to say.
+    assert.equal(await replaySettlements(live.host), 0, 'nothing is announced twice');
+  } finally {
+    world.dispose();
+  }
+});
+
 test('E1 (a): a settlement the master never read is re-delivered exactly once after a restart', async () => {
   const world = createWorld();
   try {

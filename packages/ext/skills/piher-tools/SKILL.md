@@ -121,7 +121,11 @@ blocked. It does not dump the pane by default: that buffer is boot chrome (banne
 extensions) around the same words, so the full text is behind `full: true`. You rarely need
 `output` at all: a settlement notice already carries the worker's own message, a body it could
 not carry arrives with the next delivery, and a notice never arrives empty for a worker that
-answered. `list` shows
+answered. That delivery is a guarantee, not a hope: a notice kept out of a busy turn, refused,
+or lost to a reload is re-announced when the session next goes idle, so a report announced is a
+report you will read. Never spend a second turn waiting for one — if the settlement says the
+body is coming, the next delivery brings it; if it names `subagent(action:"output", agentId:…)`,
+that call is the whole report and no delivery will follow. `list` shows
 every actionable task of this session with its state and handle, plus another session's live
 worker marked `[otra sesión]` — never a grandchild, which its own parent lists; states are
 `running`, `idle`, `no report`, `no pane`. `agentId`

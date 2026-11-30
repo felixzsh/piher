@@ -147,6 +147,13 @@ task's state comes from.
   with the notice: it is reconstructed from the records and the ledger on `session_start` (reload,
   resume, fork) and survives a compaction the same way the roster does. A notice that still owes bodies
   says how many are pending, and it names no call to make — there is nothing to call (S27).
+- **S30.** A settlement ends in a state the master can act on, and never in "wait and see". Every fact the
+  ledger holds carries either its body or the one call that reads it, and the queue pays a body or
+  declares it — a promise is only emitted while a scheduled delivery can keep it. A fact the master never
+  accepted (a refused notice, a crash between the append and the send, a reload in between) is
+  re-announced at **every idle boundary** — `agent_settled`, not just `session_start` — so a lost notice
+  costs a turn and never becomes a silence the master waits on forever. At-least-once, deduplicated by
+  `(taskId, at)`.
 
 ## Cleanliness
 
