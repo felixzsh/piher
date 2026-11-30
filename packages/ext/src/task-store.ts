@@ -46,12 +46,16 @@ function agentBaseDir(): string {
  * and `close` could not close it once the process that held the row was gone.
  */
 function looseTasksDir(cwd: string): string {
+  return join(agentBaseDir(), 'piher', TASKS_DIR_NAME, keyFor(cwd));
+}
+
+/** A stable short key for a directory, used where its own path cannot be the address. */
+function keyFor(cwd: string): string {
   let real = resolve(cwd);
   try {
     real = realpathSync(cwd);
   } catch { /* a directory that is gone keeps the key it had */ }
-  const key = createHash('sha256').update(real).digest('hex').slice(0, 16);
-  return join(agentBaseDir(), 'piher', TASKS_DIR_NAME, key);
+  return createHash('sha256').update(real).digest('hex').slice(0, 16);
 }
 
 export function taskRecordPath(dir: string, taskId: string): string {
@@ -128,6 +132,70 @@ export function listTaskRecords(cwd: string): TaskRow[] {
     if (row) rows.push(row);
   }
   return rows;
+}
+
+/**
+ * What a master needs to find a task it delegated once its own session is gone: the child's
+ * repository, where the record lives, and the pane its last generation had, which names the report
+ * document. Written beside the task directory, never inside it — `tasks/` holds records only.
+ */
+export interface SpawnRef {
+  /** The workspace whose master delegated it: two loose directories share one agent dir. */
+  master: string;
+  cwd: string;
+  paneId: string;
+  description: string;
+  at: number;
+}
+
+export function spawnIndexPath(masterCwd: string): string {
+  // Piher's own bookkeeping, in the agent dir: a repository holds its records and its view, never a
+  // machine-local index. One file per workspace, keyed by its path.
+  return join(agentBaseDir(), 'piher', 'spawn-index', `${keyFor(masterCwd)}.json`);
+}
+
+/** Best effort, like every other index piher keeps: a write that fails costs discoverability, never
+ *  the delegation itself. A revive overwrites the pane, which is the fact that changes. */
+export function recordSpawn(masterCwd: string, taskId: string, ref: SpawnRef): void {
+  try {
+    const file = spawnIndexPath(masterCwd);
+    const spawns = readSpawnMap(file);
+    spawns[taskId] = { ...ref, master: masterCwd };
+    writeDocument(file, { version: 1, spawns });
+  } catch (err) {
+    swallow('task-store.record-spawn', err);
+  }
+}
+
+/** This workspace's pointers, newest first. Anything unreadable is skipped, never fatal. */
+export function readSpawns(masterCwd: string): Array<{ taskId: string } & SpawnRef> {
+  return Object.entries(readSpawnMap(spawnIndexPath(masterCwd)))
+    .map(([taskId, ref]) => ({ taskId, ...ref }))
+    .filter((ref) => ref.master === masterCwd)
+    .sort((a, b) => b.at - a.at);
+}
+
+function readSpawnMap(file: string): Record<string, SpawnRef> {
+  const out: Record<string, SpawnRef> = {};
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { spawns?: unknown };
+    const spawns = parsed?.spawns;
+    if (!spawns || typeof spawns !== 'object' || Array.isArray(spawns)) return out;
+    for (const [taskId, raw] of Object.entries(spawns as Record<string, unknown>)) {
+      const ref = raw as Partial<SpawnRef> | null;
+      if (!ref || typeof ref.cwd !== 'string' || typeof ref.paneId !== 'string') continue;
+      out[taskId] = {
+        master: typeof ref.master === 'string' ? ref.master : '',
+        cwd: ref.cwd,
+        paneId: ref.paneId,
+        description: typeof ref.description === 'string' ? ref.description : '',
+        at: typeof ref.at === 'number' ? ref.at : 0,
+      };
+    }
+  } catch (err) {
+    swallow('task-store.read-spawns', err);
+  }
+  return out;
 }
 
 /**

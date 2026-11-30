@@ -21,7 +21,7 @@ import { sleep } from './subagent-core.ts';
 import {
   isClosed, type TaskEntry, type TaskObservation, type TaskRow,
 } from './task-row.ts';
-import { readTaskRecord, readTaskView, seedTaskView, TASK_VIEW_NAME } from './task-store.ts';
+import { readSpawns, readTaskRecord, readTaskView, seedTaskView, TASK_VIEW_NAME } from './task-store.ts';
 import type { PaneStateSlot } from './plugins/bg-job.ts';
 
 /* ── task restore + recovery ─────────────────────────────── */
@@ -144,6 +144,58 @@ export async function interruptSubtree(
     try { await client.interrupt(id); } catch { /* already finished: nothing to stop */ }
   }
   return { interrupted, unverified: false };
+}
+
+/** A task whose report arrived while no session was listening: the record says a report was
+ *  delivered and that no settlement consumed it, and this session does not know the task at all. */
+export interface OrphanSettlement {
+  taskId: string;
+  paneId: string;
+  description: string;
+  /** The child's repository, so the notice can name where its record is. */
+  cwd?: string;
+}
+
+/** D: the master's own view dies with its session, so a worker that reported afterwards is nobody's
+ *  row. The spawn index names what this workspace delegated and where the record lives; the record
+ *  says whether a report is waiting. Known (this session holds it) and closed tasks are not orphans,
+ *  and neither is one whose settlement was consumed — that is finished work, not lost work. */
+export function planOrphanRecovery(
+  spawns: ReadonlyArray<{ taskId: string; paneId: string; description: string; cwd?: string }>,
+  rows: ReadonlyMap<string, TaskRow>,
+  known: ReadonlySet<string>,
+): OrphanSettlement[] {
+  const out: OrphanSettlement[] = [];
+  for (const spawn of spawns) {
+    if (known.has(spawn.taskId)) continue;
+    const row = rows.get(spawn.taskId);
+    if (!row || isClosed(row)) continue;
+    if (!row.gen.reportDelivered || row.gen.consumedAt !== null) continue;
+    out.push({
+      taskId: spawn.taskId,
+      paneId: row.gen.paneId || spawn.paneId,
+      description: row.description || spawn.description,
+      ...(spawn.cwd ? { cwd: spawn.cwd } : {}),
+    });
+  }
+  return out;
+}
+
+/** D: settlements this workspace never consumed, found through the master's spawn index. A worker
+ *  that reports after its master's session ended leaves a record and a report document nobody holds;
+ *  this is how the next session in the same workspace hears about it. */
+export async function recoverOrphanedSettlements(
+  masterCwd: string,
+  known: ReadonlySet<string>,
+): Promise<OrphanSettlement[]> {
+  const spawns = readSpawns(masterCwd);
+  if (spawns.length === 0) return [];
+  const rows = new Map<string, TaskRow>();
+  for (const spawn of spawns) {
+    const row = readTaskRecord(spawn.cwd, spawn.taskId);
+    if (row) rows.set(spawn.taskId, row);
+  }
+  return planOrphanRecovery(spawns, rows, known);
 }
 
 export interface TaskBoardHost {

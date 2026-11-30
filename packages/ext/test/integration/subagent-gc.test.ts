@@ -1,7 +1,7 @@
 /** Board hygiene: gc-core decision tables (task tabs, terminals) and the plugin-level GC pass. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -13,13 +13,14 @@ import { checkoutSpaceId } from '../../src/worktree.ts';
 import type { CoreClientLike } from '../../src/core-client.ts';
 import type { TerminalInfo } from '../../src/core-client.ts';
 import { subtreeOf } from '../../src/core-client.ts';
-import { interruptSubtree, reapSubtree } from '../../src/subagent-gc.ts';
+import { interruptSubtree, planOrphanRecovery, reapSubtree } from '../../src/subagent-gc.ts';
 import type { SubtreeCounts } from '../../src/task-row.ts';
 import {
   decideCheckoutSpaces, formatIdleCheckoutNotice, shouldClosePane, shouldCloseTaskTab,
   type CheckoutRowLike, type GcEntryLike,
 } from '../../src/gc-core.ts';
 import * as gcCore from '../../src/gc-core.ts';
+import { recordSpawn, spawnIndexPath, writeTaskRecord } from '../../src/task-store.ts';
 
 const NOW = 1_000_000;
 const TTL = 600_000;
@@ -219,6 +220,57 @@ async function gcPass(
     await root.fiber.dispose();
   }
 }
+
+test('orphan recovery: a settlement nobody consumed is named, a finished one is not (D)', () => {
+  const spawns = [
+    { taskId: 'waiting', paneId: 'p1', description: 'lead' },
+    { taskId: 'known', paneId: 'p2', description: 'mine' },
+    { taskId: 'read', paneId: 'p3', description: 'consumed' },
+    { taskId: 'silent', paneId: 'p4', description: 'never reported' },
+    { taskId: 'over', paneId: 'p5', description: 'closed' },
+  ];
+  const waiting = taskRow({ taskId: 'waiting', paneId: 'p1', description: 'lead', reportDelivered: { fingerprint: 'f', at: 1 } });
+  const read = taskRow({ taskId: 'read', paneId: 'p3', description: 'consumed', consumedAt: 5, reportDelivered: { fingerprint: 'f', at: 1 } });
+  const silent = taskRow({ taskId: 'silent', paneId: 'p4', description: 'never reported' });
+  const over = taskRow({ taskId: 'over', paneId: 'p5', description: 'closed', closedAt: 9, reportDelivered: { fingerprint: 'f', at: 1 } });
+  const rows = new Map([[waiting.taskId, waiting], [read.taskId, read], [silent.taskId, silent], [over.taskId, over]]);
+  // `known` is this session's own row; the rest are the four ways a pointer is not a lost settlement.
+  assert.deepEqual(planOrphanRecovery(spawns, rows, new Set(['known'])), [
+    { taskId: 'waiting', paneId: 'p1', description: 'lead' },
+  ]);
+});
+
+test('orphan recovery: session start names a settlement the previous session never consumed (D)', async () => {
+  const master = mkdtempSync(join(tmpdir(), 'orphan-master-'));
+  const child = mkdtempSync(join(tmpdir(), 'orphan-child-'));
+  mkdirSync(join(master, '.git'), { recursive: true });
+  mkdirSync(join(child, '.git'), { recursive: true });
+  const taskId = 'orphan-1';
+  // The worker reported after its master's session ended: the record holds a delivered report and
+  // no consumed settlement, and the index is what tells the next session where that record lives.
+  writeTaskRecord(child, taskRow({
+    taskId, paneId: 'p-orphan', cwd: child, description: 'lead orphan',
+    reportDelivered: { fingerprint: 'f', at: 1 },
+  }));
+  recordSpawn(master, taskId, { master, cwd: child, paneId: 'p-orphan', description: 'lead orphan', at: 1_000 });
+  const { root, pi } = await mountSubagent({
+    client: { listTerminals: async () => [] },
+    deps: { getCwd: () => master, getSessionFile: () => null },
+  });
+  try {
+    await fire(pi, 'session_start', { reason: 'startup' }, {});
+    const said = pi.userSent.map((m) => String(m.content)).join('\n');
+    assert.match(said, /Settlements never consumed in this workspace \(1\)/);
+    assert.match(said, new RegExp(taskId));
+    assert.match(said, /p-orphan/);
+    assert.match(said, /orphan-child/);
+  } finally {
+    await root.fiber.dispose();
+    rmSync(spawnIndexPath(master), { force: true });
+    rmSync(master, { recursive: true, force: true });
+    rmSync(child, { recursive: true, force: true });
+  }
+});
 
 test('ownSubtreeCounts: the account means the same thing before and after a restart (S15)', async () => {
   // Memory holds the live rows, but a restore deliberately drops a closed one, and a previous run's

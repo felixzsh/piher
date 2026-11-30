@@ -7,8 +7,9 @@ import { join } from 'node:path';
 import { parseTaskDocument } from '../src/task-row.ts';
 import { sessionStatePath } from '../src/session-state.ts';
 import {
-  deleteTaskRecord, listTaskRecords, readTaskRecord, readTaskView, repoTasksDir,
-  seedTaskView, taskRecordPath, TASK_VIEW_NAME, writeTaskRecord, writeTaskView,
+  deleteTaskRecord, listTaskRecords, readSpawns, readTaskRecord, readTaskView, recordSpawn,
+  repoTasksDir, seedTaskView, spawnIndexPath, taskRecordPath, TASK_VIEW_NAME, writeTaskRecord,
+  writeTaskView,
 } from '../src/task-store.ts';
 import { taskRow } from './test-utils.ts';
 
@@ -21,6 +22,38 @@ const repo = (): string => {
 const sessionFile = (): string =>
   join(mkdtempSync(join(tmpdir(), 'piher-store-sess-')),
     '2026-01-01T00-00-00-000Z_aaaaaaaa-0000-4000-8000-000000000000.jsonl');
+
+test('spawn index: the pointer a master finds after its own session is gone', () => {
+  const master = repo();
+  const child = repo();
+  try {
+    recordSpawn(master, 'task-1', {
+      master, cwd: child, paneId: 'p1', description: 'probe', at: 1_000,
+    });
+    // A revive moves the pane; the pointer follows it, never a second entry.
+    recordSpawn(master, 'task-1', {
+      master, cwd: child, paneId: 'p2', description: 'probe', at: 2_000,
+    });
+    assert.deepEqual(readSpawns(master), [
+      { taskId: 'task-1', master, cwd: child, paneId: 'p2', description: 'probe', at: 2_000 },
+    ]);
+    // It lives in the agent dir, keyed by the workspace: a repository keeps its record and its view,
+    // never a machine-local index.
+    assert.ok(!spawnIndexPath(master).startsWith(master), 'nothing added under the checkout');
+    assert.ok(!spawnIndexPath(master).includes('.piher'), 'piher bookkeeping lives in the agent dir');
+    // Another workspace reads its own pointers only, and a torn file reads as none.
+    const other = repo();
+    assert.deepEqual(readSpawns(other), [], 'no index yet, no pointers');
+    mkdirSync(join(spawnIndexPath(other), '..'), { recursive: true });
+    writeFileSync(spawnIndexPath(other), '{torn');
+    assert.deepEqual(readSpawns(other), []);
+    rmSync(spawnIndexPath(other), { force: true });
+    rmSync(spawnIndexPath(master), { force: true });
+  } finally {
+    rmSync(master, { recursive: true, force: true });
+    rmSync(child, { recursive: true, force: true });
+  }
+});
 
 test('record round-trip: one row inside the shared envelope, read back whole', () => {
   const dir = repo();

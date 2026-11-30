@@ -47,6 +47,7 @@ import {
   deleteTaskRecord,
   listTaskRecords,
   readTaskRecord,
+  recordSpawn,
   repoTasksDir,
   writeTaskRecord,
   writeTaskView,
@@ -74,9 +75,11 @@ import {
   interruptSubtree,
   createGcController,
   reapSubtree,
+  recoverOrphanedSettlements,
   restoreTasks,
   retirePane,
   seedForkView,
+  type OrphanSettlement,
 } from '../subagent-gc.ts';
 import {
   missingCheckoutText,
@@ -484,7 +487,21 @@ export default function subagentPlugin(ctx: Context): void {
   /** Write one task record: the task, its current generation and its decision. False when the
    *  spawn sits outside a git repository, where no record can exist. */
   function writeRecord(entry: TaskEntry): boolean {
-    return writeTaskRecord(entry.cwd, entry);
+    const ok = writeTaskRecord(entry.cwd, entry);
+    // D: the pointer that outlasts this session. A master that dies before its worker reports leaves
+    // a record in the child's repository that no view names any more; this index is what the next
+    // session in the same workspace reads to find it. Best effort, like the record itself.
+    const master = d.getCwd?.() ?? process.cwd();
+    if (ok) {
+      recordSpawn(master, entry.taskId, {
+        master,
+        cwd: entry.cwd,
+        paneId: entry.gen.paneId,
+        description: entry.description,
+        at: entry.gen.startedAt || Date.now(),
+      });
+    }
+    return ok;
   }
 
   /**
@@ -817,6 +834,28 @@ export default function subagentPlugin(ctx: Context): void {
     }
   }
 
+  /** D: settlements a previous session in this workspace never consumed — the worker reported after
+   *  its master's session ended, so no view names it any more. Said once, with the way to read each:
+   *  the task is not adopted (another session owns it), but the work stops being invisible. */
+  async function recoverOrphanedSettlementsFor(cwd: string | undefined): Promise<void> {
+    let orphans: readonly OrphanSettlement[] = [];
+    try {
+      orphans = await recoverOrphanedSettlements(cwd ?? d.getCwd?.() ?? process.cwd(), new Set(viewIds));
+    } catch (err) {
+      console.error(`piher: orphaned settlement recovery failed: ${(err as Error)?.message ?? err}`);
+      return;
+    }
+    if (orphans.length === 0) return;
+    const lines = [
+      `Settlements never consumed in this workspace (${orphans.length}): a worker reported after its master's`,
+      'session ended. Each one is finished work whose answer nobody read. Its report is the document',
+      '`piher.rep.<pane>`; its record, with the task id and the pane, is the path below:',
+      ...orphans.map((o) => `- ${o.description || 'worker'} (task ${o.taskId}, pane ${o.paneId})`
+        + (o.cwd ? ` — record ${o.cwd}/.piher/tasks/${o.taskId}.json` : '')),
+    ];
+    try { await injectNotice(lines.join('\n')); } catch { /* a refused notice is not a failed start */ }
+  }
+
   scoped.on('session_start', async (event: unknown, eventCtx: unknown) => {
     // S9: the id this run will use joins the set the listing attributes rows to (it only grows).
     noteOwnSession();
@@ -831,6 +870,7 @@ export default function subagentPlugin(ctx: Context): void {
     const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
     restoreTasks(board, typeof ctxCwd === 'string' ? ctxCwd : undefined);
     await replaySettlementLedger(typeof ctxCwd === 'string' ? ctxCwd : undefined);
+    await recoverOrphanedSettlementsFor(typeof ctxCwd === 'string' ? ctxCwd : undefined);
     await recoverRunningPollers('session_start');
   });
   scoped.on('session_tree', async (_event: unknown, eventCtx: unknown) => {
