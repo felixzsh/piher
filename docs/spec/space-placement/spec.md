@@ -35,7 +35,15 @@ Inside a **checkout** the space is the checkout's own (D100 keeps its behaviour)
 the source of the id differs.
 
 When two spaces both hold a terminal in that directory, the caller's own space wins if it is one of
-them, otherwise the lowest space id, so a repeated spawn never alternates between tabs.
+them; otherwise a space of the caller's own workspace; otherwise the lowest space id, so a repeated
+spawn never alternates between tabs. The same repo opened in two workspaces is the case that needs
+the middle step, and without it the pane lands in a workspace the person is not looking at.
+
+The caller's own space is its placement label, or — when it carries none, as a person's terminal
+does — the space the app says holds its terminal. Its workspace is read from the app's own `desks`
+groups in `shared.json`: piher reads the file through the app boundary and never its meaning, and no
+group at all (an unreadable file, a shape it does not know, a space no workspace keeps) leaves the
+old lowest-id answer in place.
 
 ## S3 — one tab per name, in that space
 
@@ -97,6 +105,10 @@ space it is in; `tab` alone no longer pulls a child into the caller's space.
 
 - The app's `ls` reports each space's terminals, and the core's `ls` reports each terminal's cwd.
   Both are already read elsewhere in piher, so the join needs no new source.
+- **Added by the two-workspace tiebreak (S2):** the app's workspaces are the `desks` groups of its
+  `shared.json`, at the app's home (`HERDR_APP_HOME`, else `XDG_CONFIG_HOME/herdr-app`, else
+  `~/.config/herdr-app`). They belong to the app's spaces mod, so only the ids in each `keep` are
+  read. Reading a file is not a write, and a missing one is no answer, never an error.
 - **Resolved (U1):** the app adopts an unknown space or tab under the label's id, unnamed
   (`window.rs:2304`, `adopt`), and splits into one it already has. Placement is therefore
   label-only: no app call creates a tab, and the tab piher names stays unnamed until someone renames

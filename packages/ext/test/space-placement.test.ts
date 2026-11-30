@@ -2,8 +2,11 @@
  *  core's terminal cwds — no app, socket or process is involved in any of it. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveAppPlacement, type AppSpace } from '../src/space-placement.ts';
-import { HerdrApp } from '../src/worktree-io.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { resolveAppPlacement, spaceOfTerminal, type AppSpace } from '../src/space-placement.ts';
+import { HerdrApp, workspaceSpacesOf } from '../src/worktree-io.ts';
 
 /** The app's `ls`, cut to what a placement reads: a space, its tabs, the terminals inside them. */
 const spaces: AppSpace[] = [
@@ -127,4 +130,77 @@ test('S6: the app boundary reads the window\'s spaces, and a closed app answers 
   // An answer that is not the app's list is no answer either.
   const garbled = new HerdrApp('herdr-app', 1_000, async () => ({ stdout: 'not json', stderr: '' }));
   assert.equal(await garbled.list(), null);
+});
+
+test('S2: a directory kept in two workspaces lands in the caller\'s, not in the lowest id\'s', () => {
+  // The same repo, opened in two spaces: one per workspace the person keeps. Both own the directory,
+  // so the id decides — until the caller's workspace is known.
+  const two: AppSpace[] = [
+    { id: 'sp-aaa', tabs: [{ id: 'tb-aaa', terminals: ['tA'] }] },
+    { id: 'sp-zzz', tabs: [{ id: 'tb-zzz', terminals: ['tZ'] }] },
+  ];
+  const cwds = new Map([
+    ['tA', '/repos/botflota'],
+    ['tZ', '/repos/botflota'],
+  ]);
+  const placed = (ownSpaceId: string | null, keep: readonly string[] | null) =>
+    resolveAppPlacement({
+      cwd: '/repos/botflota',
+      spaces: two,
+      terminalCwds: cwds,
+      ownSpaceId,
+      workspaceSpaceIds: keep ? new Set(keep) : null,
+    });
+  // No workspace to read: the old answer stands, so a repeated spawn still never alternates.
+  assert.deepEqual(placed(null, null), { spaceId: 'sp-aaa', tabId: 'tb-aaa' });
+  // The caller's workspace decides, even when its space is the higher id.
+  assert.deepEqual(placed('sp-master', ['sp-master', 'sp-zzz']), {
+    spaceId: 'sp-zzz',
+    tabId: 'tb-zzz',
+  });
+  // A workspace that keeps neither candidate changes nothing.
+  assert.deepEqual(placed('sp-master', ['sp-master']), { spaceId: 'sp-aaa', tabId: 'tb-aaa' });
+  // The caller's own space still outranks its workspace.
+  assert.deepEqual(placed('sp-zzz', ['sp-master', 'sp-aaa']), { spaceId: 'sp-zzz', tabId: 'tb-zzz' });
+});
+
+test('S2: a caller with no label is found by its terminal, and reads its workspace from there', () => {
+  // A person's terminal carries no `herdr.space` label; the app still says which space holds it.
+  assert.equal(spaceOfTerminal(spaces, 'tA'), 'sp-a');
+  assert.equal(spaceOfTerminal(spaces, 'tZ'), null, 'a terminal in no space names nothing');
+});
+
+test('S2: the workspace groups are read from the app\'s shared state, and no answer is null', () => {
+  const shared = JSON.stringify({
+    desks: {
+      list: [
+        { id: 'dk-1', name: 'Bardo', keep: ['sp-a', 'sp-b'], hide: [] },
+        { id: 'dk-2', name: 'Other', keep: ['sp-c'] },
+      ],
+    },
+  });
+  assert.deepEqual(workspaceSpacesOf(shared, 'sp-b'), ['sp-a', 'sp-b'], 'the workspace that keeps it');
+  assert.deepEqual(workspaceSpacesOf(shared, 'sp-c'), ['sp-c']);
+  assert.equal(workspaceSpacesOf(shared, 'sp-none'), null, 'a space in no workspace');
+  assert.equal(workspaceSpacesOf('not json', 'sp-a'), null);
+  assert.equal(workspaceSpacesOf(JSON.stringify({}), 'sp-a'), null, 'the groups are absent');
+  assert.equal(
+    workspaceSpacesOf(JSON.stringify({ desks: { list: [{ keep: ['sp-a', 7] }] } }), 'sp-a'),
+    null,
+    'a keep that is not all ids is no answer',
+  );
+});
+
+test('S2: the app boundary answers a space\'s workspace, and a missing file is null', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'piher-app-workspaces-'));
+  writeFileSync(
+    join(home, 'shared.json'),
+    JSON.stringify({ desks: { list: [{ id: 'dk-1', name: 'Bardo', keep: ['sp-a', 'sp-b'] }] } }),
+  );
+  const exec = async () => ({ stdout: '', stderr: '' });
+  const app = new HerdrApp('herdr-app', 1_000, exec, home);
+  assert.deepEqual(await app.spacesOf('sp-b'), ['sp-a', 'sp-b']);
+  assert.equal(await app.spacesOf('sp-gone'), null);
+  const missing = new HerdrApp('herdr-app', 1_000, exec, join(home, 'absent'));
+  assert.equal(await missing.spacesOf('sp-b'), null, 'no shared state, no workspace, no error');
 });

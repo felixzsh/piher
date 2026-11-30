@@ -507,7 +507,7 @@ interface WorkerEnv {
  * hands out p2, p3, … for multi-worker tests. */
 async function withWorkerEnv(
   fn: (env: WorkerEnv) => Promise<void>,
-  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean; deps?: Record<string, unknown>; appSpaces?: () => readonly AppSpace[] | null } = {},
+  opts: { childCwd?: string; paneSeq?: boolean; gitRepo?: boolean; sessionFile?: string | ((cwd: string) => string); policy?: Partial<RuntimePolicy>; brokenSessionRoot?: boolean; deps?: Record<string, unknown>; appSpaces?: () => readonly AppSpace[] | null; appWorkspaces?: (spaceId: string) => readonly string[] | null } = {},
 ): Promise<void> {
   const home = new TempHome('piher-spawn-home-');
   const cwd = mkdtempSync(join(tmpdir(), 'piher-spawn-cwd-'));
@@ -730,6 +730,11 @@ async function withWorkerEnv(
       deps: {
         // S6: the app is one port, and a test that does not name it has none — never the real window.
         appSpaces: { list: async () => (opts.appSpaces ? opts.appSpaces() : null) },
+        // S2: the workspaces the app keeps, which decide a tie between two spaces of one directory.
+        appWorkspaces: {
+          spacesOf: async (spaceId: string) =>
+            (opts.appWorkspaces ? opts.appWorkspaces(spaceId) : null),
+        },
         // S8: role names resolve at this workspace, the base a spawn records and hands its child.
         getRoleBase: () => cwd,
         ...((sessionPath || opts.policy || opts.brokenSessionRoot)
@@ -2507,6 +2512,32 @@ test('spawn cwd: the pane names that directory\'s space and joins its tab (S1/S2
     assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp-repo', 'the directory names the space');
     assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-repo', 'the tab the space already has');
   }, { appSpaces: repoSpace });
+});
+
+test('spawn cwd: a repo kept in two spaces lands in the caller\'s workspace (S2)', async () => {
+  // The same directory, claimed by two spaces: one per workspace the person keeps. The lowest id
+  // is the other workspace's, and before the caller was read that is where the pane went.
+  const two = (): AppSpace[] => ([
+    { id: 'sp-aaa', tabs: [{ id: 'tb-aaa', terminals: ['t-other'] }] },
+    { id: 'sp-zzz', tabs: [{ id: 'tb-zzz', terminals: ['t-mine'] }] },
+  ]);
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    env.terminals.push(terminalInfo({ id: 't-other', cwd: env.cwd }));
+    env.terminals.push(terminalInfo({ id: 't-mine', cwd: env.cwd }));
+    const result = await runSubagent(
+      env.pi,
+      { description: 'lead', prompt: PROMPT, cwd: env.cwd },
+      env.cwd,
+    );
+    assert.match(result.content[0]!.text, /^started subagent/);
+    // The caller keeps sp-zzz: its workspace decides the tie, not the id.
+    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp-zzz', 'the caller\'s workspace wins');
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-zzz', 'and the tab that space has');
+  }, {
+    appSpaces: two,
+    appWorkspaces: (spaceId) => (spaceId === 'sp0' ? ['sp0', 'sp-zzz'] : null),
+  });
 });
 
 test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async () => {

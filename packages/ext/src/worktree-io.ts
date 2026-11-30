@@ -9,9 +9,12 @@
  */
 import { execFile as nodeExecFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimePolicy } from './runtime-policy.ts';
-import type { AppSpace, AppSpaces } from './space-placement.ts';
+import type { AppSpace, AppSpaces, AppWorkspaces } from './space-placement.ts';
 import type { CheckoutIo, CheckoutSpace } from './worktree.ts';
 
 const execFile = promisify(nodeExecFile);
@@ -130,15 +133,22 @@ const APP_TIMEOUT_MS = 5000;
  * Reading and closing a space, which only the app can do. Opening one costs nothing (the label makes
  * the app create it), so this is the single place piher talks to `herdr-app`.
  */
-export class HerdrApp implements CheckoutSpace, AppSpaces {
+export class HerdrApp implements CheckoutSpace, AppSpaces, AppWorkspaces {
   private readonly bin: string;
   private readonly timeoutMs: number;
   private readonly exec: Exec;
+  private readonly home: string;
 
-  constructor(bin = 'herdr-app', timeoutMs = APP_TIMEOUT_MS, exec: Exec = execFile as unknown as Exec) {
+  constructor(
+    bin = 'herdr-app',
+    timeoutMs = APP_TIMEOUT_MS,
+    exec: Exec = execFile as unknown as Exec,
+    home = appHome(),
+  ) {
     this.bin = bin;
     this.timeoutMs = timeoutMs;
     this.exec = exec;
+    this.home = home;
   }
 
   /** The window's spaces, their tabs and the terminals inside them — the answer a placement joins the
@@ -152,6 +162,17 @@ export class HerdrApp implements CheckoutSpace, AppSpaces {
         maxBuffer: MAX_BUFFER,
       });
       return parseAppSpaces(stdout);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The spaces of the workspace that keeps `spaceId`, read from the app's own shared state (the
+   *  `desks` groups its spaces mod writes beside the window). Best effort like every other app
+   *  answer: a missing or unexpected file is null, and the tie falls back to the lowest id (S2). */
+  async spacesOf(spaceId: string): Promise<readonly string[] | null> {
+    try {
+      return workspaceSpacesOf(await readFile(join(this.home, 'shared.json'), 'utf8'), spaceId);
     } catch {
       return null;
     }
@@ -237,4 +258,34 @@ function parseJson(stdout: unknown): unknown {
   } catch {
     return null;
   }
+}
+
+/** The app's home, by the rule the app itself uses (`app_dir()` in `mods.rs`): `HERDR_APP_HOME` wins,
+ *  so an experiment or a test never has to read the person's real window. */
+export function appHome(env: Record<string, string | undefined> = process.env): string {
+  const explicit = env['HERDR_APP_HOME'];
+  if (explicit) return explicit;
+  return join(env['XDG_CONFIG_HOME'] || join(homedir(), '.config'), 'herdr-app');
+}
+
+/**
+ * The app's `shared.json` → the spaces of the workspace that keeps `spaceId`. The `desks` groups are
+ * the app's spaces mod's own state, so their shape is read and never trusted: no `desks`, no list, a
+ * keep that is not all strings, or a space that no workspace keeps all answer null, and the caller
+ * keeps the tie it had before.
+ */
+export function workspaceSpacesOf(text: unknown, spaceId: string): string[] | null {
+  const root = typeof text === 'string' ? parseJson(text) : text;
+  if (root === null || typeof root !== 'object' || Array.isArray(root)) return null;
+  const desks = (root as Record<string, unknown>)['desks'];
+  if (desks === null || typeof desks !== 'object' || Array.isArray(desks)) return null;
+  const list = (desks as Record<string, unknown>)['list'];
+  if (!Array.isArray(list)) return null;
+  for (const entry of list) {
+    if (entry === null || typeof entry !== 'object') return null;
+    const keep = (entry as Record<string, unknown>)['keep'];
+    if (!Array.isArray(keep) || !keep.every((id) => typeof id === 'string')) return null;
+    if ((keep as string[]).includes(spaceId)) return keep as string[];
+  }
+  return null;
 }

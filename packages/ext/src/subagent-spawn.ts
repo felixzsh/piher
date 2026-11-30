@@ -14,7 +14,14 @@ import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationC
 import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
-import { resolveAppPlacement, type AppPlacement, type AppSpaces } from './space-placement.ts';
+import {
+  resolveAppPlacement,
+  spaceOfTerminal,
+  type AppPlacement,
+  type AppSpace,
+  type AppSpaces,
+  type AppWorkspaces,
+} from './space-placement.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
 import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
@@ -403,6 +410,9 @@ interface SpawnerHost {
   git: GitIo;
   /** S6: the app's space list. Absent means this host has no app, so a spawn names no space. */
   appSpaces?: AppSpaces;
+  /** S2: the app's workspaces, read only to break a tie between two spaces that own one directory.
+   *  Absent means the tie keeps its old answer, the lowest space id. */
+  appWorkspaces?: AppWorkspaces;
   /** Test override. Production reads `runtimePolicy.readinessTimeoutMs`. */
   readinessTimeoutMs?: number;
 }
@@ -749,11 +759,24 @@ export function createSpawner(h: SpawnerHost): Spawner {
       if (!spaces) return null;
       const terminals = await h.client.listTerminals({ all: true });
       const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, terminal.cwd]));
-      const ownSpaceId = (await h.client.placementLabels())['herdr.space'] ?? null;
-      return resolveAppPlacement({ cwd, spaces, terminalCwds, ownSpaceId });
+      const ownSpaceId = await callerSpace(spaces);
+      const workspaceSpaceIds = ownSpaceId && h.appWorkspaces
+        ? new Set((await h.appWorkspaces.spacesOf(ownSpaceId)) ?? [])
+        : null;
+      return resolveAppPlacement({ cwd, spaces, terminalCwds, ownSpaceId, workspaceSpaceIds });
     } catch {
       return null;
     }
+  }
+
+  /** S2: the space this process speaks from — its own placement label when it has one, else the space
+   *  the app says holds this terminal. A person's own terminal carries no label, and a root launched
+   *  there still has a workspace whose spaces its leads belong in. */
+  async function callerSpace(spaces: readonly AppSpace[]): Promise<string | null> {
+    const labelled = (await h.client.placementLabels())['herdr.space'];
+    if (labelled) return labelled;
+    const self = h.client.selfId;
+    return self ? spaceOfTerminal(spaces, self) : null;
   }
 
   /** The tab a space already has, if a terminal there already carries one.

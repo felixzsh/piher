@@ -166,6 +166,9 @@ export function coreUnavailableHint(err: unknown): string | null {
 
 export interface CoreClientLike {
   readonly available: boolean;
+  /** This process's own terminal address, when it runs inside one: the join that finds the caller's
+   *  space even when its terminal carries no placement label. */
+  readonly selfId?: string;
   /** Set (non-empty) or remove (null/empty) labels on this terminal. Best effort, never throws. */
   setLabels(labels: Record<string, string | null>): Promise<void>;
   /** `herdr.space`/`herdr.tab` of this terminal, so children land in the same tab of the app. */
@@ -741,6 +744,10 @@ export class CoreClient implements CoreClientLike {
 
   constructor(env: CoreEnv) {
     this.env = env;
+  }
+
+  get selfId(): string {
+    return this.env.terminalId;
   }
 
   /** One connection per request: write one line, read the first reply line, close. */

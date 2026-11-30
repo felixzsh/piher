@@ -94,7 +94,7 @@ import { collectRosterTasks, planCompactRoster } from '../compact-roster.ts';
 import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommandDocument, type CommandPickup } from '../command-documents.ts';
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
-import type { AppSpaces } from '../space-placement.ts';
+import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
 import type { NoticeRow } from '../index-notices.ts';
 import type { WorkerWidgetRow } from '../tree-view.ts';
 
@@ -150,6 +150,8 @@ export interface SubagentDeps {
   checkoutSpace?: CheckoutSpace;
   /** Test seam for the app's own space list, the only authority on where a `cwd` belongs (S2/S6). */
   appSpaces?: AppSpaces;
+  /** Test seam for the app's workspaces: the tie between two spaces that own one directory (S2). */
+  appWorkspaces?: AppWorkspaces;
 }
 
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
@@ -577,6 +579,7 @@ export default function subagentPlugin(ctx: Context): void {
   const app = new HerdrApp();
   const checkoutSpace = d.checkoutSpace ?? app;
   const appSpaces = d.appSpaces ?? app;
+  const appWorkspaces = d.appWorkspaces ?? app;
 
   /** True while another row of this session still works in the checkout at `path`. The app space is
    *  the checkout's, not the worker's: a reviewer and the worker it reads share one, and closing it
@@ -718,6 +721,7 @@ export default function subagentPlugin(ctx: Context): void {
     runtime,
     git,
     appSpaces,
+    appWorkspaces,
     readinessTimeoutMs: d.policy?.readinessTimeoutMs,
   });
   const pollerHost: PollerHost = {

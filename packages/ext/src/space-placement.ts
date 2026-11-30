@@ -4,6 +4,10 @@
  * holds, the core says where each of those runs, and the join decides. Names are never matched
  * (names repeat, ids do not), and a directory in no space answers nothing at all.
  *
+ * Two spaces can own one directory — the same repo kept in two workspaces of the same window. When
+ * they do, the tie is broken towards the caller: its own space, then a space of its own workspace,
+ * then the lowest id, so a spawn never lands in a workspace the person is not looking at.
+ *
  * The rule is pure so it can be tested from a fixture: no app, socket or process enters here.
  */
 import { isPathUnder } from './subagent-core.ts';
@@ -31,6 +35,14 @@ export interface AppPlacement {
 export interface AppSpaces {
   /** null when the app did not answer: a closed window is no placement, never a failed spawn (S5). */
   list(): Promise<readonly AppSpace[] | null>;
+}
+
+/** The app's workspaces, behind the same boundary: a workspace is the app's grouping of spaces, and
+ *  piher reads it for one thing only — which of two spaces that own the same directory belongs to the
+ *  caller (S2). */
+export interface AppWorkspaces {
+  /** The space ids of the workspace that keeps `spaceId`; null when the app cannot say. */
+  spacesOf(spaceId: string): Promise<readonly string[] | null>;
 }
 
 /** How many directories deep a path is: the more of them, the more specific the space. */
@@ -66,27 +78,45 @@ export function resolveAppPlacement(opts: {
   terminalCwds: ReadonlyMap<string, string>;
   /** The caller's own space, the winner of a tie; absent at a caller that has no pane. */
   ownSpaceId?: string | null;
+  /** The spaces of the workspace the caller sits in: the tie after the caller's own space, and the
+   *  reason a repo kept in two workspaces lands in the caller's, not in the lowest id's. */
+  workspaceSpaceIds?: ReadonlySet<string> | null;
 }): AppPlacement | null {
   const own = opts.ownSpaceId ?? '';
+  const workspace = opts.workspaceSpaceIds ?? NO_WORKSPACE;
   let best: { space: AppSpace; depth: number } | null = null;
   for (const space of opts.spaces) {
     const depth = matchDepth(space, opts.cwd, opts.terminalCwds);
     if (depth === null) continue;
-    if (best === null || wins(space, depth, best, own)) best = { space, depth };
+    if (best === null || wins(space, depth, best, own, workspace)) best = { space, depth };
   }
   if (best === null) return null;
   return { spaceId: best.space.id, tabId: best.space.tabs[0]?.id ?? '' };
 }
 
 /** The order two candidate spaces are compared in: deeper first, then the caller's own, then the
- *  lowest id. */
+ *  caller's workspace, then the lowest id. */
 function wins(
   space: AppSpace,
   depth: number,
   best: { space: AppSpace; depth: number },
   own: string,
+  workspace: ReadonlySet<string>,
 ): boolean {
   if (depth !== best.depth) return depth > best.depth;
   if ((space.id === own) !== (best.space.id === own)) return space.id === own;
+  const keepsMine = workspace.has(space.id);
+  if (keepsMine !== workspace.has(best.space.id)) return keepsMine;
   return space.id < best.space.id;
+}
+
+const NO_WORKSPACE: ReadonlySet<string> = new Set();
+
+/** The space that holds a given terminal: how a caller carrying no placement label — a person's own
+ *  terminal — still finds the space it speaks from, and with it the workspace it keeps. */
+export function spaceOfTerminal(spaces: readonly AppSpace[], terminalId: string): string | null {
+  for (const space of spaces) {
+    for (const tab of space.tabs) if (tab.terminals.includes(terminalId)) return space.id;
+  }
+  return null;
 }
