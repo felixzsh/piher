@@ -14,7 +14,10 @@ making another; and with the app closed every spawn still succeeds with no pane 
 ## Domain
 
 - A **space of a directory** is the herdr space whose live terminal runs in that directory. The app
-  is the only authority on it: piher asks, it never guesses from a folder name.
+  is the only authority on it: piher asks, it never guesses from a folder name. Where a terminal
+  runs is its foreground program's folder (`foreground.cwd`), not the folder it was launched in
+  (`cwd`): a person walks a shell into a repo, and the space they named on the way there lives where
+  the shell is now.
 - A **placement** is the pair (space, tab) a spawned terminal's pane appears in, written as the
   `herdr.space` and `herdr.tab` labels at spawn.
 - A **checkout** is a working tree piher created under its worktree root; its space is the id
@@ -104,7 +107,9 @@ space it is in; `tab` alone no longer pulls a child into the caller's space.
 ## Assumptions
 
 - The app's `ls` reports each space's terminals, and the core's `ls` reports each terminal's cwd.
-  Both are already read elsewhere in piher, so the join needs no new source.
+  Both are already read elsewhere in piher, so the join needs no new source. **Amended:** the core
+  also reports the launch folder as `cwd` and the current one as `foreground.cwd`; the join reads the
+  current one, so a `cd` inside a space moves it and a stale launch folder never decides a placement.
 - **Added by the two-workspace tiebreak (S2):** the app's workspaces are the `desks` groups of its
   `shared.json`, at the app's home (`HERDR_APP_HOME`, else `XDG_CONFIG_HOME/herdr-app`, else
   `~/.config/herdr-app`). They belong to the app's spaces mod, so only the ids in each `keep` are

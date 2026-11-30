@@ -9,7 +9,7 @@ import { stat as statCb } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
-import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
+import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult, type TerminalInfo } from './core-client.ts';
 import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
 import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
@@ -758,7 +758,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
       const spaces = await h.appSpaces.list();
       if (!spaces) return null;
       const terminals = await h.client.listTerminals({ all: true });
-      const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, terminal.cwd]));
+      const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, liveFolder(terminal)]));
       const ownSpaceId = await callerSpace(spaces);
       const workspaceSpaceIds = ownSpaceId && h.appWorkspaces
         ? new Set((await h.appWorkspaces.spacesOf(ownSpaceId)) ?? [])
@@ -777,6 +777,14 @@ export function createSpawner(h: SpawnerHost): Spawner {
     if (labelled) return labelled;
     const self = h.client.selfId;
     return self ? spaceOfTerminal(spaces, self) : null;
+  }
+
+  /** Where a terminal is NOW, not where it was launched: a terminal's `cwd` is the launch folder the
+   *  core keeps for it, and a person's shell walks away from it — a space they named by walking into
+   *  a repo has to be found where the shell is. `foreground.cwd` is that folder; a terminal with no
+   *  foreground (a program that exited, a finished pane) keeps its launch folder. */
+  function liveFolder(terminal: TerminalInfo): string {
+    return terminal.foreground?.cwd || terminal.cwd;
   }
 
   /** The tab a space already has, if a terminal there already carries one.

@@ -2540,6 +2540,34 @@ test('spawn cwd: a repo kept in two spaces lands in the caller\'s workspace (S2)
   });
 });
 
+test('spawn cwd: a space is found where its shell is now, not where it launched (S2)', async () => {
+  // The space was made from another folder and the person walked it into the repo: the core keeps
+  // `cwd` as the launch folder and the current one in `foreground.cwd`.
+  const moved = (): AppSpace[] => ([
+    { id: 'sp-moved', tabs: [{ id: 'tb-moved', terminals: ['t-moved'] }] },
+    { id: 'sp-parent', tabs: [{ id: 'tb-parent', terminals: ['t-parent'] }] },
+  ]);
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    env.terminals.push(terminalInfo({
+      id: 't-moved',
+      cwd: join(env.cwd, 'launched-here'),
+      foreground: { pid: 1, name: 'bash', argv: ['bash'], cwd: env.cwd },
+    }));
+    // The containing folder is a space too: read from the launch folders, it would have claimed the
+    // repo and the lead would open beside the master.
+    env.terminals.push(terminalInfo({ id: 't-parent', cwd: dirname(env.cwd) }));
+    const result = await runSubagent(
+      env.pi,
+      { description: 'lead', prompt: PROMPT, cwd: env.cwd },
+      env.cwd,
+    );
+    assert.match(result.content[0]!.text, /^started subagent/);
+    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp-moved', 'where its shell walked');
+    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tb-moved');
+  }, { appSpaces: moved });
+});
+
 test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();
