@@ -879,7 +879,11 @@ test('spawn env: the worker gets the spawn contract on top of the caller environ
     await runSubagent(env.pi, { description: 'probe', prompt: PROMPT }, env.cwd);
     await waitFor(() => env.frames.length === 1);
     assert.equal(env.spawnEnvs.length, 1, 'one terminal created for the worker');
-    assert.equal('PI_PROGRAM_STATUS' in env.spawnEnvs[0]!, false, 'piher never writes or silences the status source');
+    // The status word is pi's own (OSC 7501) and piher never writes it — but it does tell the worker to
+    // report without waiting for the terminal's handshake: that happens once, at boot, which is exactly
+    // when a fan-out saturates the core, and a lost answer leaves that pane mute for its whole life.
+    assert.equal(env.spawnEnvs[0]!.PI_PROGRAM_STATUS, '1',
+      'the worker reports its state without waiting for a handshake it may never get');
     assert.equal(env.spawnEnvs[0]!.PIHER_SUBAGENT, '1');
     // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns parent/task/role.
     const delegation = JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION ?? 'null') as Record<string, unknown>;

@@ -995,6 +995,8 @@ export default function subagentPlugin(ctx: Context): void {
       entry.cwd,
       {
         PIHER_SUBAGENT: '1',
+        // A revive gets the same word: the handshake is per pane and its loss is silent (see the spawn).
+        PI_PROGRAM_STATUS: '1',
         ...delegateEnv(identity.delegate),
         ...levelCeilingEnv(levelCeiling),
         ...identity.env,

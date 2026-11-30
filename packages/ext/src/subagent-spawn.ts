@@ -1072,7 +1072,13 @@ export function createSpawnAction(h: SpawnActionHost) {
         },
         cwd,
         // Status comes ONLY from pi's native OSC 7501 reporter; piher never writes it.
-        { PIHER_SUBAGENT: '1', ...delegatePatch, ...levelCeilingEnv(ceiling), ...roleManifestEnv, ...delegationEnvPatch },
+        // Status comes ONLY from pi's native OSC 7501 reporter; piher never writes it. The reporter is
+        // gated on a handshake with the terminal, and that handshake happens once at boot — exactly when
+        // a fan-out has six panes asking at once. A lost answer would leave that pane mute for its whole
+        // life (a lead lives for hours, a worker for minutes, which is why the mute ones look like
+        // leads), so the worker is told to report without being asked. Readiness gating already depends
+        // on this word (READY_UNREPORTED_GRACE_MS is the fallback for a pane that never speaks).
+        { PIHER_SUBAGENT: '1', PI_PROGRAM_STATUS: '1', ...delegatePatch, ...levelCeilingEnv(ceiling), ...roleManifestEnv, ...delegationEnvPatch },
         argv,
       ));
       paneId = spawned.paneId;
