@@ -140,7 +140,9 @@ task's state comes from.
   one in turn until the next does not fit in `NOTICE_BODY_BUDGET_BYTES` (4096). Order is information, so a
   body is never reordered to fill a gap: a large body can leave a delivery carrying only itself, and what
   did not fit waits for the next attempt. The budget therefore says how much text enters one turn, never
-  how much reaches the master.
+  how much reaches the master. A body bigger than the budget itself is never carried inside a batch and
+  never withheld again either: the queue delivers it alone, whole, so "the next delivery brings it" is a
+  promise some delivery can keep.
 - **S29.** The withheld queue is **durable**, because a body that arrived during a gap must not be lost
   with the notice: it is reconstructed from the records and the ledger on `session_start` (reload,
   resume, fork) and survives a compaction the same way the roster does. A notice that still owes bodies

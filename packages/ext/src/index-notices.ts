@@ -198,6 +198,10 @@ export function planNoticeBatch(
   const allowance = Math.min(bodyBudget, remaining);
   /** The room a session has left only shrinks, so a body bigger than it can never arrive. */
   const unpayable = (bytes: number): boolean => bytes > remaining;
+  /** A body bigger than one delivery can carry is only ever carried alone — never inline in a batch,
+   *  which is the budget's own rule — so the debt drains one body per delivery instead of promising
+   *  forever a fit that no batch can provide. */
+  const cap = (): number => (blocks.length === 0 ? remaining : allowance);
   let spent = 0;
   /** Once a body fails to fit, every later body waits: the cursor is a prefix, not a set. */
   let sealed = false;
@@ -213,7 +217,9 @@ export function planNoticeBatch(
   for (const [i, body] of owed.entries()) {
     if (abandonedOwed) break;
     const bytes = owedBytes[i] as number;
-    if (spent + bytes > allowance) {
+    // The first body of a delivery is measured against the session room alone: an oversize one leaves
+    // whole and alone, because the alternative is a promise no later delivery could ever keep.
+    if (spent + bytes > cap()) {
       sealed = true;
       break;
     }

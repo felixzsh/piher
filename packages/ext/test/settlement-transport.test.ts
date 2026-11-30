@@ -109,6 +109,42 @@ test('ten p90 settlements: ten rows, no bodies — and the rest promised, not po
   assert.ok(Buffer.byteLength(text) < 2000, `ten pointer rows cost ${Buffer.byteLength(text)} B`);
 });
 
+test('an owed body bigger than one delivery leaves whole and alone (S28: a rate, not a cap)', () => {
+  // The bug this closes: the budget kept such a body out of every batch, and no delivery ever carried
+  // it alone, so the promise "the next delivery brings it" was kept by nobody and the master waited
+  // forever for a report that had already been written.
+  const big = closingMessage('w1', BODY_P90);
+  const plan = planNoticeBatch([], 4096, null, [{ seq: 1, id: 'w1', text: big }])!;
+  assert.ok(plan.text.includes(big), 'the whole 8 KB body travels, byte for byte');
+  assert.doesNotMatch(plan.text, /withheld/, 'and the queue promises nothing: it just delivered');
+  assert.equal(plan.bodiesThrough, 1, 'the cursor moves past the body it carried');
+  assert.equal(plan.inlineBytes, Buffer.byteLength(big), 'the session is charged what it carried');
+});
+
+test('an owed oversize body goes alone; the bodies behind it wait their own delivery', () => {
+  const big = closingMessage('w1', BODY_P90);
+  const small = closingMessage('w2', BODY_MEDIAN);
+  const plan = planNoticeBatch([], 4096, null, [
+    { seq: 1, id: 'w1', text: big },
+    { seq: 2, id: 'w2', text: small },
+  ])!;
+  assert.ok(plan.text.includes(big), 'the oversize body is the delivery');
+  assert.ok(!plan.text.includes(small), 'the one behind it does not ride along: the cursor is a prefix');
+  assert.doesNotMatch(plan.text, /withheld/, 'an owed body needs no promise: the cursor keeps it');
+  assert.equal(plan.bodiesThrough, 1, 'the cursor stops at what travelled');
+});
+
+test('a batch never carries a body over the budget: only the debt path takes one alone', () => {
+  // Two rows, one oversize: the budget still decides, and nothing oversize enters a batch.
+  const pair = planNoticeBatch([
+    { content: 'ignored', row: rowFor(1, BODY_P90) },
+    { content: 'ignored', row: rowFor(2, BODY_MEDIAN) },
+  ])!;
+  assert.deepEqual(pair.inline, [], 'no batch text carries eight kilobytes');
+  assert.deepEqual(pair.withheld, ['w1', 'w2'], 'the cursor is a prefix: the body behind waits too');
+  assert.match(pair.text, /the next delivery brings them/, 'the debt is promised, and the queue keeps it');
+});
+
 test('a batch of fifty still names fifty settlements: identity is never budgeted', async () => {
   const text = await deliverBatch(50, BODY_P90);
   const missing = Array.from({ length: 50 }, (_, i) => `w${i + 1}`)
