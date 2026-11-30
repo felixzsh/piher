@@ -1631,7 +1631,7 @@ test('admission: resumes waiting for their pane cannot hold a spawn behind them'
       assert.match(resumed.content[0]!.text, /resumed subagent .* from task/);
     }
     await waitFor(() => env.frames.length === 2);
-  });
+  }, { policy: { spawnIntervalMs: 0 } });
 });
 
 test('tasks: a spawn outside a git repository records under the agent dir, and says nothing to warn about', async () => {
@@ -2004,6 +2004,28 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
       await bMount.root.fiber.dispose();
     }
   }, { paneSeq: true, sessionFile: (cwd) => join(cwd, aStamp) });
+});
+
+test('PIHER_SPAWN_INTERVAL_MS: a burst of delegations boots one at a time', async () => {
+  // Six leads asked for in one message are six `pi` sessions bootstrapping in the same second — several
+  // provider requests each, before any of them has read its task. The spacing is what keeps that fan-out
+  // from reading as a rate limit, and it costs only the gap between starts.
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await Promise.all([
+      runSubagent(env.pi, { description: 'first', prompt: PROMPT }, env.cwd),
+      runSubagent(env.pi, { description: 'second', prompt: PROMPT }, env.cwd),
+    ]);
+    const rows = spawned
+      .map((r) => readTaskRecord(env.cwd, r.details?.taskId as string))
+      .filter((row): row is NonNullable<typeof row> => row !== null)
+      .map((row) => row.gen.startedAt)
+      .sort((a, b) => a - b);
+    assert.equal(rows.length, 2, 'both spawns landed');
+    // `startedAt` is stamped a few ms into each spawn, so the assertion allows that jitter instead of
+    // pretending the stamp is the gate itself; a missing spacer leaves them under a millisecond apart.
+    assert.ok(rows[1]! - rows[0]! >= 400, `the second boot waited its turn (${rows[1]! - rows[0]!} ms)`);
+  }, { policy: { spawnIntervalMs: 500 } });
 });
 
 test('tasks: spawn and close create exactly the two documents, nothing else', async () => {

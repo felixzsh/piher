@@ -64,7 +64,9 @@ A worker has no pane of its own: it appears under you in the app's agents view, 
 only way to ask for a real tab when a person wants to watch it in the main layout.
 
 Spawn is asynchronous: it returns an acknowledgement and a handle, and several `spawn`
-calls in one message run in parallel (cap four). Never sleep or poll — the notice arrives
+calls in one message run in parallel (cap four). They start one at a time, spaced by
+`PIHER_SPAWN_INTERVAL_MS` (2 s by default), so four boots take a few seconds to get going — that
+is the spacing, not a stuck spawn. Never sleep or poll — the notice arrives
 at your next turn boundary. Do not delegate the step you are about to take.
 
 ## Reading the settlement notice

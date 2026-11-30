@@ -13,6 +13,8 @@ export interface RuntimePolicy {
   readonly readinessTimeoutMs: number
   /** How long `send` waits for the worker to read the steering command it wrote (spec S15) */
   readonly commandPickupMs: number
+  /** The gap between two spawn starts: a burst of delegations never becomes a burst of boots. */
+  readonly spawnIntervalMs: number
 }
 
 function policyValue(field: PolicyField): number {

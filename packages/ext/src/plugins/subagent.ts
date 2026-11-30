@@ -57,6 +57,7 @@ import { listRoleNames, roleLayers } from '../role-loader.ts';
 import { composeForRole, deriveLevelCeiling, spawnRoleEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
+import { createSpawnSerializer } from '../spawn-queue.ts';
 import type { Lifecycle } from '../role-manifest.ts';
 import { roleBaseFromEnv } from '../role-loader.ts';
 import { LEVEL_CEILING_ENV, levelCeilingEnv, planLevelCeilingSetting } from '../index-runtime.ts';
@@ -787,6 +788,8 @@ export default function subagentPlugin(ctx: Context): void {
   const { spawnPaneInTaskTab, launchParts, approveFor, waitReady, findExistingPane } = spawn;
   /** How long a `send` waits for the worker to read the command it wrote (spec S15). */
   const commandPickupMs = d.policy?.commandPickupMs ?? runtimePolicy.commandPickupMs;
+  /** The gap between two spawn starts: what keeps a fan-out from being a burst of boots. */
+  const spawnIntervalMs = d.policy?.spawnIntervalMs ?? runtimePolicy.spawnIntervalMs;
 
   /** Re-arm settlement watches after a restart: only rows still awaiting a report whose pane core
    *  still lists. A delivered report needs no watch; a closed task is final; a gone pane is
@@ -1786,7 +1789,7 @@ export default function subagentPlugin(ctx: Context): void {
     return { content: [{ type: 'text', text: lines.join('\n') }], details: {} };
   }
 
-  const executeSubagentSpawn = createSpawnAction({
+  const spawnAction = createSpawnAction({
     client,
     env,
     subSemaphore,
@@ -1808,6 +1811,15 @@ export default function subagentPlugin(ctx: Context): void {
     getSelfManifest: selfManifest,
     getLevelCeiling: spawnCeiling,
   });
+
+  /** The starts are spaced, not serialized (see `spawn-queue.ts`): a burst of delegations is six boots
+   *  spread over a few seconds instead of six provider sessions bootstrapping in the same one. A spawn
+   *  never waits out another spawn's readiness budget — admission says it must not. */  const serializeSpawn = createSpawnSerializer(spawnIntervalMs);
+
+  const executeSubagentSpawn = (
+    params: Record<string, unknown> | undefined,
+    toolCtx: unknown,
+  ): Promise<unknown> => serializeSpawn.run(() => spawnAction(params, toolCtx));
 
   const outputActionDeps = {
     client,

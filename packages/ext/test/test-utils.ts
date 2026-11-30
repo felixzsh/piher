@@ -442,6 +442,12 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
     terminalState: { activePaneIds: () => new Set<string>() },
     ...(opts.tasks?.length ? { initialTasks: opts.tasks } : {}),
     ...opts.deps,
+    // A suite spawns workers back to back; the production spacing (2 s per start) would only make it
+    // slower. A test that asserts the spacing asks for it by policy, as the one in subagent-spawn does.
+    policy: {
+      spawnIntervalMs: 0,
+      ...((opts.deps?.policy as Record<string, number> | undefined) ?? {}),
+    },
   });
   await root.plugin(subagentPlugin);
   if (opts.tasks?.length) {
