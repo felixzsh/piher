@@ -161,6 +161,13 @@ task's state comes from.
   evidence only, cite don't paste, routine target under 2,000 characters unless the brief asked
   for a full report. It governs parent-facing messages only — persisted artifacts stay in
   normal language — and the delivery budgets (S28) remain the backstop, not the mechanism.
+- **S32.** A child opens a visible pane only where it does not contaminate the caller's work:
+  a lead (its role may delegate) always may, and so may any child whose directory belongs to a
+  different space than the caller's (their own checkout included). A leaf whose directory lands
+  in the caller's own space opens **no pane at all** — no placement labels, tab parameter or
+  not — and lives in the app's agents view under its parent, `peek` on demand. An explicit
+  `tab` never overrides this for a leaf; a lead with no `cwd` may still join the caller's tab.
+  A recorded placement on revive is unchanged (S7).
 
 ## Cleanliness
 

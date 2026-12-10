@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resolveAppPlacement, spaceOfTerminal, type AppSpace } from '../src/space-placement.ts';
+import {
+  planChildPaneVisibility, resolveAppPlacement, spaceOfTerminal, type AppSpace,
+} from '../src/space-placement.ts';
 import { HerdrApp, workspaceSpacesOf } from '../src/worktree-io.ts';
 
 /** The app's `ls`, cut to what a placement reads: a space, its tabs, the terminals inside them. */
@@ -203,4 +205,62 @@ test('S2: the app boundary answers a space\'s workspace, and a missing file is n
   assert.equal(await app.spacesOf('sp-gone'), null);
   const missing = new HerdrApp('herdr-app', 1_000, exec, join(home, 'absent'));
   assert.equal(await missing.spacesOf('sp-b'), null, 'no shared state, no workspace, no error');
+});
+
+test('S32: a leaf in the caller\'s own space opens no pane — tab or not, persistent or not', () => {
+  const base = { childSpaceId: 'sp-a', callerSpaceId: 'sp-a', mayDelegate: false, cwdNamed: true };
+  assert.equal(planChildPaneVisibility({ ...base, explicitTab: false }), false);
+  assert.equal(planChildPaneVisibility({ ...base, explicitTab: true }), false);
+  // No cwd to resolve: the only landing would be the caller's own tab, which is the same exile.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: null, callerSpaceId: 'sp-a', mayDelegate: false, explicitTab: true, cwdNamed: false,
+    }),
+    false,
+  );
+  // A directory in no space opens none either (S5), tab or not.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: null, callerSpaceId: 'sp-a', mayDelegate: false, explicitTab: true, cwdNamed: true,
+    }),
+    false,
+  );
+});
+
+test('S32: a leaf in another space, and every lead, still open their pane', () => {
+  // Another workspace's space is the person's other work, not contamination.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: 'sp-b', callerSpaceId: 'sp-a', mayDelegate: false, explicitTab: false, cwdNamed: true,
+    }),
+    true,
+  );
+  // An unproven caller space never counts as the same space.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: 'sp-a', callerSpaceId: null, mayDelegate: false, explicitTab: false, cwdNamed: true,
+    }),
+    true,
+  );
+  // A lead beside its caller is the hierarchy made visible, tab or not.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: 'sp-a', callerSpaceId: 'sp-a', mayDelegate: true, explicitTab: false, cwdNamed: true,
+    }),
+    true,
+  );
+  // A lead given a tab and no directory joins the caller's tab, as it always did.
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: null, callerSpaceId: 'sp-a', mayDelegate: true, explicitTab: true, cwdNamed: false,
+    }),
+    true,
+  );
+  // But a lead with a directory in no space still opens none (S5 decided, tab included).
+  assert.equal(
+    planChildPaneVisibility({
+      childSpaceId: null, callerSpaceId: 'sp-a', mayDelegate: true, explicitTab: true, cwdNamed: true,
+    }),
+    false,
+  );
 });

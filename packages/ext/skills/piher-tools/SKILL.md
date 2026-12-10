@@ -61,7 +61,9 @@ The spawn acknowledgement and `list` both say which one you got, so read it befo
 follow-up.
 
 A worker has no pane of its own: it appears under you in the app's agents view, and `tab` is the
-only way to ask for a real tab when a person wants to watch it in the main layout.
+only way to ask for a real tab when a person wants to watch it in the main layout. A leaf in
+your own space never opens one — `tab` or not, it stays in the overlay (`peek` to watch it);
+a lead, and any child working in another space, does get its pane.
 
 Spawn is asynchronous: it returns an acknowledgement and a handle, and several `spawn`
 calls in one message run in parallel (cap four). They start one at a time, spaced by

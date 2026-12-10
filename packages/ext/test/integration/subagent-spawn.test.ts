@@ -2738,15 +2738,49 @@ test('spawn cwd+tab: no app means no placement, and the spawn still succeeds (S5
   }, { appSpaces: () => null });
 });
 
-test('spawn tab without cwd: the caller\'s own space, as it always was (S8)', async () => {
+test('spawn tab without cwd: a leaf opens no pane beside the caller (S32)', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();
     await runSubagent(env.pi, { description: 'beside me', prompt: PROMPT, tab: 'review' }, env.cwd);
-    // A tab with no directory to resolve it keeps today's placement: the caller's space, which is
-    // what the root uses to put a worker beside itself.
-    assert.equal(env.spawnLabels[0]!['herdr.space'], 'sp0', 'the caller\'s own space');
-    assert.equal(env.spawnLabels[0]!['herdr.tab'], 'tbpiher-review', 'and a tab named inside it');
+    // S32 supersedes the old S8 placement: a tab with no directory would land the leaf in the
+    // caller's own space, beside the person working — so it stays pane-less in the agents view.
+    assert.equal('herdr.space' in env.spawnLabels[0]!, false, 'no pane in the caller\'s space');
+    assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab of the caller\'s either');
   }, { appSpaces: repoSpace });
+});
+
+test('spawn cwd in caller\'s space: leaf pane-less, lead paneled (S32)', async () => {
+  // The caller's labelled space is sp0; the directory resolves there too (t-repo runs in env.cwd).
+  const callerSpace = (): AppSpace[] => ([
+    { id: 'sp0', tabs: [{ id: 'tb0', terminals: ['t-repo'] }] },
+  ]);
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    mkdirSync(join(env.cwd, '.piher', 'roles'), { recursive: true });
+    writeFileSync(
+      join(env.cwd, '.piher', 'roles', 'lead.json'),
+      JSON.stringify({
+        role: 'lead', version: '1.0.0', manifest: { tools: ['bash', 'subagent'], delegate: {} },
+      }),
+    );
+    env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
+    // A plain worker in the same directory, even naming a tab: no pane contaminates the space.
+    await runSubagent(
+      env.pi,
+      { description: 'leaf here', prompt: PROMPT, cwd: env.cwd, tab: 'review' },
+      env.cwd,
+    );
+    assert.equal('herdr.space' in env.spawnLabels[0]!, false, 'the leaf opens no pane here');
+    assert.equal('herdr.tab' in env.spawnLabels[0]!, false, 'and no tab either');
+    // A lead in the same directory is the hierarchy being worked in, and keeps its pane.
+    await runSubagent(
+      env.pi,
+      { description: 'lead here', prompt: PROMPT, role: 'lead', cwd: env.cwd },
+      env.cwd,
+    );
+    assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp0', 'the lead names the space');
+    assert.equal(env.spawnLabels[1]!['herdr.tab'], 'tb0', 'in the tab that space already has');
+  }, { appSpaces: callerSpace });
 });
 
 test('spawn cwd: an app that does not answer costs the pane, never the spawn (S5/S6)', async () => {

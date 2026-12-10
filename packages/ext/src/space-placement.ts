@@ -112,6 +112,40 @@ function wins(
 
 const NO_WORKSPACE: ReadonlySet<string> = new Set();
 
+/**
+ * S32: whether a child opens a visible pane at all. A pane beside the person who is working
+ * is contamination: a leaf (a role that may not delegate) whose directory lands in the
+ * caller's own space opens none — it lives pane-less in core and appears in the app's agents
+ * view nested under its parent, `peek` on demand. Three cases do open one: a lead (its role
+ * may delegate), a child of either kind whose directory belongs to a different space than
+ * the caller's, and — for a lead only — an explicit `tab` with no `cwd` to resolve. An
+ * explicit tab never overrides the leaf rule: it is model-supplied habit far more often than
+ * a person's ask, and the overlay is where a leaf is watched. A caller space that cannot be
+ * proven (`null`) never counts as the same space.
+ */
+export interface ChildPaneVisibilityInput {
+  /** The space owning the child's `cwd`; null when no space does, or no `cwd` was named. */
+  childSpaceId: string | null;
+  /** The space the caller speaks from; null when it cannot be proven. */
+  callerSpaceId: string | null;
+  /** The child's role declares `delegate`: it is a lead, with a subtree of its own. */
+  mayDelegate: boolean;
+  /** The caller named a `tab` on the spawn. */
+  explicitTab: boolean;
+  /** The caller named a `cwd` (S5): a directory decides its own space, never the caller's. */
+  cwdNamed: boolean;
+}
+
+export function planChildPaneVisibility(input: ChildPaneVisibilityInput): boolean {
+  // With no `cwd` to resolve, the only landing a pane could take is the caller's own tab.
+  const landingSpaceId = input.cwdNamed ? input.childSpaceId : null;
+  if (input.mayDelegate) {
+    return landingSpaceId !== null || (!input.cwdNamed && input.explicitTab);
+  }
+  if (landingSpaceId === null) return false;
+  return input.callerSpaceId === null || landingSpaceId !== input.callerSpaceId;
+}
+
 /** The space that holds a given terminal: how a caller carrying no placement label — a person's own
  *  terminal — still finds the space it speaks from, and with it the workspace it keeps. */
 export function spaceOfTerminal(spaces: readonly AppSpace[], terminalId: string): string | null {

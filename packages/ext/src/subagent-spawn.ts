@@ -15,6 +15,7 @@ import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import {
+  planChildPaneVisibility,
   resolveAppPlacement,
   spaceOfTerminal,
   type AppPlacement,
@@ -459,9 +460,10 @@ export interface Spawner {
     envOver: Record<string, string | undefined>,
     argv: readonly string[],
   ): Promise<{ spaceId: string; tabId: string; paneId: string; tabName: string }>;
-  /** S1/S2: the space a spawn in `cwd` belongs to, and the tab it joins there; null when the app does
-   *  not answer or owns no such directory (S5), and null when this host has no app at all. */
-  spaceOfCwd(cwd: string): Promise<AppPlacement | null>;
+  /** S1/S2/S32: the space a spawn in `cwd` belongs to, the tab it joins there, and the space
+   *  the caller speaks from (the comparison S32 decides on); null when the app does not answer
+   *  or owns no such directory (S5), and null when this host has no app at all. */
+  spaceOfCwd(cwd: string): Promise<(AppPlacement & { ownSpaceId: string | null }) | null>;
   launchParts(resumeFile?: string | null, roleModel?: string | null, roleThinking?: string | null, approve?: boolean): string[];
   approveFor(cwd: string, masterCwd: string): Promise<boolean>;
   /** Wait for the core to say the worker's agent is up and idle (never a ping on a private socket),
@@ -651,9 +653,11 @@ export function createSpawner(h: SpawnerHost): Spawner {
    * `peek` to watch one on demand. A pane beside the master was noise nobody asked for.
    *
    * Three cases do ask for a pane: a worker in its own checkout names the checkout's `herdr.space`
-   * (the app's worktree button), a spawn whose `cwd` resolves to a space names that space and joins
-   * the tab it already has (S1/S2), and an explicit `tab` with no `cwd` joins a tab of this master's
-   * space. Workers in one checkout or one space share its tab instead of making one each.
+   * (the app's worktree button), a spawn whose `cwd` resolves to a space S32 allows names that
+   * space and joins the tab it already has (S1/S2), and an explicit `tab` with no `cwd` to resolve
+   * joins a tab of this master's space. Workers in one checkout or one space share its tab instead
+   * of making one each. A leaf S32 keeps pane-less arrives here with no placement to give: it lives
+   * in core alone, exactly as a worker nobody asked to place.
    */
   async function spawnPaneInTaskTab(
     placement: {
@@ -752,7 +756,9 @@ export function createSpawner(h: SpawnerHost): Spawner {
    *  joined to the core's terminal cwds, never a guess from a folder name. Every failure is the same
    *  answer (no placement): a closed window, an unreachable core, a directory in no space.
    */
-  async function spaceOfCwd(cwd: string): Promise<AppPlacement | null> {
+  async function spaceOfCwd(
+    cwd: string,
+  ): Promise<(AppPlacement & { ownSpaceId: string | null }) | null> {
     if (!h.appSpaces) return null;
     try {
       const spaces = await h.appSpaces.list();
@@ -763,7 +769,10 @@ export function createSpawner(h: SpawnerHost): Spawner {
       const workspaceSpaceIds = ownSpaceId && h.appWorkspaces
         ? new Set((await h.appWorkspaces.spacesOf(ownSpaceId)) ?? [])
         : null;
-      return resolveAppPlacement({ cwd, spaces, terminalCwds, ownSpaceId, workspaceSpaceIds });
+      const placement = resolveAppPlacement({
+        cwd, spaces, terminalCwds, ownSpaceId, workspaceSpaceIds,
+      });
+      return placement ? { ...placement, ownSpaceId } : null;
     } catch {
       return null;
     }
@@ -1038,16 +1047,23 @@ export function createSpawnAction(h: SpawnActionHost) {
       : classifyWorktreeZone({ cwd, masterCwd, worktrees: await git.listWorktrees(masterCwd) });
     // A checkout piher just made gets its own app space, named by the label the app adopts.
     const spaceId = worktreeRecord ? checkoutSpaceId(worktreeRecord.path) : null;
-    // An explicit `tab` is the only reason to give a worker a pane in this master's space — and only
-    // when there is no `cwd` to resolve, because a directory decides its own space (S1).
+    // An explicit `tab` asks for a pane; S32 decides whether one may open. The directory's space
+    // is resolved under the old gate (a tab, or a persistent role — a one-shot without a tab
+    // opens none anywhere, S4); S32 then suppresses the pane when it would land in the caller's
+    // own space for a leaf. A checkout piher just made keeps its own space (S1).
     const visible = tab != null && String(tab).trim() !== '';
-    // S1/S2/S4/S5: a spawn that names its `cwd` belongs in that directory's space. A persistent role
-    // opens the pane; a one-shot opens one only when the caller named a tab. A `tab` names a tab
-    // INSIDE that space, so the space is resolved here too and read back below.
     const cwdNamed = cwdParam !== null;
-    const cwdSpace = !worktreeRecord && cwdNamed && (visible || roleLifecycle !== 'one-shot')
+    const resolvedSpace = !worktreeRecord && cwdNamed && (visible || roleLifecycle !== 'one-shot')
       ? await spaceOfCwd(cwd)
       : null;
+    const paneAllowed = planChildPaneVisibility({
+      childSpaceId: resolvedSpace?.spaceId ?? null,
+      callerSpaceId: resolvedSpace?.ownSpaceId ?? null,
+      mayDelegate: childDelegates,
+      explicitTab: visible,
+      cwdNamed,
+    });
+    const cwdSpace = paneAllowed ? resolvedSpace : null;
     // D86 trust: pass -a only for the master's checkout/worktrees; external dirs stay behind pi's Trust dialog.
     const approve = worktreeRecord != null || isPathUnder(cwd, masterCwd) || zone.zone === 'worktree';
 
@@ -1065,9 +1081,8 @@ export function createSpawnAction(h: SpawnActionHost) {
           spaceId,
           cwdSpace,
           cwdNamed,
-          // An explicit `tab` with no `cwd` is the only reason to give a worker a pane in this
-          // master's space; with a `cwd`, the directory has already decided.
-          visible,
+          // S32: a suppressed pane stays suppressed end to end — no space, and no tab ask either.
+          visible: visible && paneAllowed,
           taskId,
         },
         cwd,
