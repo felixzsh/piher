@@ -71,7 +71,7 @@ export default async function (pi: ExtensionAPI) {
     parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST) ??
     (mode.composeMaster ? composeMasterRuntime() : null);
 
-  const roles = createRoleRuntime({ pi, roleBase, initialManifest, mountsMaster: mode.composeMaster });
+  const roles = createRoleRuntime({ pi, roleBase, initialManifest, mountsMaster: mode.composeMaster, isSubagent });
 
   const rendererTypes = installRenderers(pi);
   /** A card is only worth sending when this host could register its renderer. */

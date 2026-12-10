@@ -13,6 +13,7 @@ import { initialRoleState, latestRoleManifestRecord, manifestFromRecord, planRol
 import { parseRuntimeManifest, planActiveTools, planToolGate, type RuntimeRoleManifest } from '../src/tool-gate.ts';
 import { CATALOG_MAX_ROLES, catalogEntries, renderRoleCatalog, type CatalogEntry } from '../src/role-catalog.ts';
 import { createRoleRuntime } from '../src/index-roles.ts';
+import { REPORT_ECONOMY_SECTION, REPORT_ECONOMY_TEXT } from '../src/report-economy.ts';
 import { deriveLevelCeiling } from '../src/manifest-compose.ts';
 
 /** Known-good manifest literal (independent truth: the finalized probe-role profile). */
@@ -639,19 +640,27 @@ test('catalogEntries: reads both spawn layers from disk, skips junk, keeps the l
 }));
 
 /** Boots the role runtime on a temp workspace+user layer pair (HOME keeps `~/.pi/agent/piher/roles` out). */
-async function mountRoleRuntime(opts: { mountsMaster: boolean; ws: string }) {
+async function mountRoleRuntime(opts: {
+  mountsMaster: boolean;
+  ws: string;
+  /** `PIHER_SUBAGENT=1` at this process: a piher child carries the report-economy section. */
+  isSubagent?: boolean;
+  /** Override the armed worker manifest; `null` boots a plain no-role task. */
+  manifest?: RuntimeRoleManifest | null;
+}) {
   const pi = fakePi();
   // The menu exists only where spawning does: the master's registered tool set.
   if (opts.mountsMaster) pi.registerTool({ name: 'subagent' } as never);
   const runtime = createRoleRuntime({
     pi: pi as never,
     roleBase: opts.ws,
-    // Armed, so /piher-role has something to switch away from.
-    initialManifest: {
+    // Armed, so /piher-role has something to switch away from (unless overridden).
+    initialManifest: opts.manifest !== undefined ? opts.manifest : {
       role: 'worker', version: '1.0.0', tools: ['read'], permissions: { '*': 'allow' },
       unknownTools: 'allow',
     },
     mountsMaster: opts.mountsMaster,
+    isSubagent: opts.isSubagent ?? false,
   });
   const sections = async (): Promise<Record<string, string>> => {
     const map: Record<string, string> = {};
@@ -1051,4 +1060,39 @@ test('role runtime: a session that cannot spawn carries no piher-roles section',
   const map: Record<string, string> = { 'piher-roles': 'stale menu' };
   await fire(pi, 'before_agent_start', { systemPromptOptions: { sections: map } });
   assert.equal(map['piher-roles'], undefined, 'a worker never sees a menu it cannot use');
+}));
+
+test('role runtime: a piher child carries the report-economy section, role or none', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('economy-home').path);
+  const ws = cleanup.tempDir('economy-ws').path;
+  // A plain task: no role manifest at all, still a spawned child.
+  const plain = await mountRoleRuntime({ mountsMaster: false, ws, isSubagent: true, manifest: null });
+  assert.equal((await plain.sections())[REPORT_ECONOMY_SECTION], REPORT_ECONOMY_TEXT);
+  assert.equal((await plain.sections())['piher-role'], undefined, 'no manifest, no role section');
+
+  // A role-carrying child carries both, in their own sections, byte-identical across turns.
+  const roled = await mountRoleRuntime({
+    mountsMaster: false, ws, isSubagent: true,
+    manifest: {
+      role: 'worker', version: '1.0.0', tools: ['read'], permissions: { '*': 'allow' },
+      unknownTools: 'allow', guidelines: ['stay in scope'],
+    },
+  });
+  const first = await roled.sections();
+  assert.equal(first[REPORT_ECONOMY_SECTION], REPORT_ECONOMY_TEXT);
+  assert.match(first['piher-role'] ?? '', /Role "worker" operating constraints/);
+  assert.equal((await roled.sections())[REPORT_ECONOMY_SECTION], first[REPORT_ECONOMY_SECTION]);
+}));
+
+test('role runtime: a root carries no report-economy section and clears a stale one', withCleanup(async (cleanup) => {
+  const env = cleanup.env();
+  env.set('HOME', cleanup.tempDir('economy-home-root').path);
+  const ws = cleanup.tempDir('economy-ws-root').path;
+  const { pi, sections } = await mountRoleRuntime({ mountsMaster: true, ws, isSubagent: false });
+  assert.equal((await sections())[REPORT_ECONOMY_SECTION], undefined, 'the master reports to nobody');
+
+  const map: Record<string, string> = { [REPORT_ECONOMY_SECTION]: 'stale block' };
+  await fire(pi, 'before_agent_start', { systemPromptOptions: { sections: map } });
+  assert.equal(map[REPORT_ECONOMY_SECTION], undefined, 'a stale block is cleared, never left standing');
 }));

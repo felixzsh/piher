@@ -91,7 +91,11 @@ however many arrived. Report text is budgeted, identity is not. A body travels v
 it fits (`PIHER_NOTICE_BODY_BUDGET_BYTES`, 4 KB by default); one that does not is **owed**: the
 row is already there, and the body arrives by itself in the next delivery, oldest first, until
 the debt is paid. There is nothing to call — if you ever need one report before it drains,
-`output` reads it.
+`output` reads it. Every piher child also carries a standing report-economy section (built
+into piher, whatever its role, plain tasks included): answer or `BLOCKED:` first, evidence
+only, cite don't paste, a routine target under 2,000 characters unless your brief asked for
+a full report. A settlement that still arrives as a pointer is the budget backstop working,
+not the norm — and asking for the full report in the brief is always an option.
 
 A notice can still be lost without anyone lying: the process restarted between accepting it
 and recording that it was read, a compaction swallowed the boundary, a console scrolled past

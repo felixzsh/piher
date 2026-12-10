@@ -23,6 +23,7 @@ import { RESERVED_ROLE_NAMES, listRoleNames, roleFile, roleLayers } from './role
 import { catalogEntries, catalogSearchDirs, renderRoleCatalog } from './role-catalog.ts';
 import { describeCatalogDepth, planCatalogDepth, type RoleGraphRead } from './role-graph.ts';
 import { ROLE_MANIFEST_CUSTOM_TYPE } from './renderers.ts';
+import { REPORT_ECONOMY_SECTION, planReportEconomySection } from './report-economy.ts';
 
 /**
  * WS-D7: the master pane applies its own manifest through the same mandatory chain as
@@ -57,6 +58,9 @@ export interface RoleRuntimeDeps {
   /** S12: this process mounts the master tree (every root, a child whose role declares `delegate`).
    *  The role catalog is a spawn surface, so a process without one advertises nothing. */
   mountsMaster: boolean;
+  /** `PIHER_SUBAGENT=1`: this process is a piher-spawned child (any role, or none), so it carries
+   *  the standing report-economy block. The root is nobody's subagent and carries nothing. */
+  isSubagent: boolean;
 }
 
 export interface RoleRuntime {
@@ -387,6 +391,14 @@ export function createRoleRuntime(d: RoleRuntimeDeps): RoleRuntime {
       if (sections['piher-role'] !== text) sections['piher-role'] = text;
     } else {
       delete sections['piher-role'];
+    }
+    // Report economy rides its own section (S20's reasoning): it is piher's standing rule for
+    // every child, not a role constraint, so a role switch can neither add nor remove it.
+    const economy = planReportEconomySection({ isSubagent: d.isSubagent });
+    if (economy !== null) {
+      if (sections[REPORT_ECONOMY_SECTION] !== economy) sections[REPORT_ECONOMY_SECTION] = economy;
+    } else {
+      delete sections[REPORT_ECONOMY_SECTION];
     }
     // S20: the menu is a separate section from my own constraints, so neither reads as the other.
     const menu = roleCatalog();

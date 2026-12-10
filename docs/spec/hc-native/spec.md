@@ -155,6 +155,13 @@ task's state comes from.
   costs a turn and never becomes a silence the master waits on forever. At-least-once, deduplicated by
   `(taskId, at)`.
 
+- **S31.** Every piher-spawned child — any role, or no role — carries a standing report-economy
+  section (`piher-report-economy`, built into piher, injected per turn for `PIHER_SUBAGENT=1`
+  processes only): its closing message is a report to the parent, answer or `BLOCKED:` first,
+  evidence only, cite don't paste, routine target under 2,000 characters unless the brief asked
+  for a full report. It governs parent-facing messages only — persisted artifacts stay in
+  normal language — and the delivery budgets (S28) remain the backstop, not the mechanism.
+
 ## Cleanliness
 
 - **S19.** The extension opens no listener, and keeps no watchdog interval, pipe generation, takeover state
