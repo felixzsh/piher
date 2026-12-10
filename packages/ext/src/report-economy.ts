@@ -4,9 +4,10 @@
  * A worker's final turn text is not chat — it is the settlement report the parent reads (and
  * every ancestor re-reads), priced per token in both directions. Piher's own sessions measured
  * the shape: median report 374 B, p90 8,108 B, 93% of bytes from 41% of settlements
- * (`session-budget.ts`, `index-notices.ts`), so the bound is set at the source — a routine
- * report under the target travels inline beside its siblings — while the delivery budgets stay
- * as the backstop and `output` stays the on-demand read.
+ * (`index-notices.ts`), so the bound is set at the source — a routine report under the target
+ * travels inline beside its siblings — while the per-delivery budget stays as the backstop and
+ * `output` stays the on-demand read. There is no session-lifetime ceiling behind it: that quota
+ * degraded long orchestrator sessions to pointers forever and was retired 2026-12-10.
  *
  * The block is piher-owned and constant (never per-role JSON, where it would drift, and never
  * variable text, so the section diff stays cache-stable). It governs only parent-facing

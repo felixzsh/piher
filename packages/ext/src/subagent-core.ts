@@ -538,20 +538,12 @@ export interface SubagentPort {
    *  to pi, and the ledger that records the delivery lives in the plugin, so the batch's single cursor
    *  step is opened through here. `end` closes it and writes the cursor once. */
   openDeliveryBatch?(): { end(): void } | null;
-  /** E6: report text this session has already carried, from the durable counter the plugin keeps
-   *  beside the settlement ledger. Absent (a host with no records) means no session ceiling. */
-  sessionReportBytes?(): number;
-  /** E6: add what pi accepted, once it took the message — the same moment the cursor moves. */
-  recordReportBytes?(bytes: number): void;
   /** E14: the report bodies still owed to the master, oldest first, read from the core. A document the
    *  core no longer holds answers as such, so a debt can always end — the fact is already recorded. */
   owedBodies?(): Promise<OwedBody[]>;
   /** After the buffer carried them: advance the body cursor to this seq. Called only once pi took the
    *  message, like every other acceptance. */
   markBodiesDelivered?(seq: number): void;
-  /** The session ceiling ended report text: every fact delivered so far has its body settled or
-   *  abandoned, so the cursor can move to the row cursor instead of holding a debt nobody can pay. */
-  abandonOwedBodies?(): void;
   /** E1/S30: re-announce the settlements the ledger holds and the master never accepted. Called at
    *  every idle boundary, not only at a start: a notice refused by the host, a crash between the
    *  append and the send, or a reload in between otherwise leaves a finished worker nobody is told

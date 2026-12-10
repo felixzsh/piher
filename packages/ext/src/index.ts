@@ -40,7 +40,6 @@ import {
 import { widgetLines } from './tree-view.ts';
 import { createNoticeBuffer } from './index-notices.ts';
 import { createCompactionGate } from './compaction-gate.ts';
-import { portSessionBudget, sessionReportBudgetBytes } from './session-budget.ts';
 import { installWriteLocks } from './index-locks.ts';
 import { installConfigCommand } from './config-command.ts';
 import { composeMasterRuntime, createRoleRuntime } from './index-roles.ts';
@@ -165,10 +164,6 @@ export default async function (pi: ExtensionAPI) {
   /** True while the agent is in a turn, or after an abort that must not wake a new run. */
   const agentIsBusy = (): boolean => agentActive || lastStopReason === ABORT_STOP_REASON;
 
-  /** E6: the ceiling this process reads, captured at mount like the body budget, so one delivery's
-   *  decision cannot straddle a changed environment. */
-  const sessionCeilingBytes = sessionReportBudgetBytes();
-
   const notices = createNoticeBuffer({
     // pi core rejects prompts while the agent is mid-turn (and drops fire-and-forget sends), so a
     // settlement landing in that window must stay buffered until the run settles — otherwise the
@@ -184,17 +179,10 @@ export default async function (pi: ExtensionAPI) {
     // buffer only knows the batch boundary. While no plugin is mounted there is no cursor to move,
     // so a batch without a ledger is one step per notice — which is the case with no delivery either.
     openBatch: () => subagentPort.current?.openDeliveryBatch?.() ?? null,
-    // E6: the session ceiling. Both halves live with the plugin's ledger — the count is durable there
-    // (a sidecar, so a restart resumes it) and the record happens only when pi took the message. No
-    // port (a worker, a bare pi) means no session accounting, and the delivery is judged per delivery
-    // as it always was.
-    sessionBudget: () => portSessionBudget(subagentPort.current, sessionCeilingBytes),
-    recordDeliveryBytes: (bytes) => subagentPort.current?.recordReportBytes?.(bytes),
     // E14: a body the notice could not carry is a debt the extension pays, not a read the master must
     // remember to ask for (S27). The port owns the ledger, so the debt and its cursor live there.
     owedBodies: () => subagentPort.current?.owedBodies?.() ?? Promise.resolve([]),
     onBodiesDelivered: (seq) => subagentPort.current?.markBodiesDelivered?.(seq),
-    onBodiesAbandoned: () => subagentPort.current?.abandonOwedBodies?.(),
   });
   const deliverNotice = notices.deliverNotice;
 

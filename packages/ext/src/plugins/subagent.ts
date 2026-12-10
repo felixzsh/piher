@@ -94,7 +94,6 @@ import {
 } from '../worktree.ts';
 import { createPoller, replaySettlements, type PollerHost } from '../subagent-poller.ts';
 import { openSettlementLedger, planOwedBodies, settlementLedgerPath, type OwedBody, type SettlementLedger } from '../settlement-ledger.ts';
-import { openSessionReportBytes, sessionReportBytesPath } from '../session-budget.ts';
 import { collectRosterTasks, planCompactRoster } from '../compact-roster.ts';
 import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommandDocument, type CommandPickup } from '../command-documents.ts';
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
@@ -467,22 +466,12 @@ export default function subagentPlugin(ctx: Context): void {
   const ledger = openSettlementLedger({
     file: settlementLedgerPath(d.getCwd?.() ?? process.cwd(), d.getSessionId()),
   });
-  /**
-   * E6: the report text this session has already carried, in a sidecar beside the ledger
-   * (`<ledger>.bytes`). Durable on purpose: a restart, a `/reload` or a compaction must not hand the
-   * same conversation a fresh ceiling, and RAM would.
-   */
-  const reportBytes = openSessionReportBytes({
-    file: sessionReportBytesPath(settlementLedgerPath(d.getCwd?.() ?? process.cwd(), d.getSessionId())),
-  });
-  /** Point the ledger — and the counter that rides beside it — at the workspace the session actually
-   *  restored in (a checkpoint may have moved it). A directory in no repository keeps its records
-   *  under the agent dir, so the facts survive there too; no file at all means the session has no id
-   *  to name one, and the count then lives in this process only. */
+  /** Point the ledger at the workspace the session actually restored in (a checkpoint may have
+   *  moved it). A directory in no repository keeps its records under the agent dir, so the facts
+   *  survive there too; no file at all means the session has no id to name one. */
   function ledgerFor(cwd: string): SettlementLedger {
     const file = settlementLedgerPath(cwd, d.getSessionId());
     ledger.repoint(file);
-    reportBytes.repoint(sessionReportBytesPath(file));
     return ledger;
   }
 
@@ -685,10 +674,6 @@ export default function subagentPlugin(ctx: Context): void {
     // that passes through here belongs to a process that may delegate — and one that spawned
     // nothing says so with zeroes its parent can read.
     ownSubtreeCounts: () => subtreeCountsOf(ownSubtreeRows()),
-    // E6: the session's report-text accounting rides with the ledger, so a restart resumes the same
-    // ceiling instead of starting from zero.
-    sessionReportBytes: () => reportBytes.delivered(),
-    recordReportBytes: (bytes) => reportBytes.record(bytes),
     // E14: what still owes the master a body, oldest first. A report the core no longer holds is
     // stated as such instead of staying owed forever: the fact is already in the ledger, and a debt
     // that can never be paid would wedge the cursor behind it for the rest of the session.
@@ -708,9 +693,6 @@ export default function subagentPlugin(ctx: Context): void {
       return out;
     },
     markBodiesDelivered: (seq) => ledger.markBodiesDelivered(seq),
-    // E6: the ceiling is a promise to the context, so it wins over the body debt. Everything delivered
-    // has its body settled here; the facts stay, and `output` still reads one report on request.
-    abandonOwedBodies: () => ledger.markBodiesDelivered(ledger.deliveredSeq()),
     // S30: what the ledger holds and the master never read, re-announced when the session is idle.
     reconcileSettlements: () => reconcileSettlements(),
     // E8b: the state a compaction re-states, from the ledger and the records — never from what the

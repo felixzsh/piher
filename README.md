@@ -217,11 +217,10 @@ is recognisable rather than silent. A report outlives its pane, its record and a
 
 On the parent side, a finished worker's result arrives as a notice that names the worker and marks
 its text as that worker's output; while the parent is busy, notices are buffered and the batch shows
-the first few plus a tail that says how many were withheld. Report text is budgeted twice — 4 KiB
-inline per delivery, 32 KiB across a session with a durable counter — and past the per-delivery
-budget a body is **owed, not lost**: the row always arrives, and the body follows in the next delivery,
-in arrival order, until the debt is paid. Only the session ceiling ends it, and the delivery says so.
-A compaction pauses the
+the first few plus a tail that says how many were withheld. Report text is budgeted per delivery —
+4 KiB inline — and past that budget a body is **owed, not lost**: the row always arrives, and the
+body follows in the next delivery, in arrival order, until the debt is paid; a body bigger than
+one delivery travels whole and alone instead. There is no session-lifetime ceiling. A compaction pauses the
 buffer, so a settlement that lands mid-cut is delivered after it, with a roster of running,
 settled-unread and failed tasks riding the same message.
 
@@ -292,7 +291,6 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_GC_TICK_MS` | `30000` | Idle GC sweep cadence |
 | `PIHER_SESSION_TTL_SECONDS` | `600` | Session retention after a worker exits, before GC |
 | `PIHER_NOTICE_BODY_BUDGET_BYTES` | `4096` | Report text one settlement delivery carries inline; over it the notice is a row with a pointer |
-| `PIHER_SESSION_REPORT_BUDGET_BYTES` | `32768` | Report text one session carries inline across every delivery; once spent, further reports arrive as rows |
 | `PIHER_GIT_TIMEOUT_MS` | `10000` | git command timeout (worktree creation, status probes) |
 | `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |

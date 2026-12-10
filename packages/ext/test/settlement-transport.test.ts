@@ -114,17 +114,17 @@ test('an owed body bigger than one delivery leaves whole and alone (S28: a rate,
   // it alone, so the promise "the next delivery brings it" was kept by nobody and the master waited
   // forever for a report that had already been written.
   const big = closingMessage('w1', BODY_P90);
-  const plan = planNoticeBatch([], 4096, null, [{ seq: 1, id: 'w1', text: big }])!;
+  const plan = planNoticeBatch([], 4096, [{ seq: 1, id: 'w1', text: big }])!;
   assert.ok(plan.text.includes(big), 'the whole 8 KB body travels, byte for byte');
   assert.doesNotMatch(plan.text, /withheld/, 'and the queue promises nothing: it just delivered');
   assert.equal(plan.bodiesThrough, 1, 'the cursor moves past the body it carried');
-  assert.equal(plan.inlineBytes, Buffer.byteLength(big), 'the session is charged what it carried');
+  assert.equal(plan.inlineBytes, Buffer.byteLength(big), 'every byte carried is reported');
 });
 
 test('an owed oversize body goes alone; the bodies behind it wait their own delivery', () => {
   const big = closingMessage('w1', BODY_P90);
   const small = closingMessage('w2', BODY_MEDIAN);
-  const plan = planNoticeBatch([], 4096, null, [
+  const plan = planNoticeBatch([], 4096, [
     { seq: 1, id: 'w1', text: big },
     { seq: 2, id: 'w2', text: small },
   ])!;
@@ -227,7 +227,7 @@ test('a withheld body still names its worker: the promise in the notice, and the
     assert.ok(text.includes(`w${i} · fase ${i} · settled`), `w${i} is named by its row, once`);
   }
   // The body arrives later, and it has to say whose it is when it does.
-  const plan = planNoticeBatch([], 4096, null, [{ seq: 7, id: 'w9', text: 'the verdict' }])!;
+  const plan = planNoticeBatch([], 4096, [{ seq: 7, id: 'w9', text: 'the verdict' }])!;
   assert.match(plan.text, /^w9 · report sent earlier\nthe verdict$/, 'the owed body carries its own id');
   assert.equal(plan.bodiesThrough, 7, 'and the cursor may advance to it');
 });
