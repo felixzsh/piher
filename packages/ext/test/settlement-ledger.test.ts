@@ -210,11 +210,11 @@ test('ledger path: beside the task records of the repository, named per session;
   try {
     mkdirSync(join(tmp.path, '.git'), { recursive: true });
     const path = settlementLedgerPath(tmp.path, '01a1d237-e180-75f9-81fa-4ac642f1a592');
-    assert.equal(path, join(tmp.path, '.piher', 'tasks', 'settlement-01a1d237-e180-75f9-81fa-4ac642f1a592.jsonl'));
+    assert.equal(path, join(repoTasksDir(tmp.path), 'settlement-01a1d237-e180-75f9-81fa-4ac642f1a592.jsonl'));
     assert.ok(!path!.endsWith('.json'), 'the task-record reader must not mistake it for a record');
     // A session id cannot introduce a path: every separator is stripped, never resolved.
     const hostile = settlementLedgerPath(tmp.path, '../../etc');
-    assert.equal(hostile, join(tmp.path, '.piher', 'tasks', 'settlement-....etc.jsonl'));
+    assert.equal(hostile, join(repoTasksDir(tmp.path), 'settlement-....etc.jsonl'));
     assert.equal(settlementLedgerPath(tmp.path, ''), null);
     // S16/S9: two masters in one repository share the directory and never a file, so a root's ledger
     // cannot hold a row for a grandchild — the level that saw it is the one that recorded it.
@@ -232,7 +232,7 @@ test('ledger path: beside the task records of the repository, named per session;
     // A directory in no repository keeps its ledger too, under the agent dir and keyed by itself.
     const loose = settlementLedgerPath(outside.path, 'sess-1');
     assert.ok(loose, 'a ledger for a directory in no repository');
-    assert.ok(loose.startsWith(join(agentDir, 'piher', 'tasks')), `under the agent dir: ${loose}`);
+    assert.ok(loose.startsWith(join(agentDir, 'piher', 'repos')), `under the agent dir: ${loose}`);
     assert.equal(dirname(loose), repoTasksDir(outside.path), 'beside the records it describes');
   } finally {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;

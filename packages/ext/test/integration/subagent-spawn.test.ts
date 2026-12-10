@@ -15,7 +15,7 @@ import {
   readTaskRecord, repoTasksDir, taskRecordPath, TASK_VIEW_NAME, writeTaskView,
 } from '../../src/task-store.ts';
 import { sessionStatePath } from '../../src/session-state.ts';
-import { mainWorktreeRoot } from '../../src/storage-layout.ts';
+import { mainWorktreeRoot, workspaceStateDir } from '../../src/storage-layout.ts';
 import { HRESUME_LABEL, TASK_LABEL } from '../../src/subagent-session.ts';
 import { planSettleWrite, writeReportDocument } from '../../src/report-documents.ts';
 import { planIndexMode } from '../../src/index-runtime.ts';
@@ -1651,7 +1651,7 @@ test('tasks: a spawn outside a git repository records under the agent dir, and s
     );
     assert.equal(mainWorktreeRoot(env.cwd), null, 'the directory is in no repository');
     const dir = repoTasksDir(env.cwd);
-    assert.ok(dir.startsWith(join(process.env.PI_CODING_AGENT_DIR!, 'piher', 'tasks')), `records go to the agent dir: ${dir}`);
+    assert.ok(dir.startsWith(join(process.env.PI_CODING_AGENT_DIR!, 'piher', 'repos')), `records go to the agent dir: ${dir}`);
     const taskId = spawned.details?.taskId as string;
     assert.match(taskId, /^[0-9a-f-]{8,}$/);
     const row = readTaskRecord(env.cwd, taskId);
@@ -1698,7 +1698,8 @@ test('tasks: a real git worktree resolves to the main checkout (git, not a simul
     git('worktree', 'add', '-q', wt, '-b', 'ledger-wt');
     mkdirSync(join(repo, 'packages'));
     assert.equal(repoTasksDir(join(repo, 'packages')), repoTasksDir(repo), 'a subdirectory resolves to its repository');
-    assert.equal(repoTasksDir(wt), join(repo, '.piher', 'tasks'), 'the worktree writes the repository tasks');
+    assert.equal(repoTasksDir(wt), repoTasksDir(repo), 'the worktree writes the repository tasks');
+    assert.ok(!repoTasksDir(wt).startsWith(repo), 'and never into the checkout: no .piher/ to gitignore');
     // A directory above the repository is in no repository, so it keeps its own records elsewhere.
     assert.notEqual(repoTasksDir(dirname(repo)), repoTasksDir(repo), 'no tasks above the repository');
   } finally {
@@ -2093,8 +2094,10 @@ test('tasks: spawn and close create exactly the two documents, nothing else', as
     assert.ok(!keysOf(viewJson).includes('status'), 'no status key in the view either');
     assert.ok(!keysOf(viewJson).includes('rows'), 'the view holds ids, not rows');
 
-    // Nothing else: neither the repository nor the session state holds a third document.
-    assert.deepEqual(treeOf(join(env.cwd, '.piher')), ['tasks', `tasks/${taskId}.json`]);
+    // Nothing else: the repository holds no `.piher/` at all, and the workspace state
+    // directory under the agent dir holds only the record; no branch entry either.
+    assert.equal(existsSync(join(env.cwd, '.piher')), false, 'delegation leaves nothing in the repository');
+    assert.deepEqual(treeOf(workspaceStateDir(env.cwd)), ['tasks', `tasks/${taskId}.json`]);
     const branched = env.pi.entries.some(([type]) => type === 'piher.subs');
     assert.ok(!branched, 'no branch entry was appended');
   }, { sessionFile: (cwd) => join(cwd, stamp) });
@@ -2102,7 +2105,7 @@ test('tasks: spawn and close create exactly the two documents, nothing else', as
 
 test('tasks: no transcript path keeps the view in memory, records still land (S25)', async () => {
   // No `sessionFile` option: the host reports no transcript path, so there is no view document —
-  // only the in-memory view — while task records still land under the repository.
+  // only the in-memory view — while task records still land in the workspace state dir.
   await withWorkerEnv(async (env) => {
     env.parkPollers();
     const spawned = await runSubagent(

@@ -25,6 +25,7 @@ import {
 } from './config-catalog-core.ts';
 import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig, roleLayers } from './role-loader.ts';
 import { formatOptionRows } from './options.ts';
+import { workspaceStateDir } from './storage-layout.ts';
 import { formatSwallowedErrors } from './swallow.ts';
 import { CORE_VERSION_PINNED } from './core-client.ts';
 
@@ -216,7 +217,7 @@ function parseArgs(args: unknown): { sub: (typeof SUBCOMMANDS)[number] | 'index'
 export function installConfigCommand(deps: ConfigCommandDeps): void {
   const { pi } = deps;
   const collect = deps.collect ?? collectConfigSnapshot;
-  const reportDir = deps.reportDir ?? ((cwd: string) => join(cwd, '.piher'));
+  const reportDir = deps.reportDir ?? ((cwd: string) => workspaceStateDir(cwd));
 
   pi.registerCommand('piher-config', {
     description:
@@ -272,10 +273,7 @@ export function installConfigCommand(deps: ConfigCommandDeps): void {
             guideReportMarkdown(snapshot, { generatedAt: new Date().toISOString(), cwd, piVersion }),
             'utf8',
           );
-          emit(
-            `piher config report written: ${target}`
-              + (rest ? '' : '  (add `.piher/config-report.md` to .gitignore if you do not want it tracked)'),
-          );
+          emit(`piher config report written: ${target}`);
         } catch (err) {
           emit(`piher-config: could not write report (${err instanceof Error ? err.message : String(err)})`, 'error');
         }

@@ -54,6 +54,13 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_SESSION_REPORT_BUDGET_BYTES', fallback: '32768', min: 0, description: 'report bytes one SESSION carries inline across every delivery; once it is spent, further reports arrive as rows with pointers, and the delivery says which budget withheld them' },
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
   { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },
+  {
+    name: 'PIHER_TASKS_DIR',
+    fallback: '',
+    description:
+      'directory holding task records and settlement ledgers; unset = <agent dir>/piher/repos/<repo>/tasks '
+      + '(never inside the repository), set = that directory (relative resolves against cwd)',
+  },
   { name: 'PIHER_HMR', fallback: '', description: 'dev: enable the cordis HMR boundary (requires --expose-internals)' },
   { name: 'PIHER_MAX_LEVEL', fallback: '', min: 0, strict: true, derived: true, description: 'deepest level a spawn may create (the root is level 1): unset for the ceiling the role graph implies (none when a role on the chain declares `delegate: {}`), `0` for no ceiling, or an integer >= 1. Anything else refuses the spawn' },
 ];

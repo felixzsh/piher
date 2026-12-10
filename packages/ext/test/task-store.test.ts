@@ -167,7 +167,7 @@ test('no repository: records live under the agent dir, keyed by the directory', 
   try {
     assert.equal(writeTaskRecord(outside, taskRow({ cwd: outside })), true);
     const dir = repoTasksDir(outside);
-    assert.ok(dir.startsWith(join(agentDir, 'piher', 'tasks')), `records go under the agent dir: ${dir}`);
+    assert.ok(dir.startsWith(join(agentDir, 'piher', 'repos')), `records go under the agent dir: ${dir}`);
     assert.ok(existsSync(taskRecordPath(dir, 'task-1')), 'the record is on disk');
     assert.equal(readTaskRecord(outside, 'task-1')?.taskId, 'task-1', 'and it reads back');
     assert.equal(listTaskRecords(outside).length, 1);

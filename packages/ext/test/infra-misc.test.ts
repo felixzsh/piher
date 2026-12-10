@@ -11,8 +11,8 @@ import { createPlatformPaths } from '../src/platform-paths.ts';
 import { OPTION_SPECS, formatOptionRows, optionValue, optionRows } from '../src/options.ts';
 import { createRuntimePolicy, type RuntimePolicy } from '../src/runtime-policy.ts';
 import {
-  mainWorktreeRoot, piCoreSessionDirName,
-  piSessionDirCandidates, sessionDirName,
+  mainWorktreeRoot, piCoreSessionDirName, repoKey,
+  piSessionDirCandidates, sessionDirName, workspaceStateDir,
 } from '../src/storage-layout.ts';
 import { repoTasksDir } from '../src/task-store.ts';
 import { settlementLedgerPath } from '../src/settlement-ledger.ts';
@@ -71,7 +71,8 @@ test('sessionDirName: percent-encoded separators (a/b ≠ a-b)', () => {
 test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked worktree points at it', withCleanup((cleanup) => {
   const main = cleanup.tempDir('ledger-main').path;
   mkdirSync(join(main, '.git'));
-  assert.equal(repoTasksDir(main), join(main, '.piher', 'tasks'), 'the main checkout records into itself');
+  assert.equal(repoTasksDir(main), join(workspaceStateDir(main), 'tasks'), 'the main checkout records under the agent dir, never into itself');
+  assert.ok(!repoTasksDir(main).startsWith(main), 'no .piher/ lands in the repository: no gitignore entry owed');
   const nested = join(main, 'packages', 'deep');
   mkdirSync(nested, { recursive: true });
   assert.equal(mainWorktreeRoot(nested), main, 'a subdirectory resolves to its repository');
@@ -97,7 +98,7 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
   const outside = cleanup.tempDir('ledger-out').path;
   assert.equal(mainWorktreeRoot(outside), null);
   const loose = repoTasksDir(outside);
-  assert.ok(loose.startsWith(join(agentDir, 'piher', 'tasks')), `records go under the agent dir: ${loose}`);
+  assert.ok(loose.startsWith(join(agentDir, 'piher', 'repos')), `records go under the agent dir: ${loose}`);
   assert.equal(repoTasksDir(outside), loose, 'the same directory finds the same records');
   assert.notEqual(
     repoTasksDir(cleanup.tempDir('ledger-out-two').path),
@@ -115,6 +116,21 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
   const sub = cleanup.tempDir('ledger-sub').path;
   writeFileSync(join(sub, '.git'), `gitdir: ${join(main, '.git', 'modules', 'sub')}\n`);
   assert.equal(mainWorktreeRoot(sub), null);
+}));
+
+test('repoKey: a readable slug that never collides (a/b ≠ a-b), PIHER_TASKS_DIR overrides', withCleanup((cleanup) => {
+  assert.match(repoKey('/home/u/proj'), /^home-u-proj-[0-9a-f]{8}$/);
+  assert.notEqual(repoKey('/a/b'), repoKey('/a-b'), 'paths that slugify alike keep distinct state dirs');
+  const ws = cleanup.tempDir('tasks-override').path;
+  cleanup.env().set('PIHER_TASKS_DIR', join(ws, 'custom-tasks'));
+  assert.equal(repoTasksDir(ws), join(ws, 'custom-tasks'), 'an absolute override is used as-is');
+  cleanup.env().set('PIHER_TASKS_DIR', '.piher/tasks');
+  assert.equal(repoTasksDir(ws), join(ws, '.piher', 'tasks'), 'a relative override resolves against cwd');
+  assert.equal(
+    settlementLedgerPath(ws, 's1'),
+    join(ws, '.piher', 'tasks', 'settlement-s1.jsonl'),
+    'the ledger follows the override, beside the records',
+  );
 }));
 
 test('piCoreSessionDirName/piSessionDirCandidates: byte-identical to pi core, piher encodings as fallback', () => {

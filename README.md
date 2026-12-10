@@ -199,13 +199,15 @@ hand-written body, and an integration test fails when the two disagree — the d
 
 ## The task documents
 
-One spawned worker is one task, and a task is three things: one record per task at
-`<repo>/.piher/tasks/<taskId>.json` in the **main** checkout — a worker in a linked worktree records
-into the repository, never into the worktree — this session's settlement ledger beside it, and this
-session's view. Liveness is observed, never stored: `list` shows `running`, `idle`, `no report` or
-`no pane` from live probes, not from a saved status. `close` is final for every session, so further
-work always starts a new subagent. Outside a git repository nothing is recorded and `resume` says
-so.
+One spawned worker is one task, and a task is three things: one record per task under the
+agent dir at `<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, keyed by the repository's
+**main** checkout — a worker in a linked worktree records into the repository, never into the
+worktree, and the repository itself never gains a `.piher/` directory from delegation — this
+session's settlement ledger beside it, and this session's view. Liveness is observed, never
+stored: `list` shows `running`, `idle`, `no report` or `no pane` from live probes, not from a
+saved status. `close` is final for every session, so further work always starts a new
+subagent. Outside a git repository each directory keeps its own keyed directory under the
+agent dir, so delegation stays durable there too. (`PIHER_TASKS_DIR` overrides the directory.)
 
 The ledger (`settlement-<sessionId>.jsonl`) is append-only, one line per fact, and its cursor is
 written **only after pi accepted the message**: a crash, a `/reload` or a compaction re-delivers

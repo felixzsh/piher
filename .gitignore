@@ -12,11 +12,9 @@ reports/
 .tsbuildinfo
 packages/ext/.tsbuildinfo
 .stryker-tmp/
-# /piher-config doc output (machine-truth report; regenerate on demand)
-.piher/config-report.md
-# Delegation state: one task record per task plus the session view, per repository, never
-# committed (never the parent .piher/, whose roles/ are meant to be committed)
-.piher/tasks/
+# Runtime state (task records, settlement ledgers, config reports) lives under the agent
+# dir (<agentDir>/piher/repos/<repo>/), never in the repository — nothing to ignore.
+# The only `.piher/` a repository may carry is roles/, created on purpose to be committed.
 # Legacy delegation ledger (deleted; kept ignored so old checkouts stay clean)
 .piher/history/
 

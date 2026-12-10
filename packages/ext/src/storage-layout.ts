@@ -5,7 +5,8 @@
  * Reads try pi core's own directory name first, then piher's collision-resistant encoding
  * (`a/b` ≠ `a-b`), because both spellings can exist on disk.
  */
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
@@ -83,10 +84,62 @@ export function mainWorktreeRoot(cwd: string): string | null {
   }
 }
 
-export function userRolesDir(): string {
-  return join(homedir(), '.pi', 'agent', 'piher', 'roles');
+/** The agent dir pi core itself uses, honouring `PI_CODING_AGENT_DIR`. */
+export function agentDir(): string {
+  return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
 }
 
+/** A directory's real path, or its resolved spelling when the directory is gone. */
+function realDir(dir: string): string {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir); // a directory that is gone keeps the key it had
+  }
+}
+
+/** A stable short hash of a directory, used where its own path cannot be the address. */
+export function dirHash(dir: string, length = 16): string {
+  return createHash('sha256').update(realDir(dir)).digest('hex').slice(0, length);
+}
+
+/**
+ * Readable, collision-resistant name for a repository's state directory: the path as a slug
+ * (`-home-felix-Work-piher`) plus a short hash of the real path, so two paths that slugify alike
+ * (`a/b` vs `a-b`) never share a directory. Inspected by humans, unlike `sessions/`.
+ */
+export function repoKey(dir: string): string {
+  const slug = realDir(dir)
+    .replace(/\\/g, '/')
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/, '') || 'root';
+  return `${slug}-${dirHash(dir, 8)}`;
+}
+
+/**
+ * The per-workspace state directory: `<agentDir>/piher/repos/<repoKey>/`. ALL runtime state
+ * (task records, settlement ledgers, config reports) lives here, keyed by the main worktree
+ * root of the repository containing `cwd`, so every worktree shares it and no repository ever
+ * gains a `.piher/` directory (and a `.gitignore` entry) just because piher ran there.
+ * A directory in no repository keeps its own keyed directory (`loose-<hash>`): two unrelated
+ * directories never share a history, and a subdirectory is its own workspace.
+ */
+export function workspaceStateDir(cwd: string): string {
+  const root = mainWorktreeRoot(cwd);
+  const base = join(agentDir(), 'piher', 'repos');
+  return root === null ? join(base, `loose-${dirHash(cwd)}`) : join(base, repoKey(root));
+}
+
+export function userRolesDir(): string {
+  return join(agentDir(), 'piher', 'roles');
+}
+
+/**
+ * Workspace roles: the ONE `.piher/` a repository may carry, and only when its owner creates
+ * it on purpose to commit role definitions with the clone. Piher never creates it.
+ */
 export function workspaceRolesDir(baseDir: string): string {
   return join(baseDir, '.piher', 'roles');
 }

@@ -9,7 +9,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import extension from '../../src/index.ts';
-import { sessionDirName } from '../../src/storage-layout.ts';
+import { sessionDirName, workspaceStateDir } from '../../src/storage-layout.ts';
+import { repoTasksDir } from '../../src/task-store.ts';
 import { WIDGET_MAX_LINES } from '../../src/tree-view.ts';
 import { fakePi, fire, jsonl, runSubagent, seedTaskDocuments, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
 import { readWorkerMarker, writeWorkerMarker } from '../../src/worker-marker.ts';
@@ -179,6 +180,8 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
   const cwd = cleanup.tempDir('piher-mid-settle-cwd').path;
   mkdirSync(join(cwd, '.git'), { recursive: true });
   const sessionFile = join(agentDir, '2026-01-01T00-00-00-000Z_sess-mid.jsonl');
+  // Records live under the agent dir now: seed through the same one the mount will read.
+  cleanup.env().set('PI_CODING_AGENT_DIR', agentDir);
   // One worker this middle level spawned — its own row, in its own session view.
   seedTaskDocuments(sessionFile, [{ taskId: 'task-worker', paneId: 'p2', description: 'the worker it spawned', cwd }]);
   await withDocCore(async (core) => {
@@ -215,7 +218,7 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
       });
       // The ledger line is the announcement's own proof: the poller read the document and announced it
       // into the buffer while the middle level was busy.
-      const ledger = join(cwd, '.piher', 'tasks', 'settlement-sess-mid.jsonl');
+      const ledger = join(repoTasksDir(cwd), 'settlement-sess-mid.jsonl');
       await waitFor(() => existsSync(ledger));
       assert.match(readFileSync(ledger, 'utf8'), /task-worker/, 'the settlement was recorded, not lost');
       const carried = (): string[] => noticesOn().filter((t) => /REPORT: the work is done/.test(t));
@@ -261,6 +264,8 @@ test('delegating child: two children land as "2 spawned, 2 settled" in its own s
     const cwd = cleanup.tempDir('piher-accounting-cwd').path;
     mkdirSync(join(cwd, '.git'), { recursive: true });
     const sessionFile = join(agentDir, '2026-01-01T00-00-00-000Z_sess-two.jsonl');
+    // Records live under the agent dir now: seed through the same one the mount will read.
+    cleanup.env().set('PI_CODING_AGENT_DIR', agentDir);
     const delivered = Date.now() - 1_000;
     seedTaskDocuments(sessionFile, [
       { taskId: 'task-a', paneId: 'p2', description: 'first worker', cwd, consumedAt: delivered, outcome: 'settled' },
@@ -377,7 +382,7 @@ test('index: /piher-config reports configuration and hands a guided change to th
   assert.match(await runNotes('check'), /piher config check \(workspace trusted: false\)/);
 
   assert.match(await runNotes('doc'), /config report written:/);
-  assert.equal(existsSync(join(cwd, '.piher', 'config-report.md')), true, 'report file is written into the workspace');
+  assert.equal(existsSync(join(workspaceStateDir(cwd), 'config-report.md')), true, 'report file is written into the workspace state dir under the agent dir, not the workspace');
 
   assert.match(await runNotes(''), /asking the agent to guide the change/);
   assert.equal(pi.sent.length, 1, 'bare invocation injects exactly one guidance message');

@@ -47,12 +47,13 @@ observation can only mislabel a row — every action probes core itself (**S26**
 ## Documents
 
 ```
-<repo>/.piher/tasks/<taskId>.json       { "version": 1, "rows": [ TaskRow ] }
+<agentDir>/piher/repos/<repo>/tasks/<taskId>.json   { "version": 1, "rows": [ TaskRow ] }
 <sessionDir>/piher/<sessionId>/tasks.json   { "version": 1, "taskIds": [ string ] }
 ```
 
 - The repository is resolved the way the ledger resolved it: from the session's checkout to its main
-  working tree, so every worktree of a repository shares one task directory.
+  working tree, so every worktree of a repository shares one task directory — under the agent dir,
+  never inside the repository.
 - `<sessionDir>` is the directory of the session transcript; the state lives beside it, under `piher/`.
 - A record file holds one row inside a `rows` array: the same envelope as the view, parsed by the same
   reader, with exactly one element — the task's current answer.

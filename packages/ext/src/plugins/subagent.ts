@@ -49,6 +49,7 @@ import {
   readTaskRecord,
   recordSpawn,
   repoTasksDir,
+  taskRecordPath,
   writeTaskRecord,
   writeTaskView,
 } from '../task-store.ts';
@@ -176,7 +177,7 @@ const SUBAGENT_MANUAL = [
   '',
   'role + allowed_tools — the list below: workspace `.piher/roles/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
   '',
-  'durability — one record per task at `<repo>/.piher/tasks/<taskId>.json`, the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
+  'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
   '',
   'list — every actionable task, one line per row: `<slug>@<paneId> [<state>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`. Another session\'s live task is marked `[otra sesión]`; a grandchild is listed by its own parent, never here; its gone pane never shows, and closed or spent rows never print.',
   '',
@@ -511,7 +512,7 @@ export default function subagentPlugin(ctx: Context): void {
    * row of a previous run, lives only as a record (a restore deliberately drops closed rows), so
    * reading the board alone would make one level report 2 children before a restart and 1 after it.
    * The view names the ids this session delegated, which also keeps another session's rows out of
-   * the count: they live in the same directory, one `.piher/tasks/` per repository (S16).
+   * the count: they live in the same directory, one tasks directory per repository (S16).
    */
   function ownSubtreeRows(): TaskRow[] {
     const rows: TaskRow[] = [...tasks.values()];
@@ -869,7 +870,7 @@ export default function subagentPlugin(ctx: Context): void {
       'session ended. Each one is finished work whose answer nobody read. Its report is the document',
       '`piher.rep.<pane>`; its record, with the task id and the pane, is the path below:',
       ...orphans.map((o) => `- ${o.description || 'worker'} (task ${o.taskId}, pane ${o.paneId})`
-        + (o.cwd ? ` — record ${o.cwd}/.piher/tasks/${o.taskId}.json` : '')),
+        + (o.cwd ? ` — record ${taskRecordPath(repoTasksDir(o.cwd), o.taskId)}` : '')),
     ];
     try { await injectNotice(lines.join('\n')); } catch { /* a refused notice is not a failed start */ }
   }

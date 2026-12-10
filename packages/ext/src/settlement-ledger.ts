@@ -1,6 +1,7 @@
 /**
  * The settlement ledger: the durable seam under the notice channel (E1). One append-only file per
- * session, sitting beside the task records it describes (`<repo>/.piher/tasks/`), holding one line
+ * session, sitting beside the task records it describes (the workspace's `tasks/` directory
+ * under the agent dir), holding one line
  * per fact piher knows about a worker.
  *
  * Why a file and not the core: the core's documents are key/value with compare-and-swap, so

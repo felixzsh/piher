@@ -34,7 +34,7 @@ the history.
 ## Durability
 
 - **S5.** There are exactly two durable documents, each with exactly one writer:
-  - task record `<repo>/.piher/tasks/<taskId>.json` — the task, its current generation and its decision;
+  - task record `<agentDir>/piher/repos/<repo>/tasks/<taskId>.json` — the task, its current generation and its decision;
   - session view `<sessionDir>/piher/<sessionId>/tasks.json` — the ids this session works on.
 - **S6.** Every write is atomic (temporary file + rename). A torn, foreign or absent document reads as "no
   record" and never raises.

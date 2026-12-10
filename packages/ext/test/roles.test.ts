@@ -313,7 +313,7 @@ test('layers: workspace wins over user, user over absent, and a miss lists every
   // Layer layout: workspace → user → bundled, with the workspace one derived from the base dir.
   const WS = process.platform === 'win32' ? 'F:\\ws' : '/ws';
   assert.equal(workspaceRolesDir(WS), join(WS, '.piher', 'roles')); assert.equal(workspaceRolesDir(), join(process.cwd(), '.piher', 'roles'));
-  assert.match(userRolesDir().replace(/\\/g, '/'), /\/\.pi\/agent\/piher\/roles$/);
+  assert.match(userRolesDir().replace(/\\/g, '/'), /\/piher\/roles$/);
   const layers = roleLayers({ baseDir: WS });
   assert.equal(layers.length, 3); assert.match(layers[0]!.dir.replace(/\\/g, '/'), /\.piher\/roles$/);
   assert.match(layers[2]!.dir.replace(/\\/g, '/'), /src\/roles$/);
@@ -665,6 +665,7 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   const env = cleanup.env();
   const home = cleanup.tempDir('catalog-home').path;
   env.set('HOME', home);
+  env.set('PI_CODING_AGENT_DIR', join(home, '.pi', 'agent'));
   const ws = cleanup.tempDir('catalog-ws').path;
   const wsDir = join(ws, '.piher', 'roles');
   const userDir = join(home, '.pi', 'agent', 'piher', 'roles');

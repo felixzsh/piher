@@ -1,7 +1,7 @@
 /**
  * The task document store: one atomic writer and reader for both durable documents (S5, S6).
  *
- * - task record `<repo>/.piher/tasks/<taskId>.json` — `{version:1, rows:[TaskRow]}`, one row;
+ * - task record `<agentDir>/piher/repos/<repoKey>/tasks/<taskId>.json` — `{version:1, rows:[TaskRow]}`, one row;
  * - session view `<sessionDir>/piher/<sessionId>/tasks.json` — `{version:1, taskIds:[...]}`.
  *
  * Every write is a temporary file + rename, so a crash mid-write leaves the previous document
@@ -9,13 +9,12 @@
  * Nothing durable is pruned by age or by count (S8).
  */
 import {
-  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { optionValue } from './options.ts';
 import { sessionStatePath } from './session-state.ts';
-import { mainWorktreeRoot } from './storage-layout.ts';
+import { agentDir, dirHash, workspaceStateDir } from './storage-layout.ts';
 import { parseTaskDocument, toTaskRow, type TaskEntry, type TaskRow } from './task-row.ts';
 import { swallow } from './swallow.ts';
 
@@ -23,39 +22,18 @@ export const TASKS_DIR_NAME = 'tasks';
 export const TASK_VIEW_NAME = 'tasks.json';
 
 /**
- * The task directory of the workspace containing `cwd`: one directory per repository inside the
- * main checkout, so every worktree of a repository shares it. A directory outside every
- * repository keeps its own records under the agent dir instead (see {@link looseTasksDir}):
- * delegation stays durable there too, and `.piher/tasks/` must be git-ignored in a repository
- * (never the parent `.piher/`, whose `roles/` are meant to be committed).
+ * The task directory of the workspace containing `cwd`: inside the workspace's state directory
+ * under the agent dir (see {@link workspaceStateDir}), so a repository never gains a `.piher/`
+ * directory — nor a `.gitignore` entry — from delegation alone. `PIHER_TASKS_DIR` overrides the
+ * location wholesale (a relative value resolves against `cwd`); the settlement ledger hangs off
+ * this same directory, so it follows the override.
  */
 export function repoTasksDir(cwd: string): string {
-  const root = mainWorktreeRoot(cwd);
-  return root === null ? looseTasksDir(cwd) : join(root, '.piher', TASKS_DIR_NAME);
-}
-
-/** The agent dir, the one the brief cache beside it also uses. */
-function agentBaseDir(): string {
-  return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
-}
-
-/**
- * Records for a directory that sits in no repository: the directory is the key, so two unrelated
- * directories never share a delegation history and the same one always finds it again. Without
- * this, a task delegated from such a directory had no record anywhere: `list` could not print it
- * and `close` could not close it once the process that held the row was gone.
- */
-function looseTasksDir(cwd: string): string {
-  return join(agentBaseDir(), 'piher', TASKS_DIR_NAME, keyFor(cwd));
-}
-
-/** A stable short key for a directory, used where its own path cannot be the address. */
-function keyFor(cwd: string): string {
-  let real = resolve(cwd);
-  try {
-    real = realpathSync(cwd);
-  } catch { /* a directory that is gone keeps the key it had */ }
-  return createHash('sha256').update(real).digest('hex').slice(0, 16);
+  const override = optionValue('PIHER_TASKS_DIR');
+  if (override !== undefined) {
+    return isAbsolute(override) ? override : resolve(cwd, override);
+  }
+  return join(workspaceStateDir(cwd), TASKS_DIR_NAME);
 }
 
 export function taskRecordPath(dir: string, taskId: string): string {
@@ -151,7 +129,7 @@ export interface SpawnRef {
 export function spawnIndexPath(masterCwd: string): string {
   // Piher's own bookkeeping, in the agent dir: a repository holds its records and its view, never a
   // machine-local index. One file per workspace, keyed by its path.
-  return join(agentBaseDir(), 'piher', 'spawn-index', `${keyFor(masterCwd)}.json`);
+  return join(agentDir(), 'piher', 'spawn-index', `${dirHash(masterCwd)}.json`);
 }
 
 /** Best effort, like every other index piher keeps: a write that fails costs discoverability, never
