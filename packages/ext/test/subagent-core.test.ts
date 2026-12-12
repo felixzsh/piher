@@ -249,6 +249,18 @@ test('planLaunchValidation: core availability, prompt, cwd and role/kind normali
   assert.equal(role.kind === 'ok' && role.roleKind, 'task', 'legacy role labels fold to task');
 });
 
+test('planLaunchValidation: blocking defaults true; only an explicit false is background', () => {
+  const blockingOf = (params: Record<string, unknown>): boolean => {
+    const ok = planLaunchValidation({ prompt: 'x', ...params }, true);
+    assert.equal(ok.kind, 'ok');
+    return ok.kind === 'ok' && ok.spec.blocking;
+  };
+  assert.equal(blockingOf({}), true, 'absent is blocking: the safe default');
+  assert.equal(blockingOf({ blocking: false }), false, 'an explicit false declares background');
+  assert.equal(blockingOf({ blocking: true }), true);
+  assert.equal(blockingOf({ blocking: 'no' }), true, 'a mistyped value never silences a wake');
+});
+
 test('readyBackoffMs: exponential with a cap (500ms → 1s → 2s → 4s → 4s)', () => {
   for (const [attempt, ms] of [[0, 500], [1, 1000], [2, 2000], [3, 4000], [4, 4000], [99, 4000], [-3, 500], [1.7, 1000]] as const) {
     assert.equal(readyBackoffMs(attempt), ms, `attempt ${attempt}`);

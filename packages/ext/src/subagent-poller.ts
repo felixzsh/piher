@@ -13,7 +13,7 @@ import {
 import { runtimePolicy, type RuntimePolicy } from './runtime-policy.ts';
 import { formatFailureNotice, formatSettlementNotice, formatSubtreeNote } from './vocab.ts';
 import { settlementCard, type SettlementCard, type SettlementOutcome } from './settlement-card.ts';
-import { planNoticeBatch, type NoticeRow } from './index-notices.ts';
+import { planNoticeBatch, type NoticeRow, type NoticeWakeInfo } from './index-notices.ts';
 import { buildBlockedGateNotice, reportFingerprint } from './subagent-core.ts';
 import { planReportDelivery, readReportDocument, reportDeliveryKey, reportDocName } from './report-documents.ts';
 import { planLedgerReplay, type SettlementEvent, type SettlementEventKind, type SettlementLedger } from './settlement-ledger.ts';
@@ -300,6 +300,7 @@ export interface PollerHost {
     card?: SettlementCard | null,
     onAccepted?: () => void,
     row?: NoticeRow,
+    wake?: NoticeWakeInfo,
   ): Promise<void>;
   /** This session's append-only settlement ledger (E1): every fact is written before it is announced,
    *  and the cursor advances only after pi accepted. */
@@ -491,6 +492,9 @@ export function createPoller(h: PollerHost): Poller {
       /** S15: the account this fact carries, if any. Only a settlement states one, and only the
        *  generation that wrote it may have it recorded (see `acceptSettlement`). */
       account?: SubtreeAccount | null;
+      /** A settled report whose first word is a question (`BLOCKED:`): it wakes even though it
+       *  settled, and even when the task was declared background — its worker is stopped. */
+      blocked?: boolean;
     }): Promise<'done' | 'retry'> {
       // S15/S18: what this child stated about its own subtree rides the same notice it explains,
       // so a master reads one level and no more (N2). A child that never settled states no numbers,
@@ -525,7 +529,12 @@ export function createPoller(h: PollerHost): Poller {
             account: input.account ?? null,
             stillOwnsRow: () => ownsRow(paneId, input.request),
           });
-        }, input.row);
+        }, input.row, {
+          kind: input.kind === 'settled'
+            ? (input.blocked === true ? 'blocked' : 'settled')
+            : 'failed',
+          blocking: input.entry.blocking !== false,
+        });
       } catch {
         awaitingAccept = false;
         return 'retry';
@@ -601,6 +610,9 @@ export function createPoller(h: PollerHost): Poller {
         row,
         payloadRef: reportDocName(paneId) ?? undefined,
         account,
+        // The answer-or-BLOCKED contract: a first-line BLOCKED is a question waiting on the
+        // master, not a result to file, so it wakes whatever the task declared.
+        blocked: failure === null && closing !== null && closing.trimStart().startsWith('BLOCKED:'),
       });
     }
 

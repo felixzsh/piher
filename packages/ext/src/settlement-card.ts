@@ -77,9 +77,16 @@ export async function sendSettlementNotice(
     card?: SettlementCard | null;
     /** False when no `registerMessageRenderer` exists, so a card would render as raw JSON. */
     cardsRendered: boolean;
+    /** False stores the notice in the session without starting a turn (the wake planner's
+     *  `STORE` verdict): the card still renders and the text joins the next turn's context.
+     *  Only the custom-message path can store silently — a plain user message always prompts —
+     *  so a host without it falls back to waking rather than requeueing a notice forever. */
+    triggerTurn?: boolean;
   },
 ): Promise<boolean> {
-  const opts = { deliverAs: input.mode, triggerTurn: true };
+  const canStore = input.cardsRendered && typeof api.sendMessage === 'function';
+  const triggerTurn = input.triggerTurn === false && canStore ? false : true;
+  const opts = { deliverAs: input.mode, triggerTurn };
   if (input.cardsRendered && typeof api.sendMessage === 'function') {
     try {
       api.sendMessage({
@@ -94,6 +101,8 @@ export async function sendSettlementNotice(
     }
   }
   if (typeof api.sendUserMessage !== 'function') return false;
-  api.sendUserMessage(input.content, opts);
+  // The plain path cannot store silently (above), so it always wakes — including after a
+  // rejected custom message that was asked to store.
+  api.sendUserMessage(input.content, { deliverAs: input.mode, triggerTurn: true });
   return true;
 }

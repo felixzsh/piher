@@ -99,6 +99,18 @@ only, cite don't paste, a routine target under 2,000 characters unless your brie
 a full report. A settlement that still arrives as a pointer is the budget backstop working,
 not the norm — and asking for the full report in the brief is always an option.
 
+Not every settlement wakes you. At spawn you declare `blocking` (the default `true`): a
+blocking worker is one whose reply you need to advance, and you are woken when the last blocking
+worker settles — or when everything has. `blocking: false` is background work you can advance
+without: its settlement is stored silently in your context (you still see its card) and rides
+your next turn, whatever wakes it. Two exceptions wake you anyway: a `BLOCKED:` report (a
+worker stopped on a decision) and any failure. Declare `false` only when you can close your
+next step without that reply; when in doubt, leave the default — a wrongly-blocking wake costs
+a turn, a wrongly-background one can leave you waiting. While workers you depend on are still
+running, never close a turn with a partial report or a question to the person: keep working, or
+end on one waiting line and no question — anything you ask mid-flight gets buried under the
+settlements still coming.
+
 A notice can still be lost without anyone lying: the process restarted between accepting it
 and recording that it was read, a compaction swallowed the boundary, a console scrolled past
 it. The ledger makes that recoverable instead of guessable, and **without asking**: on

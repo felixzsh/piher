@@ -1107,6 +1107,9 @@ export function createSpawnAction(h: SpawnActionHost) {
         taskId,
         kind,
         lifecycle: roleLifecycle,
+        // Only the background declaration is written: absent reads as blocking, so the common
+        // row stays exactly what it was before the field existed.
+        ...(spec.blocking === false ? { blocking: false } : {}),
         cwd,
         description: spec.description,
         ...(chainSessions ? { chainSessions } : {}),

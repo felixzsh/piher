@@ -55,6 +55,43 @@ export function planSettleWake(input: SettleWakeInput): SettleWakePlan {
   return { wake: true, notice, noticeKey: key, noticeAt: notice ? input.now : input.lastNoticeAt };
 }
 
+/** What one notice is, for the wake decision. `settled` is a plain successful report;
+ *  `blocked` is a report that asks for a decision (`BLOCKED:`) or a worker waiting on one;
+ *  `failed` produced no report at all; `warning` is every other notice (blind watch, spawn
+ *  failure, a re-delivered fact). Only `settled` can ever be stored silently: the other three
+ *  name a worker that is stopped, broken, or unseen, and silence about them is a stall. */
+export type NoticeWakeKind = 'settled' | 'blocked' | 'failed' | 'warning';
+
+export interface NoticeWakeInfo {
+  kind: NoticeWakeKind;
+  /** The spawner's own declaration for this task (`blocking: false` at spawn): its report is
+   *  background, so it never holds the frontier. Absent means blocking — the safe default for
+   *  every notice that predates the declaration. */
+  blocking: boolean;
+}
+
+export interface NoticeWakeInput {
+  info: NoticeWakeInfo;
+  /** Blocking tasks still running after this delivery's batch is set aside. */
+  barrierPendingAfter: number;
+  /** Every task still running after this delivery's batch is set aside. */
+  totalPendingAfter: number;
+}
+
+/**
+ * Whether one settlement delivery wakes the master (a new LLM turn) or is only stored in its
+ * context for the next turn it already has (`wake: false`). Decided here, by counts the caller
+ * measured, never by asking the model: a turn spent deciding is the turn this exists to save.
+ * A plain settlement wakes only when it closes something — the last blocking task, or the last
+ * task of any kind. Everything else waits: it rides the frontier wake, a blocked/failed wake,
+ * or the person's own next prompt, whichever comes first. */
+export function planNoticeWake(input: NoticeWakeInput): { wake: boolean } {
+  if (input.info.kind !== 'settled') return { wake: true };
+  if (input.info.blocking && input.barrierPendingAfter === 0) return { wake: true };
+  if (input.totalPendingAfter === 0) return { wake: true };
+  return { wake: false };
+}
+
 /**
  * Whether a just-settled run has anything to report at all. A user abort ('aborted') settles a run
  * that may re-run, and an 'error' stop is an upstream failure pi retries — reporting then says

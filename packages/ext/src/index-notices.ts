@@ -17,6 +17,16 @@
 import type { SettlementCard } from './settlement-card.ts';
 import type { OwedBody } from './settlement-ledger.ts';
 import { integerOption } from './options.ts';
+import { planNoticeWake, type NoticeWakeInfo } from './settle-wake-core.ts';
+
+export type { NoticeWakeInfo } from './settle-wake-core.ts';
+
+/** Running counts after a delivery's batch is set aside: how many blocking tasks are still out,
+ *  and how many tasks of any kind. The wake planner reads only these two numbers. */
+export interface NoticePendingCounts {
+  barrierPending: number;
+  totalPending: number;
+}
 
 export type NoticeSendMode = 'steer' | 'followUp';
 
@@ -228,6 +238,7 @@ export interface NoticeBuffer {
     card?: SettlementCard | null,
     onAccepted?: () => void,
     row?: NoticeRow,
+    wake?: NoticeWakeInfo,
   ): Promise<void>;
   noticePending(): ReadonlySet<string>;
   flush(mode: NoticeSendMode): Promise<void>;
@@ -246,8 +257,17 @@ export function createNoticeBuffer(opts: {
    *  test passes the number it asserts on. */
   bodyBudgetBytes?: number;
   /** One collapsed body; the card describes a single settlement and is omitted for a batch. False
-   *  means pi was not given the message (a host with no send method), so nothing may be recorded. */
-  send: (content: string, mode: NoticeSendMode, card?: SettlementCard) => Promise<boolean | void>;
+   *  means pi was not given the message (a host with no send method), so nothing may be recorded.
+   *  `wake` false stores the message in the master's context without starting a turn. */
+  send: (
+    content: string,
+    mode: NoticeSendMode,
+    card?: SettlementCard,
+    wake?: boolean,
+  ) => Promise<boolean | void>;
+  /** Running counts with the given panes set aside (the batch being delivered). Absent means no
+   *  ledger is mounted, so nothing is pending and every delivery wakes, as before. */
+  pendingCounts?: (excludePanes: ReadonlySet<string>) => NoticePendingCounts;
   /** Open one acceptance batch for a multi-notice delivery: the arguments are what the batch records
    *  on the acceptance side, and `end` closes it. A batch pi took as a single message must be one
    *  cursor step, or a crash between two handlers would re-deliver the rest of a message the master
@@ -262,6 +282,35 @@ export function createNoticeBuffer(opts: {
   const bodyBudget = opts.bodyBudgetBytes ?? noticeBodyBudgetBytes();
   type PendingNotice = {
     content: string; paneId?: string; card?: SettlementCard; onAccepted?: () => void; row?: NoticeRow;
+    wake?: NoticeWakeInfo;
+  };
+  /** The wake verdict for one delivery, and the counts it was read from. Measured at send time
+   *  with the batch's own panes set aside: a row buffered beside its siblings is already settled
+   *  whatever its `consumedAt` still says, so counting it would keep the frontier open forever.
+   *  A notice with no classification is a warning, and warnings always wake. */
+  const verdictFor = (
+    notices: readonly PendingNotice[],
+  ): { wake: boolean; counts: NoticePendingCounts } => {
+    const exclude = new Set<string>();
+    for (const n of notices) if (n.paneId !== undefined) exclude.add(n.paneId);
+    const counts = opts.pendingCounts?.(exclude) ?? { barrierPending: 0, totalPending: 0 };
+    const wake = notices.some((n) => planNoticeWake({
+      info: n.wake ?? { kind: 'warning', blocking: true },
+      barrierPendingAfter: counts.barrierPending,
+      totalPendingAfter: counts.totalPending,
+    }).wake);
+    return { wake, counts };
+  };
+  /** What a delivery says about what is still out, when anything is. Appended only to a text pi
+   *  actually takes, and only with measured counts: a stored settlement must not read as final,
+   *  and a frontier wake must not hide the background work still running behind it. */
+  const rosterLine = (verdict: { wake: boolean; counts: NoticePendingCounts }): string => {
+    const { barrierPending, totalPending } = verdict.counts;
+    if (totalPending === 0) return '';
+    const background = totalPending - barrierPending;
+    const head = `Still running: ${barrierPending} blocking, ${background} background.`;
+    if (verdict.wake) return ` ${head}`;
+    return ` ${head} Stored without waking you; it rides your next turn.`;
   };
   const pending: PendingNotice[] = [];
   const pendingPaneIds = new Set<string>();
@@ -313,13 +362,14 @@ export function createNoticeBuffer(opts: {
     }
   };
   return {
-    async deliverNotice(content, paneId, card, onAccepted, row) {
+    async deliverNotice(content, paneId, card, onAccepted, row, wake) {
       const notice: PendingNotice = {
         content,
         paneId,
         ...(card ? { card } : {}),
         ...(onAccepted ? { onAccepted } : {}),
         ...(row ? { row } : {}),
+        ...(wake ? { wake } : {}),
       };
       if (content !== '' && paneId !== undefined) pendingPaneIds.add(paneId);
       if (paused || opts.isBusy()) {
@@ -331,11 +381,12 @@ export function createNoticeBuffer(opts: {
       // cannot starve it.
       const owed = await readOwed();
       const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, owed, said);
-      const text = plan?.text ?? content;
+      const verdict = verdictFor([notice]);
+      const text = (plan?.text ?? content) + rosterLine(verdict);
       const keepsCard = text === content && owed.length === 0 ? card ?? undefined : undefined;
       let accepted: boolean | void;
       try {
-        accepted = await opts.send(text, 'followUp', keepsCard);
+        accepted = await opts.send(text, 'followUp', keepsCard, verdict.wake);
       } catch (err) {
         // pi drops prompts while the agent is mid-turn; holding the notice keeps it (and keeps its
         // pane GC-exempt) until a flush can deliver it, instead of losing the settlement here.
@@ -384,10 +435,21 @@ export function createNoticeBuffer(opts: {
         owed,
         said,
       );
+      // A debt-only flush (no new notices) always wakes: it is the only way withheld bodies ever
+      // reach a master nobody else will wake. A batch flushes silent only when every notice in
+      // it stored — the frontier, a blocked report, or a failure anywhere in it wakes the batch.
+      const verdict = flushed.length === 0
+        ? { wake: true, counts: { barrierPending: 0, totalPending: 0 } }
+        : verdictFor(flushed);
       if (plan && plan.text !== '') {
         let accepted: boolean | void;
         try {
-          accepted = await opts.send(plan.text, mode, flushed.length === 1 ? flushed[0]!.card : undefined);
+          accepted = await opts.send(
+            plan.text + rosterLine(verdict),
+            mode,
+            flushed.length === 1 ? flushed[0]!.card : undefined,
+            verdict.wake,
+          );
         } catch {
           requeue(flushed);
           return;

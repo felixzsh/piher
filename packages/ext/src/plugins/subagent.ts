@@ -99,7 +99,7 @@ import { awaitCommandPickup, commandDocumentOverflow, steerCommand, writeCommand
 import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocumentRead } from '../report-documents.ts';
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
 import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
-import type { NoticeRow } from '../index-notices.ts';
+import type { NoticeRow, NoticeWakeInfo } from '../index-notices.ts';
 import type { WorkerWidgetRow } from '../tree-view.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
@@ -142,6 +142,7 @@ export interface SubagentDeps {
     card?: SettlementCard | null,
     onAccepted?: () => void,
     row?: NoticeRow,
+    wake?: NoticeWakeInfo,
   ) => Promise<void>;
   /** Panes whose settlement notice is still buffered (GC exemption). */
   noticePending?: () => ReadonlySet<string>;
@@ -163,7 +164,7 @@ const SUBAGENT_DESCRIPTION = [
   'Delegate to a subagent: a separate pi session in its own herdr pane (own context — it does NOT see this conversation; a human can talk to it there).',
   'Actions (default spawn): spawn | send | output | list | interrupt | resume | close | help.',
   'spawn: `prompt` is the COMPLETE task — it is all the worker gets; `description` labels the pane. Up to 4 run in parallel, placed by `cwd` or `worktree` (a name piher creates, with its branch).',
-  'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep or poll.',
+  'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep or poll. Wake at the last blocking settlement; `blocking:false` stores silently unless it blocks/fails.',
   'spawn: a new task from `prompt`, or from the brief already stored for `taskId` — the recovery when a spawn never got going, so the master never retypes a long brief. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId, continuing its session. list: yours plus other sessions\' live ones, marked.',
   'help: the manual.',
 ].join(' ');
@@ -172,7 +173,7 @@ const SUBAGENT_DESCRIPTION = [
 const SUBAGENT_MANUAL = [
   'subagent manual — `help` returns this: what a call needs beyond the description.',
   '',
-  'spawn — an independent worker on this workspace; its result arrives as a settlement notice, so return at once. `prompt` is the whole task (the worker does not see this conversation): paths, acceptance criteria, what to report. Every spawn mints a `taskId`. `description` labels the pane. No pane by default; `tab` joins or creates one. `cwd` or `worktree` (a name piher creates, with its branch) places it, never both.',
+  'spawn — an independent worker on this workspace; its result arrives as a settlement notice, so return at once. `prompt` is the whole task (the worker does not see this conversation): paths, acceptance criteria, what to report. Every spawn mints a `taskId`. `description` labels the pane. No pane by default; `tab` joins or creates one. `cwd` or `worktree` (a name piher creates, with its branch) places it, never both. `blocking:false` = background, stored silently.',
   '',
   'role + allowed_tools — the list below: workspace `.piher/roles/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
   '',
@@ -666,6 +667,17 @@ export default function subagentPlugin(ctx: Context): void {
           description: s.description,
         }));
     },
+    pendingWakeCounts(excludePanes) {
+      let barrierPending = 0;
+      let totalPending = 0;
+      for (const s of tasks.values()) {
+        if (!isActionable(s) || s.gen.consumedAt !== null) continue;
+        if (excludePanes.has(s.gen.paneId)) continue;
+        totalPending += 1;
+        if (s.blocking !== false) barrierPending += 1;
+      }
+      return { barrierPending, totalPending };
+    },
     // The notice buffer lives in index.ts, this session's ledger lives here: one delivery that pi
     // took as a single message is recorded as one cursor step through this seam (E1).
     openDeliveryBatch: () => ledger.openBatch(),
@@ -710,8 +722,9 @@ export default function subagentPlugin(ctx: Context): void {
     card?: SettlementCard | null,
     onAccepted?: () => void,
     row?: NoticeRow,
+    wake?: NoticeWakeInfo,
   ): Promise<void> => {
-    if (d.deliverNotice) return d.deliverNotice(content, paneId, card, onAccepted, row);
+    if (d.deliverNotice) return d.deliverNotice(content, paneId, card, onAccepted, row, wake);
     // No notice buffer in this host: hand the notice to pi directly. The delivery is claimed only
     // when a message method actually took it — the same answer `sendSettlementNotice` gives, and for
     // the same reason: `onAccepted` writes the row's `consumedAt` and the ledger cursor, so claiming
@@ -1877,6 +1890,7 @@ export default function subagentPlugin(ctx: Context): void {
       worktree: Type.Optional(Type.String({ description: '[spawn] Name of a checkout piher creates for the worker (branch of the same name); mutually exclusive with cwd' })),
       role: Type.Optional(Type.String({ description: '[spawn] Role profile name; action help lists the profiles available here (description, tools, lifecycle). Unknown names are display labels only' })),
       tab: Type.Optional(Type.String({ description: '[spawn] Task tab to join or create (default: grouped by worktree)' })),
+      blocking: Type.Optional(Type.Boolean({ description: '[spawn] Whether you need this reply to advance (default true). false = background work: its settlement is stored silently without waking you, and joins your next turn; you are woken only if it blocks or fails, or when it is the last thing still running' })),
       allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the role baseline' })),
       taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, role and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
       agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),

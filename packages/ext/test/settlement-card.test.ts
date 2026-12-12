@@ -146,3 +146,23 @@ test('sendSettlementNotice: a rejected plain message rejects, so the caller retr
 test('sendSettlementNotice: a host with neither API resolves without throwing', async () => {
   await sendSettlementNotice({}, { content: NOTICE, mode: 'followUp', cardsRendered: true });
 });
+
+test('sendSettlementNotice: triggerTurn false stores the card without waking', async () => {
+  const { api: a, sent } = api();
+  const card = { name: 'wD:p2', role: null, outcome: 'settled' as const, elapsedMs: 5 };
+  await sendSettlementNotice(a, {
+    content: NOTICE, mode: 'followUp', card, cardsRendered: true, triggerTurn: false,
+  });
+  assert.equal(sent.messages.length, 1);
+  assert.deepEqual(sent.messages[0]!.opts, { deliverAs: 'followUp', triggerTurn: false });
+  assert.deepEqual(sent.plain, [], 'a stored notice is never a plain prompt');
+});
+
+test('sendSettlementNotice: storing needs the custom path, else it wakes rather than queues', async () => {
+  const { api: a, sent } = api({ sendMessage: undefined });
+  await sendSettlementNotice(a, {
+    content: NOTICE, mode: 'followUp', cardsRendered: false, triggerTurn: false,
+  });
+  assert.equal(sent.plain.length, 1);
+  assert.deepEqual(sent.plain[0]!.opts, { deliverAs: 'followUp', triggerTurn: true });
+});

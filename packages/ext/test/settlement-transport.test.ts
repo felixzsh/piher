@@ -269,3 +269,113 @@ test('E14: the bodies a notice withheld arrive by themselves, in arrival order, 
   assert.ok(sent[1]!.indexOf('w4:') < sent[1]!.indexOf('w5:'), 'arrival order, not size order');
   assert.deepEqual(advanced, [6, 9, 10], 'the cursor advances only over what travelled');
 });
+
+/* ── the wake verdict: a settlement only wakes the master when it closes something ── */
+
+interface WakeHarness {
+  buf: ReturnType<typeof createNoticeBuffer>;
+  sent: Array<{ content: string; wake?: boolean }>;
+  accepted: string[];
+  setBusy(v: boolean): void;
+}
+
+function wakeHarness(counts: () => { barrierPending: number; totalPending: number }): WakeHarness {
+  const sent: WakeHarness['sent'] = [];
+  const accepted: string[] = [];
+  let busy = false;
+  const buf = createNoticeBuffer({
+    isBusy: () => busy,
+    pendingCounts: (exclude) => {
+      void exclude;
+      return counts();
+    },
+    send: async (content, _mode, _card, wake) => { sent.push({ content, wake }); },
+  });
+  return { buf, sent, accepted, setBusy: (v) => { busy = v; } };
+}
+
+const settledWake = (h: WakeHarness, id: string, blocking: boolean) => h.buf.deliverNotice(
+  formatSettlementNotice(id, 'ok'),
+  id,
+  null,
+  () => h.accepted.push(id),
+  { id, description: id, outcome: 'settled', body: 'ok' },
+  { kind: 'settled', blocking },
+);
+
+test('wake: a blocking settlement stores while other blocking work is still out', async () => {
+  const h = wakeHarness(() => ({ barrierPending: 2, totalPending: 3 }));
+  await settledWake(h, 'w1', true);
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0]!.wake, false, 'stored, no turn spent');
+  assert.match(h.sent[0]!.content, /Still running: 2 blocking, 1 background\./);
+  assert.match(h.sent[0]!.content, /Stored without waking you/);
+  assert.deepEqual(h.accepted, ['w1'], 'stored is delivered: the acceptance still fires');
+});
+
+test('wake: the last blocking settlement wakes, even with background still running', async () => {
+  const h = wakeHarness(() => ({ barrierPending: 0, totalPending: 1 }));
+  await settledWake(h, 'w1', true);
+  assert.equal(h.sent[0]!.wake, true);
+  assert.match(h.sent[0]!.content, /Still running: 0 blocking, 1 background\./);
+});
+
+test('wake: a background settlement stores until it is the last thing still out', async () => {
+  let counts = { barrierPending: 0, totalPending: 2 };
+  const h = wakeHarness(() => counts);
+  await settledWake(h, 'w1', false);
+  assert.equal(h.sent[0]!.wake, false, 'another background worker is still out');
+  counts = { barrierPending: 0, totalPending: 0 };
+  await settledWake(h, 'w2', false);
+  assert.equal(h.sent[1]!.wake, true, 'the last of everything wakes, once');
+});
+
+test('wake: blocked and failed notices always wake, whatever was declared', async () => {
+  const h = wakeHarness(() => ({ barrierPending: 3, totalPending: 5 }));
+  await h.buf.deliverNotice('blocked text', 'w1', null, undefined,
+    { id: 'w1', description: 'w1', outcome: 'settled', body: 'BLOCKED: pick one' },
+    { kind: 'blocked', blocking: false });
+  await h.buf.deliverNotice('failed text', 'w2', null, undefined,
+    { id: 'w2', description: 'w2', outcome: 'failed', body: null },
+    { kind: 'failed', blocking: false });
+  assert.deepEqual(h.sent.map((s) => s.wake), [true, true]);
+});
+
+test('wake: a buffered batch wakes when every notice in it stored nothing pending', async () => {
+  const seenExclude: Array<ReadonlySet<string>> = [];
+  const sent: Array<{ content: string; wake?: boolean }> = [];
+  let busy = true;
+  const buf = createNoticeBuffer({
+    isBusy: () => busy,
+    pendingCounts: (exclude) => {
+      seenExclude.push(new Set(exclude));
+      return { barrierPending: 0, totalPending: 0 };
+    },
+    send: async (content, _mode, _card, wake) => { sent.push({ content, wake }); },
+  });
+  for (const id of ['w1', 'w2']) {
+    await buf.deliverNotice(formatSettlementNotice(id, 'ok'), id, null, undefined,
+      { id, description: id, outcome: 'settled', body: 'ok' }, { kind: 'settled', blocking: true });
+  }
+  busy = false;
+  await buf.flush('followUp');
+  assert.deepEqual(seenExclude, [new Set(['w1', 'w2'])], 'the batch sets its own panes aside');
+  assert.equal(sent.length, 1, 'one batch, one message');
+  assert.equal(sent[0]!.wake, true, 'the frontier wake carries the whole batch');
+});
+
+test('wake: a buffered batch stores when a blocking worker outside it is still running', async () => {
+  const sent: Array<{ content: string; wake?: boolean }> = [];
+  let busy = true;
+  const buf = createNoticeBuffer({
+    isBusy: () => busy,
+    pendingCounts: () => ({ barrierPending: 1, totalPending: 2 }),
+    send: async (content, _mode, _card, wake) => { sent.push({ content, wake }); },
+  });
+  await buf.deliverNotice(formatSettlementNotice('w1', 'ok'), 'w1', null, undefined,
+    { id: 'w1', description: 'w1', outcome: 'settled', body: 'ok' }, { kind: 'settled', blocking: true });
+  busy = false;
+  await buf.flush('steer');
+  assert.equal(sent[0]!.wake, false);
+  assert.match(sent[0]!.content, /Stored without waking you/);
+});

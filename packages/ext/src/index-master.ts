@@ -12,7 +12,7 @@ import type { CoreClientLike, CoreEnv } from './core-client.ts';
 import type { SubagentPortBox } from './subagent-core.ts';
 import type { RuntimeRoleManifest } from './tool-gate.ts';
 import type { SettlementCard } from './settlement-card.ts';
-import type { NoticeRow } from './index-notices.ts';
+import type { NoticeRow, NoticeWakeInfo } from './index-notices.ts';
 
 export interface MasterPluginMount {
   pi: ExtensionAPI;
@@ -32,6 +32,7 @@ export interface MasterPluginMount {
     card?: SettlementCard | null,
     onAccepted?: () => void,
     row?: NoticeRow,
+    wake?: NoticeWakeInfo,
   ) => Promise<void>;
   noticePending: () => ReadonlySet<string>;
   getSessionId: () => string;

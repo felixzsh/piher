@@ -92,6 +92,13 @@ export interface TaskRow {
   /** Role profile the worker was launched with. */
   kind: string;
   lifecycle: 'one-shot' | 'persistent';
+  /** The spawner's declaration at spawn: `false` marks this task background — its settlement is
+   *  stored in the master's context without waking a turn, and only closes the frontier when
+   *  it is the last task of any kind still out. Absent (or true) is blocking: this report is
+   *  one the master is waiting on. Rows written before the declaration existed are absent, and
+   *  absent is blocking — the safe reading, since a missed wake stalls and an extra one only
+   *  costs a turn. */
+  blocking?: boolean;
   cwd: string;
   /** S9: the sessions that delegated this task, root first, ending with the session that spawned it.
    *  Every record lives in one directory per repository, so this is what tells a listing's own

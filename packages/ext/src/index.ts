@@ -169,12 +169,17 @@ export default async function (pi: ExtensionAPI) {
     // settlement landing in that window must stay buffered until the run settles — otherwise the
     // result is lost with nobody left to retry it.
     isBusy: agentIsBusy,
-    send: (content, mode, card) => sendSettlementNotice(pi, {
+    send: (content, mode, card, wake) => sendSettlementNotice(pi, {
       content,
       mode,
       ...(card ? { card } : {}),
       cardsRendered,
+      // The wake planner's verdict: false stores the notice without a turn (see settle-wake-core).
+      triggerTurn: wake !== false,
     }),
+    // The counts behind that verdict, measured by the plugin that owns the rows.
+    pendingCounts: (excludePanes) => subagentPort.current?.pendingWakeCounts?.(excludePanes)
+      ?? { barrierPending: 0, totalPending: 0 },
     // The ledger that records what pi accepted is the subagent plugin's (it writes the facts); the
     // buffer only knows the batch boundary. While no plugin is mounted there is no cursor to move,
     // so a batch without a ledger is one step per notice — which is the case with no delivery either.

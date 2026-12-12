@@ -20,6 +20,8 @@ export function sleep(ms: number): Promise<void> {
 export interface SubagentSpec {
   description: string;
   prompt: string;
+  /** The spawner's wake declaration: false = background (see `TaskRow.blocking`). */
+  blocking: boolean;
 }
 
 /** POSIX single-quote escape; win32 PowerShell doubles the quote instead. */
@@ -435,6 +437,7 @@ export function planLaunchValidation(
     role?: unknown;
     allowed_tools?: unknown;
     tab?: unknown;
+    blocking?: unknown;
   } | null | undefined,
   available: boolean,
 ): LaunchValidation {
@@ -444,6 +447,8 @@ export function planLaunchValidation(
   const spec: SubagentSpec = {
     description: String(params?.description ?? 'subagent'),
     prompt: String(params?.prompt ?? ''),
+    // Only an explicit false is background; anything else (absent, mistyped) is blocking.
+    blocking: params?.blocking !== false,
   };
   if (!spec.prompt.trim()) {
     // The schema cannot catch this (`prompt` is optional), so the refusal restates the real constraint
@@ -530,6 +535,12 @@ export interface SubagentPort {
   /** The (paneId, slug, state, elapsed) rows the master's widget shows: one per worker still awaiting
    *  a report. */
   listRunningSubs(): WorkerWidgetRow[];
+  /** Running counts with the given panes set aside, for the notice buffer's wake verdict:
+   *  blocking tasks still out, and tasks of any kind still out. Set aside is the batch being
+   *  delivered — its rows are settled whatever their `consumedAt` still says. */
+  pendingWakeCounts?(
+    excludePanes: ReadonlySet<string>,
+  ): { barrierPending: number; totalPending: number };
   /** S15: this process's own subtree, from the rows it holds, for the settlement it writes. Null
    *  for a process that may not delegate (a worker has nothing below it) and for one with no
    *  board — those settlements state no numbers rather than three zeroes a parent would read. */
