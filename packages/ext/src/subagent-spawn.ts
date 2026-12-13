@@ -46,7 +46,8 @@ import {
   withoutPlacement,
   type WorktreeZone,
 } from './subagent-core.ts';
-import { allocateTaskSlug, taskRef, type TaskEntry } from './task-row.ts';
+import { allocateTaskSlug, isClosed, taskRef, type TaskEntry, type TaskRow } from './task-row.ts';
+import { readSpawns, readTaskRecord } from './task-store.ts';
 import type { Poller } from './subagent-poller.ts';
 import { formatWatchNotArmedNotice, REQUEST_BOUNDARY_SLACK_MS } from './subagent-poller.ts';
 import { planReportDelivery, readReportDocument } from './report-documents.ts';
@@ -882,6 +883,21 @@ interface SpawnActionHost {
   getLevelCeiling?: (level: number) => { ceiling: number | null } | { refusal: string };
 }
 
+/** The lead that already owns `cwd`, if any: this process's board first, then the spawn
+ *  index's records (a restored session whose board missed a cross-repo record still finds it). */
+export function existingLeadOwner(
+  board: ReadonlyMap<string, TaskEntry>,
+  masterCwd: string,
+  cwd: string,
+): TaskRow | null {
+  const live = [...board.values()].find((e) => e.kind === 'lead' && e.cwd === cwd && !isClosed(e));
+  if (live) return live;
+  return readSpawns(masterCwd)
+    .filter((ref) => ref.cwd === cwd)
+    .map((ref) => readTaskRecord(ref.cwd, ref.taskId))
+    .find((row): row is TaskRow => row !== null && row.kind === 'lead' && !isClosed(row)) ?? null;
+}
+
 export function createSpawnAction(h: SpawnActionHost) {
   const { client, env, git, tasks, panes } = h;
   const { resolveSessionFile } = h.session;
@@ -1038,6 +1054,17 @@ export function createSpawnAction(h: SpawnActionHost) {
         if (!(await statAsync(cwd)).isDirectory()) throw new Error('not a directory');
       } catch {
         return toolError(`Error: \`cwd\` is not an existing directory: ${cwdParam}`);
+      }
+    }
+    // One lead per repository, mechanically: a second lead over a checkout whose lead still
+    // lives would own the same files under a second context. The board covers this process;
+    // the spawn index covers a restored session whose board a cross-repo record missed.
+    // A worktree spawn names a checkout made for this task, so it cannot duplicate an owner.
+    if (manifestRole === 'lead' && !worktreeRecord) {
+      const owned = existingLeadOwner(tasks, masterCwd, cwd);
+      if (owned) {
+        return toolError(`Error: a lead already owns ${cwd}: ${taskRef(owned.gen)} (task ${owned.taskId}). `
+          + 'One lead per repository: send to it with action "send", or resume its task, instead of spawning a second.');
       }
     }
     // D86 R1: group by the git worktree containing cwd (main checkout → main tab; other → its tab).

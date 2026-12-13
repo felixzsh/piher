@@ -1682,7 +1682,7 @@ test('tasks: outside a repository the record and its view id outlive a restart, 
     await env.remount!('reload');
     assert.match(
       await runSubagentRejects(env.pi, { action: 'close', agentId: dangling.slice(0, 8) }, env.cwd),
-      /has no record here/,
+      /has no record in this repository's tasks/,
       'a view id no record answers for names the reason instead of reading as unknown',
     );
   }, { gitRepo: false, sessionFile: masterSession });

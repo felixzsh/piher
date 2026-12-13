@@ -46,6 +46,7 @@ import {
 import {
   deleteTaskRecord,
   listTaskRecords,
+  readSpawns,
   readTaskRecord,
   recordSpawn,
   repoTasksDir,
@@ -1126,8 +1127,8 @@ export default function subagentPlugin(ctx: Context): void {
     const dangling = resolveTaskIdPrefix(rawId, unrecorded);
     if (dangling.kind === 'resolved') {
       return {
-        error: `Error: task ${dangling.taskId} has no record here, so there is nothing to close: `
-          + 'a task is known by its record, and this one has none.',
+        error: `Error: task ${dangling.taskId} has no record in this repository's tasks, so it cannot be addressed from here: `
+          + 'a task is known by its record, and the record for it is missing or lives under another checkout; resume it from there, and check the agents view before spawning a replacement.',
       };
     }
     return { error: `Error: unknown subagent id "${rawId}" (see action list)` };
@@ -1781,7 +1782,18 @@ export default function subagentPlugin(ctx: Context): void {
       lines.push(`${mark}${head} (${row.kind} · ${row.lifecycle}) ${row.description}`);
     }
     if (lines.length === 0) {
-      const text = 'No subagents started (from this session view).';
+      // An empty board hereafter a restart is not proof nothing was spawned: the spawn index names
+      // this workspace's earlier children even when their records did not restore. Say so, so an
+      // empty list is never read as \"the pane closed\" and answered with a duplicate spawn.
+      const indexedLive = readSpawns(cwd).filter((ref) => {
+        const row = readTaskRecord(ref.cwd, ref.taskId);
+        if (row === null || !isActionable(row)) return false;
+        // A pane already probed gone is not may-still-be-live; an unprobed one is the warning case.
+        return probes.get(row.taskId)?.paneExists !== false;
+      });
+      const text = indexedLive.length === 0
+        ? 'No subagents started (from this session view).'
+        : `No subagents in this session view, but the spawn index names ${indexedLive.length} earlier spawn(s) from this workspace whose panes may still be live \u2014 check the agents view before spawning a replacement.`;
       return { content: [{ type: 'text', text }], details: {} };
     }
     return { content: [{ type: 'text', text: lines.join('\n') }], details: {} };
