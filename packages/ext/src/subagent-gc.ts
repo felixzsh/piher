@@ -226,16 +226,25 @@ function seedEntryFromRow(host: Pick<TaskBoardHost, 'tasks' | 'panes'>, row: Tas
 /**
  * Restore on `session_start` (and `session_tree`): read the view, then each referenced record,
  * drop closed rows, seed memory. Additive: rows this session already holds are kept, and a
- * record that now says closed retires its memory row so every surface drops it. A record the
- * session's own repository does not hold reads as "no record" (S6) and is skipped.
+ * record that now says closed retires its memory row so every surface drops it. A record
+ * this session's own repository does not hold is looked up through the spawn index: a child
+ * spawned into another checkout (a multi-repo lead) writes its record under that checkout,
+ * and reading only the master's repo made every such child vanish from the board on restart
+ * while its pane stayed alive \u2014 the master then read an empty list as death and spawned a
+ * second lead over the first.
  */
 export function restoreTasks(host: TaskBoardHost, cwd?: string): void {
   try {
     const ids = readTaskView(host.sessionFile());
     if (ids) for (const id of ids) if (!host.viewIds.includes(id)) host.viewIds.push(id);
     const repo = cwd ?? host.restoreCwd();
+    const spawnCwdByTask = new Map(readSpawns(repo).map((s) => [s.taskId, s.cwd] as const));
     for (const taskId of [...host.viewIds]) {
-      const row = readTaskRecord(repo, taskId);
+      const indexedCwd = spawnCwdByTask.get(taskId);
+      const row = readTaskRecord(repo, taskId)
+        ?? (indexedCwd !== undefined && indexedCwd !== repo
+          ? readTaskRecord(indexedCwd, taskId)
+          : null);
       if (!row) continue;
       const known = host.tasks.get(taskId);
       // `close` is final across sessions (S24): the record's decision wins over memory, and it
