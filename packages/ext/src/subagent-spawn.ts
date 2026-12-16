@@ -1007,7 +1007,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         parentSessionId: bareSessionId(h.getSessionId()),
         taskId,
         description: spec.description,
-        role: role.role,
+        role: role.name,
         lifecycle: roleLifecycle,
       });
       delegationEnvPatch = delegationEnv(child);

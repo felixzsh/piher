@@ -176,7 +176,7 @@ const SUBAGENT_MANUAL = [
   '',
   'spawn — an independent worker on this workspace; its result arrives as a settlement notice, so return at once. `prompt` is the whole task (the worker does not see this conversation): paths, acceptance criteria, what to report. Every spawn mints a `taskId`. `description` labels the pane. No pane by default; `tab` joins or creates one. `cwd` or `worktree` (a name piher creates, with its branch) places it, never both. `blocking:false` = background, stored silently.',
   '',
-  'role + allowed_tools — the list below: workspace `.piher/roles/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
+  'role + allowed_tools — the list below: workspace `.piher/agents/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
   '',
   'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
   '',

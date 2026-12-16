@@ -28,7 +28,7 @@ export type RoleGraphRead =
  * from the declaration the process holds NOW instead of from a copy frozen when it started.
  */
 export interface GraphRoot {
-  readonly role: string;
+  readonly name: string;
   readonly manifest: { readonly delegate?: DelegateDeclaration };
 }
 
@@ -78,14 +78,14 @@ export function planRoleGraph(input: {
   const stack: Array<{ role: string; file: string | null }> = [];
 
   const visit = (manifest: GraphRoot, file: string | null): RoleGraphNode | RoleGraphFault => {
-    const done = nodes.get(manifest.role);
+    const done = nodes.get(manifest.name);
     if (done) return done;
-    stack.push({ role: manifest.role, file });
+    stack.push({ role: manifest.name, file });
     const declared = manifest.manifest.delegate;
     const spawn = declared?.spawn ?? [];
     const open = declared !== undefined && spawn.length === 0;
     let height = 1;
-    let chain: readonly string[] = [manifest.role];
+    let chain: readonly string[] = [manifest.name];
     for (const target of spawn) {
       // A name already on the way down is a cycle: the catalog would then declare a chain with no end.
       const at = stack.findIndex((frame) => frame.role === target);
@@ -110,7 +110,7 @@ export function planRoleGraph(input: {
         return {
           code: 'ROLE_GRAPH_UNRESOLVED',
           message:
-            `role graph: ${where(file, manifest.role)} declares \`delegate.spawn\` entry "${target}", `
+            `role graph: ${where(file, manifest.name)} declares \`delegate.spawn\` entry "${target}", `
             + `and no catalog layer resolves that role (${read.reason}). `
             + 'Either add the role it names or remove the entry.',
         };
@@ -119,12 +119,12 @@ export function planRoleGraph(input: {
       if ('code' in child) return child;
       if (child.height + 1 > height) {
         height = child.height + 1;
-        chain = [manifest.role, ...child.chain];
+        chain = [manifest.name, ...child.chain];
       }
     }
     stack.pop();
-    const node: RoleGraphNode = { role: manifest.role, delegate: declared !== undefined, open, spawn, height, chain };
-    nodes.set(manifest.role, node);
+    const node: RoleGraphNode = { role: manifest.name, delegate: declared !== undefined, open, spawn, height, chain };
+    nodes.set(manifest.name, node);
     return node;
   };
 

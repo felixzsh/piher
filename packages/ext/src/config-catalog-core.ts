@@ -38,7 +38,7 @@ export const CONFIG_PLANES: readonly ConfigPlane[] = Object.freeze([
   {
     id: 'roles',
     title: 'Role profiles (D82/D11)',
-    files: ['<workspace>/.piher/roles/<name>.json', '~/.pi/agent/piher/roles/<name>.json', 'builtin src/roles/'],
+    files: ['<workspace>/.piher/agents/<name>.json', '~/.pi/agent/piher/agents/<name>.json', 'builtin src/agents/'],
     editHint: 'Add or edit a role JSON; builtin names (master/worker-default) cannot be overridden',
   },
   {

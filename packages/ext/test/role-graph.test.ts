@@ -18,7 +18,7 @@ import {
 /** A role file as the loader would hand it over: tools and the declaration, nothing else. */
 function role(name: string, delegate?: DelegateDeclaration): RoleManifest {
   return {
-    role: name,
+    name,
     version: '1.0.0',
     manifest: {
       tools: delegate ? ['read', 'subagent'] : ['read'],
@@ -33,11 +33,11 @@ function role(name: string, delegate?: DelegateDeclaration): RoleManifest {
 function catalog(roles: readonly RoleManifest[], opts?: { broken?: string[] }): (name: string) => RoleGraphRead {
   return (name) => {
     if (opts?.broken?.includes(name)) {
-      return { ok: false, reason: `role "${name}" (.piher/roles/${name}.json) failed validation: tools must not be empty` };
+      return { ok: false, reason: `role "${name}" (.piher/agents/${name}.json) failed validation: tools must not be empty` };
     }
-    const found = roles.find((r) => r.role === name);
+    const found = roles.find((r) => r.name === name);
     return found
-      ? { ok: true, manifest: found, file: `/ws/.piher/roles/${name}.json` }
+      ? { ok: true, manifest: found, file: `/ws/.piher/agents/${name}.json` }
       : { ok: false, reason: `role "${name}" not found (searched workspace → user → builtin)` };
   };
 }
@@ -49,7 +49,7 @@ test('planRoleGraph: height and path are what the declarations below a role meas
     role('reviewer'),
     role('worker'),
   ];
-  const graph = planRoleGraph({ manifest: roles[0]!, file: '/ws/.piher/roles/project-owner.json', read: catalog(roles) });
+  const graph = planRoleGraph({ manifest: roles[0]!, file: '/ws/.piher/agents/project-owner.json', read: catalog(roles) });
   assert.equal(graph.kind, 'ok');
   if (graph.kind !== 'ok') return;
   assert.equal(graph.root.height, 3, 'the tallest chain below it, itself counted');
@@ -66,7 +66,7 @@ test('planRoleGraph: an open declaration names nothing, so the walk never leaves
   const read = (): RoleGraphRead => {
     throw new Error('an open declaration must not be walked into');
   };
-  const graph = planRoleGraph({ manifest: role('master', {}), file: '/src/roles/master.json', read });
+  const graph = planRoleGraph({ manifest: role('master', {}), file: '/src/agents/master.json', read });
   assert.equal(graph.kind, 'ok');
   if (graph.kind !== 'ok') return;
   assert.equal(graph.root.open, true);
@@ -79,13 +79,13 @@ test('planRoleGraph: an edge to a role no catalog resolves is refused, naming th
   const roles = [role('project-owner', { spawn: ['tech-lead', 'ghost'] }), role('tech-lead')];
   const graph = planRoleGraph({
     manifest: roles[0]!,
-    file: '/ws/.piher/roles/project-owner.json',
+    file: '/ws/.piher/agents/project-owner.json',
     read: catalog(roles),
   });
   assert.equal(graph.kind, 'error');
   if (graph.kind !== 'error') return;
   assert.equal(graph.code, 'ROLE_GRAPH_UNRESOLVED');
-  assert.match(graph.message, /"\/ws\/\.piher\/roles\/project-owner\.json"/, 'the file that wrote the entry');
+  assert.match(graph.message, /"\/ws\/\.piher\/agents\/project-owner\.json"/, 'the file that wrote the entry');
   assert.match(graph.message, /entry "ghost"/, 'the entry itself');
   assert.match(graph.message, /no catalog layer resolves that role/, 'and the fact that makes it a fault');
 });
@@ -109,13 +109,13 @@ test('planRoleGraph: an edge a NESTED role declares is refused naming that role\
   const roles = [role('project-owner', { spawn: ['tech-lead'] }), role('tech-lead', { spawn: ['ghost'] })];
   const graph = planRoleGraph({
     manifest: roles[0]!,
-    file: '/ws/.piher/roles/project-owner.json',
+    file: '/ws/.piher/agents/project-owner.json',
     read: catalog(roles),
   });
   assert.equal(graph.kind, 'error');
   if (graph.kind !== 'error') return;
   assert.equal(graph.code, 'ROLE_GRAPH_UNRESOLVED');
-  assert.match(graph.message, /"\/ws\/\.piher\/roles\/tech-lead\.json"/,
+  assert.match(graph.message, /"\/ws\/\.piher\/agents\/tech-lead\.json"/,
     'the file that WROTE the entry, not the file the walk started from');
   assert.match(graph.message, /entry "ghost"/);
   assert.doesNotMatch(graph.message, /project-owner\.json/, 'and not a file that declared nothing of the sort');
@@ -127,13 +127,13 @@ test('planRoleGraph: a cycle across role files is refused with its path and its 
     role('b', { spawn: ['c'] }),
     role('c', { spawn: ['a'] }),
   ];
-  const graph = planRoleGraph({ manifest: roles[0]!, file: '/ws/.piher/roles/a.json', read: catalog(roles) });
+  const graph = planRoleGraph({ manifest: roles[0]!, file: '/ws/.piher/agents/a.json', read: catalog(roles) });
   assert.equal(graph.kind, 'error');
   if (graph.kind !== 'error') return;
   assert.equal(graph.code, 'ROLE_GRAPH_CYCLE');
   assert.match(graph.message, /a → b → c → a/, 'the path that closes the cycle');
   for (const name of ['a', 'b', 'c']) {
-    assert.ok(graph.message.includes(`/ws/.piher/roles/${name}.json`), `${name}.json is named: ${graph.message}`);
+    assert.ok(graph.message.includes(`/ws/.piher/agents/${name}.json`), `${name}.json is named: ${graph.message}`);
   }
   assert.match(graph.message, /no finite height/, 'and why a cycle is a load fault at all');
 });
@@ -181,14 +181,14 @@ test('describeCatalogDepth: with nothing declared it says so instead of inventin
 });
 
 test('planSpawnEdge: the caller’s own declaration authorizes the edge, and nothing else (S4)', () => {
-  const open = planSpawnEdge({ caller: 'master', delegate: {}, target: 'anything', source: 'read from /src/roles/master.json' });
+  const open = planSpawnEdge({ caller: 'master', delegate: {}, target: 'anything', source: 'read from /src/agents/master.json' });
   assert.equal(open.ok, true, '`delegate: {}` accepts any role the catalog resolves');
 
   const narrowed = planSpawnEdge({
     caller: 'project-owner',
     delegate: { spawn: ['tech-lead', 'reviewer'] },
     target: 'tech-lead',
-    source: 'read from /ws/.piher/roles/project-owner.json',
+    source: 'read from /ws/.piher/agents/project-owner.json',
   });
   assert.equal(narrowed.ok, true, 'a listed target is authorized');
 
@@ -196,13 +196,13 @@ test('planSpawnEdge: the caller’s own declaration authorizes the edge, and not
     caller: 'project-owner',
     delegate: { spawn: ['tech-lead', 'reviewer'] },
     target: 'worker-default',
-    source: 'read from /ws/.piher/roles/project-owner.json',
+    source: 'read from /ws/.piher/agents/project-owner.json',
   });
   assert.equal(refused.ok, false);
   if (refused.ok !== false) return;
   assert.match(refused.reason, /role "project-owner"/, 'the caller');
   assert.match(refused.reason, /spawn "worker-default"/, 'the target');
-  assert.match(refused.reason, /read from \/ws\/\.piher\/roles\/project-owner\.json/, 'the entry that was read');
+  assert.match(refused.reason, /read from \/ws\/\.piher\/agents\/project-owner\.json/, 'the entry that was read');
   assert.match(refused.reason, /names tech-lead, reviewer/, 'and what it does authorize');
 });
 
@@ -312,7 +312,7 @@ test('planSpawnEdge: no declaration, no edge — whatever the rules allow (S4)',
     caller: 'loud-worker',
     delegate: undefined,
     target: 'worker-default',
-    source: 'read from /ws/.piher/roles/loud-worker.json',
+    source: 'read from /ws/.piher/agents/loud-worker.json',
   });
   assert.equal(refused.ok, false);
   if (refused.ok !== false) return;

@@ -33,7 +33,7 @@ loads and both tools answer with that install command instead of running anythin
 
 ```
 src/          # the extension
-src/roles/    # bundled role manifests (master, worker-default)
+src/agents/   # bundled agent manifests (master, worker-default)
 schemas/      # role-manifest JSON schema
 skills/       # the shipped skill
 test/         # node --test suites

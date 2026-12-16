@@ -9,7 +9,7 @@ import type { RoleManifest } from '../src/role-manifest.ts';
 
 function manifest(overrides: Partial<RoleManifest> = {}): RoleManifest {
   return {
-    role: 'reviewer',
+    name: 'reviewer',
     version: '1.0.0',
     description: 'Static reviewer of a bounded change',
     model: 'acme/fast-model',
@@ -59,24 +59,24 @@ test('a one-line description survives a multi-line one', () => {
 });
 
 test('the harness roles and hidden roles are not launched by name', () => {
-  assert.equal(planHcTemplate(manifest({ role: 'master' })), null);
-  assert.equal(planHcTemplate(manifest({ role: 'worker-default' })), null);
+  assert.equal(planHcTemplate(manifest({ name: 'master' })), null);
+  assert.equal(planHcTemplate(manifest({ name: 'worker-default' })), null);
   assert.equal(planHcTemplate(manifest({ modelInvocable: false })), null);
 });
 
 test('every launchable role of the catalog yields exactly one plan, in name order', () => {
   // The catalog is the layers under the caller's `baseDir`/`userDir`, never this machine's
-  // `~/.pi/agent/piher/roles/`: a test that reads the home directory is green only where roles were
+  // `~/.pi/agent/piher/agents/`: a test that reads the home directory is green only where agents were
   // installed by hand and red on a fresh checkout (CI).
   const root = mkdtempSync(join(tmpdir(), 'piher-hc-catalog-'));
   const workspace = join(root, 'repo');
   const userDir = join(root, 'user');
-  mkdirSync(join(workspace, '.piher', 'roles'), { recursive: true });
+  mkdirSync(join(workspace, '.piher', 'agents'), { recursive: true });
   mkdirSync(userDir, { recursive: true });
   const write = (dir: string, name: string, overrides: Partial<RoleManifest> = {}): void => {
-    writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...manifest(), role: name, ...overrides }));
+    writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...manifest(), name, ...overrides }));
   };
-  write(join(workspace, '.piher', 'roles'), 'reviewer');
+  write(join(workspace, '.piher', 'agents'), 'reviewer');
   write(userDir, 'builder');
   write(userDir, 'hidden-helper', { modelInvocable: false });
   try {

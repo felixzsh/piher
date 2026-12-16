@@ -21,7 +21,7 @@ write locks apply as usual.
 
 | Plane | Where it lives | Applies |
 |---|---|---|
-| `roles` | `<base>/.piher/roles/<name>.json`, then `~/.pi/agent/piher/roles/<name>.json`, then the bundled `src/roles/` | at the next spawn that names the role |
+| `roles` | `<base>/.piher/agents/<name>.json`, then `~/.pi/agent/piher/agents/<name>.json`, then the bundled `src/agents/` | at the next spawn that names the role |
 | `env` | the process environment | to new processes only |
 
 Precedence inside the roles plane is the order above: the first layer that has the file wins, and a
@@ -48,7 +48,7 @@ of the three.
 
 | I want to… | Plane | How | When it applies |
 |---|---|---|---|
-| Add a constrained worker profile | `roles` | Write `<repo>/.piher/roles/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
+| Add a constrained worker profile | `roles` | Write `<repo>/.piher/agents/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
 | Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
 | Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (any role the catalog resolves) or `manifest.delegate: { "spawn": ["<role>", …] }` (narrowed) | the next spawn of that role |
 | Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL`: `0` for no ceiling, `n ≥ 1` for that level (the root is level 1), unset to derive it from the chain the caller's declaration names (none when a role on it declares `delegate: {}`) | new pi processes, then the whole tree they spawn |

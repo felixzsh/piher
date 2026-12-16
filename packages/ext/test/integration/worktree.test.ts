@@ -501,10 +501,10 @@ test('resume: unfinished work revives; a closed worker is final', async () => {
 
 test('one-shot: its settlement closes the space and keeps the checkout for the master', async () => {
   await withHarness(async (h) => {
-    mkdirSync(join(h.repo, '.piher', 'roles'), { recursive: true });
+    mkdirSync(join(h.repo, '.piher', 'agents'), { recursive: true });
     writeFileSync(
-      join(h.repo, '.piher', 'roles', 'sweeper.json'),
-      JSON.stringify({ role: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] } }),
+      join(h.repo, '.piher', 'agents', 'sweeper.json'),
+      JSON.stringify({ name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] } }),
     );
     const spawn = await runSubagent(h.pi, { description: 'sweep run', prompt: PROMPT, role: 'sweeper', worktree: 'shot' }, h.repo);
     const paneId = spawn.details?.paneId as string;
@@ -529,10 +529,10 @@ test('one-shot: its settlement closes the space and keeps the checkout for the m
 
 test('one-shot: a checkout still used by another worker keeps its space', async () => {
   await withHarness(async (h) => {
-    mkdirSync(join(h.repo, '.piher', 'roles'), { recursive: true });
+    mkdirSync(join(h.repo, '.piher', 'agents'), { recursive: true });
     writeFileSync(
-      join(h.repo, '.piher', 'roles', 'sweeper.json'),
-      JSON.stringify({ role: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] } }),
+      join(h.repo, '.piher', 'agents', 'sweeper.json'),
+      JSON.stringify({ name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] } }),
     );
     // The worker of the checkout and the reviewer that reads it share one app space.
     const worker = await runSubagent(h.pi, { description: 'sweep run', prompt: PROMPT, worktree: 'shot' }, h.repo);

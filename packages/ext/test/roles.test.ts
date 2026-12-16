@@ -18,7 +18,7 @@ import { deriveLevelCeiling } from '../src/manifest-compose.ts';
 
 /** Known-good manifest literal (independent truth: the finalized probe-role profile). */
 const READONLY = {
-  role: 'probe-role', version: '1.1.0', description: 'read-only worker role: research and search, no code changes',
+  name: 'probe-role', version: '1.1.0', description: 'read-only worker role: research and search, no code changes',
   manifest: { tools: ['bash', 'read', 'grep', 'glob', 'web_search', 'sample_tool', 'ask_user_question'], rules: { write: 'deny', edit: 'deny', subagent: 'deny', bash: 'allow', '*': 'allow' } },
 } as const;
 
@@ -27,10 +27,10 @@ test('validateRoleManifest: a good profile passes and keeps every field; omitted
   const r = validateRoleManifest(READONLY);
   assert.equal(r.ok, true, JSON.stringify((r as { issues?: string[] }).issues));
   if (!r.ok) return;
-  assert.equal(r.value.role, 'probe-role'); assert.equal(r.value.version, '1.1.0');
+  assert.equal(r.value.name, 'probe-role'); assert.equal(r.value.version, '1.1.0');
   assert.equal(r.value.manifest.rules?.bash, 'allow'); assert.equal(r.value.manifest.rules?.write, 'deny');
 
-  const minimal = validateRoleManifest({ role: 'worker-default', version: '1.0.0', manifest: { tools: ['bash', 'read', 'sample_tool', 'ask_user_question'] } });
+  const minimal = validateRoleManifest({ name: 'worker-default', version: '1.0.0', manifest: { tools: ['bash', 'read', 'sample_tool', 'ask_user_question'] } });
   assert.equal(minimal.ok, true, JSON.stringify((minimal as { issues?: string[] }).issues));
   for (const stance of ['allow', 'deny'] as const) {
     const s = validateRoleManifest({ ...READONLY, manifest: { ...READONLY.manifest, unknownTools: stance } });
@@ -67,32 +67,32 @@ test('the graph is refused when a role loads: an unresolved edge names its file 
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('graph-home').path);
   const ws = cleanup.tempDir('graph-ws').path;
-  const rolesDir = join(ws, '.piher', 'roles');
+  const rolesDir = join(ws, '.piher', 'agents');
   await mkdir(rolesDir, { recursive: true });
   await writeFile(join(rolesDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0',
+    name: 'project-owner', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead', 'ghost'] } },
   }));
   await writeFile(join(rolesDir, 'tech-lead.json'), JSON.stringify({
-    role: 'tech-lead', version: '1.0.0',
+    name: 'tech-lead', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
   }));
-  await writeFile(join(rolesDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+  await writeFile(join(rolesDir, 'reviewer.json'), JSON.stringify({ name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
   await writeFile(join(rolesDir, 'a.json'), JSON.stringify({
-    role: 'a', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['b'] } },
+    name: 'a', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['b'] } },
   }));
   await writeFile(join(rolesDir, 'b.json'), JSON.stringify({
-    role: 'b', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['a'] } },
+    name: 'b', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['a'] } },
   }));
   await writeFile(join(rolesDir, 'half-broken.json'), '{not json');
   // The same fault one file deep: this role is fine, the role IT names is the one naming nobody. A
   // role name resolves in three layers, so the refusal must name the file that wrote the entry.
   await writeFile(join(rolesDir, 'coordinator.json'), JSON.stringify({
-    role: 'coordinator', version: '1.0.0',
+    name: 'coordinator', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nested-bad'] } },
   }));
   await writeFile(join(rolesDir, 'nested-bad.json'), JSON.stringify({
-    role: 'nested-bad', version: '1.0.0',
+    name: 'nested-bad', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nowhere'] } },
   }));
 
@@ -120,11 +120,11 @@ test('the graph is refused when a role loads: an unresolved edge names its file 
   const lead = composeForRole('tech-lead', [], { loadRoleOpts: { baseDir: ws } });
   assert.deepEqual(lead.role.manifest.delegate, { spawn: ['reviewer'] });
   const root = composeForRole('master', [], { loadRoleOpts: { baseDir: ws, builtinDirect: true } });
-  assert.equal(root.role.role, 'master', 'the root loads beside a broken catalog');
+  assert.equal(root.role.name, 'master', 'the root loads beside a broken catalog');
 }));
 
 test('validateRoleManifest: the three contradictions of S7 are refused, each naming both keys', () => {
-  const base = { role: 'project-owner', version: '1.0.0' };
+  const base = { name: 'project-owner', version: '1.0.0' };
   const cases: Array<{ what: string; manifest: Record<string, unknown>; other: Record<string, unknown>; otherKey: RegExp }> = [
     {
       what: 'a rule denies subagent',
@@ -199,7 +199,7 @@ test('validateRoleManifest: rejects every contract violation with a locatable is
     { what: 'duplicate tool', input: { ...READONLY, manifest: { ...READONLY.manifest, tools: [...READONLY.manifest.tools, 'bash'] } }, expect: 'bash' },
     { what: 'non-string tool', input: { ...READONLY, manifest: { ...READONLY.manifest, tools: ['bash', 42, 'sample_tool', 'ask_user_question'] } }, expect: 'tools' },
     { what: 'retired services block', input: { ...READONLY, services: { anything: 1 } }, expect: 'services' },
-    { what: 'role name outside [a-z0-9-]+', input: { ...READONLY, role: 'Web Search' }, expect: 'role' },
+    { what: 'name outside [a-z0-9-]+', input: { ...READONLY, name: 'Web Search' }, expect: 'name' },
     { what: 'delegate that is not an object', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: true } }, expect: 'delegate' },
     { what: 'typo inside delegate', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spwan: ['a'] } } }, expect: 'spwan' },
     { what: 'delegate.spawn not an array', input: { ...READONLY, manifest: { ...READONLY.manifest, delegate: { spawn: 'reviewer' } } }, expect: 'delegate.spawn' },
@@ -226,7 +226,7 @@ test('validateRoleManifest: an ask rule is rejected, naming the value and the mi
 
 /* ── role-loader: layered lookup ───────────────────────────────────── */
 const CUSTOM = {
-  role: 'reviewer', version: '2.5.0', description: 'read-only review',
+  name: 'reviewer', version: '2.5.0', description: 'read-only review',
   manifest: { tools: ['read', 'grep', 'web_search', 'sample_tool', 'ask_user_question'], rules: { write: 'deny', edit: 'deny' } },
 };
 
@@ -253,8 +253,8 @@ test('loadRoleConfig: missing file, illegal names and malformed manifests are cl
   const cases: Array<{ what: string; name: string; code: string; files?: Record<string, unknown>; layers?: [Record<string, unknown>, Record<string, unknown>?, Record<string, unknown>?]; msg?: RegExp[]; issues?: RegExp[] }> = [
     { what: 'missing file', name: 'nope', files: {}, code: 'ROLE_NOT_FOUND' },
     { what: 'malformed JSON', name: 'broken', files: { 'broken.json': '{not json' }, code: 'INVALID_ROLE_CONFIG', msg: [/JSON/] },
-    { what: 'contract violations', name: 'bad', files: { 'bad.json': { role: 'bad', version: '1.0', roleType: 'nope', manifest: { tools: [] } } }, code: 'INVALID_ROLE_CONFIG', issues: [/version/, /roleType/, /tools/] },
-    { what: 'manifest under a different name', name: 'alpha', files: { 'alpha.json': { ...CUSTOM, role: 'beta' } }, code: 'INVALID_ROLE_CONFIG', msg: [/beta/] },
+    { what: 'contract violations', name: 'bad', files: { 'bad.json': { name: 'bad', version: '1.0', roleType: 'nope', manifest: { tools: [] } } }, code: 'INVALID_ROLE_CONFIG', issues: [/version/, /roleType/, /tools/] },
+    { what: 'manifest under a different name', name: 'alpha', files: { 'alpha.json': { ...CUSTOM, name: 'beta' } }, code: 'INVALID_ROLE_CONFIG', msg: [/beta/] },
     // A hit that fails validation must fail loudly instead of falling through to a lower layer's copy.
     { what: 'invalid manifest at the hit layer', name: 'reviewer', layers: [{ 'reviewer.json': { ...CUSTOM, manifest: { tools: [] } } }, {}, { 'reviewer.json': CUSTOM }], code: 'INVALID_ROLE_CONFIG', msg: [/workspace/] },
   ];
@@ -278,7 +278,7 @@ test('loadRoleConfig: missing file, illegal names and malformed manifests are cl
 test('bundled manifests: loadable for both built-ins, and worker mirrors master minus the excluded families', () => {
   for (const name of ['worker-default', 'master']) {
     const role = loadRoleConfig(name);
-    assert.equal(role.role, name); assert.match(role.version, /^\d+\.\d+\.\d+$/, name);
+    assert.equal(role.name, name); assert.match(role.version, /^\d+\.\d+\.\d+$/, name);
     assert.equal(role.model, undefined, `${name} leaves model routing to the process default`);
   }
   // D83 inheritance: worker-default.tools ≡ master.tools − subagent − bg_job, pinned against drift.
@@ -299,7 +299,7 @@ test('bundled manifests: loadable for both built-ins, and worker mirrors master 
 });
 
 test('layers: workspace wins over user, user over absent, and a miss lists every layer tried', () => {
-  const read = layerRead({ 'reviewer.json': { ...CUSTOM, description: 'from ws' } }, { 'reviewer.json': { ...CUSTOM, description: 'from user' }, 'auditor.json': { ...CUSTOM, role: 'auditor' } });
+  const read = layerRead({ 'reviewer.json': { ...CUSTOM, description: 'from ws' } }, { 'reviewer.json': { ...CUSTOM, description: 'from user' }, 'auditor.json': { ...CUSTOM, name: 'auditor' } });
   const hit = loadRoleConfig('reviewer', { layerRead: read, baseDir: WIN });
   assert.equal(hit.description, 'from ws');
   // A hit is returned validated and verbatim: the `*`-allow default is added by composeForRole, not here.
@@ -313,15 +313,15 @@ test('layers: workspace wins over user, user over absent, and a miss lists every
 
   // Layer layout: workspace → user → bundled, with the workspace one derived from the base dir.
   const WS = process.platform === 'win32' ? 'F:\\ws' : '/ws';
-  assert.equal(workspaceRolesDir(WS), join(WS, '.piher', 'roles')); assert.equal(workspaceRolesDir(), join(process.cwd(), '.piher', 'roles'));
-  assert.match(userRolesDir().replace(/\\/g, '/'), /\/piher\/roles$/);
+  assert.equal(workspaceRolesDir(WS), join(WS, '.piher', 'agents')); assert.equal(workspaceRolesDir(), join(process.cwd(), '.piher', 'agents'));
+  assert.match(userRolesDir().replace(/\\/g, '/'), /\/piher\/agents$/);
   const layers = roleLayers({ baseDir: WS });
-  assert.equal(layers.length, 3); assert.match(layers[0]!.dir.replace(/\\/g, '/'), /\.piher\/roles$/);
-  assert.match(layers[2]!.dir.replace(/\\/g, '/'), /src\/roles$/);
+  assert.equal(layers.length, 3); assert.match(layers[0]!.dir.replace(/\\/g, '/'), /\.piher\/agents$/);
+  assert.match(layers[2]!.dir.replace(/\\/g, '/'), /src\/agents$/);
 });
 
 test('layers: a reserved built-in name may not be overridden, and builtinDirect ignores the bait', () => {
-  const read = layerRead({ 'master.json': { ...CUSTOM, role: 'master' } }, { 'worker-default.json': { ...CUSTOM, role: 'worker-default' } });
+  const read = layerRead({ 'master.json': { ...CUSTOM, name: 'master' } }, { 'worker-default.json': { ...CUSTOM, name: 'worker-default' } });
   for (const name of RESERVED_ROLE_NAMES) {
     assert.throws(() => loadRoleConfig(name, { layerRead: read, baseDir: WIN }),
       (e: unknown) => (e as RoleLoaderError).code === 'ROLE_RESERVED' && (e as Error).message.includes(name), name);
@@ -338,9 +338,9 @@ test('layers: a reserved built-in name may not be overridden, and builtinDirect 
 test('listRoleNames: the workspace and user layers, deduped and sorted, built-ins excluded', withCleanup(async (cleanup) => {
   const ws = cleanup.tempDir('roles-ws').path;
   const user = cleanup.tempDir('roles-user').path;
-  await mkdir(join(ws, '.piher', 'roles'), { recursive: true });
-  for (const name of ['reviewer', 'auditor']) await writeFile(join(ws, '.piher', 'roles', `${name}.json`), '{}');
-  await writeFile(join(ws, '.piher', 'roles', 'notes.txt'), 'ignored');
+  await mkdir(join(ws, '.piher', 'agents'), { recursive: true });
+  for (const name of ['reviewer', 'auditor']) await writeFile(join(ws, '.piher', 'agents', `${name}.json`), '{}');
+  await writeFile(join(ws, '.piher', 'agents', 'notes.txt'), 'ignored');
   for (const name of ['auditor', 'builder']) await writeFile(join(user, `${name}.json`), '{}');
   // `auditor` appears in both layers, so it is listed once.
   assert.deepEqual(listRoleNames(ws, user), ['auditor', 'builder', 'reviewer']);
@@ -403,7 +403,7 @@ test('toRuntimeManifest: one projection from a composed profile to the runtime s
 
 test('role text: guidelines and instructions both reach the runtime shape, and instructions never leaves it', () => {
   const role = {
-    role: 'reviewer', version: '1.0.0', model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high',
+    name: 'reviewer', version: '1.0.0', model: 'opencode-go/deepseek-v4.1-flash', thinking: 'high',
     guidelines: ['judge the change, do not edit it'],
     instructions: 'You are one-shot: your final message is the verdict.',
     manifest: { tools: ['read', 'bash'], rules: { subagent: 'deny', terminal: 'deny' }, unknownTools: 'deny' },
@@ -611,19 +611,19 @@ test('renderRoleCatalog: past the cap it says how many roles are hidden and wher
   const entries: CatalogEntry[] = Array.from({ length: CATALOG_MAX_ROLES + 3 }, (_, i) => ({
     name: `role-${String(i).padStart(2, '0')}`, description: `r${i}`, layer: 0,
   }));
-  const lines = renderRoleCatalog(entries, { searchDirs: ['/ws/.piher/roles'] }).split('\n');
+  const lines = renderRoleCatalog(entries, { searchDirs: ['/ws/.piher/agents'] }).split('\n');
   const bullets = lines.filter((l) => l.startsWith('- ') && !l.startsWith('- (default)'));
   assert.equal(bullets.length, CATALOG_MAX_ROLES + 1, `${CATALOG_MAX_ROLES} roles plus the one truncation line`);
-  assert.match(lines.at(-2)!, /… 3 more not listed here (\(\/ws\/\.piher\/roles\))/);
+  assert.match(lines.at(-2)!, /… 3 more not listed here (\(\/ws\/\.piher\/agents\))/);
   assert.match(lines.at(-1)!, /^- \(default\)/);
 });
 
 test('catalogEntries: reads both spawn layers from disk, skips junk, keeps the layer index', withCleanup(async (cleanup) => {
   const ws = cleanup.tempDir('catalog-ws').path;
   const user = cleanup.tempDir('catalog-user').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
-  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'ws reviewer', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ name: 'reviewer', version: '1.0.0', description: 'ws reviewer', manifest: { tools: ['read'] } }));
   await writeFile(join(wsDir, 'notes.txt'), 'ignored');
   await writeFile(join(wsDir, 'broken.json'), '{not json');
   for (const [name, body] of [['worker', { description: 'general worker' }], ['secret', { description: 'probe', modelInvocable: false }]] as const) {
@@ -639,7 +639,7 @@ test('catalogEntries: reads both spawn layers from disk, skips junk, keeps the l
   assert.deepEqual(catalogEntries({ baseDir: join(ws, 'absent'), userDir: join(user, 'absent') }), []);
 }));
 
-/** Boots the role runtime on a temp workspace+user layer pair (HOME keeps `~/.pi/agent/piher/roles` out). */
+/** Boots the role runtime on a temp workspace+user layer pair (HOME keeps `~/.pi/agent/piher/agents` out). */
 async function mountRoleRuntime(opts: {
   mountsMaster: boolean;
   ws: string;
@@ -676,17 +676,17 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   env.set('HOME', home);
   env.set('PI_CODING_AGENT_DIR', join(home, '.pi', 'agent'));
   const ws = cleanup.tempDir('catalog-ws').path;
-  const wsDir = join(ws, '.piher', 'roles');
-  const userDir = join(home, '.pi', 'agent', 'piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
+  const userDir = join(home, '.pi', 'agent', 'piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await mkdir(userDir, { recursive: true });
-  await writeFile(join(wsDir, 'worker.json'), JSON.stringify({ role: 'worker', version: '1.0.0', description: 'worker role', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'worker.json'), JSON.stringify({ name: 'worker', version: '1.0.0', description: 'worker role', manifest: { tools: ['read'] } }));
   // Every role this session may switch INTO declares `delegate`: the runtime below mounts a master
   // tree, and a switch that contradicted that mount is refused (see the mount-guard test). Each also
   // carries `subagent`: a role that mounts the tree and cannot use it is refused at load (S7).
-  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
-  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ role: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
-  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ role: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read', 'subagent'], delegate: {} } }));
+  await writeFile(join(userDir, 'reviewer.json'), JSON.stringify({ name: 'reviewer', version: '1.0.0', description: 'static reviewer', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
+  await writeFile(join(userDir, 'recon.json'), JSON.stringify({ name: 'recon', version: '1.0.0', description: 'read-only scout', manifest: { tools: ['read', 'subagent'], delegate: {} } }));
+  await writeFile(join(userDir, 'probe.json'), JSON.stringify({ name: 'probe', version: '1.0.0', description: 'internal', modelInvocable: false, manifest: { tools: ['read', 'subagent'], delegate: {} } }));
 
   const { runtime, sections } = await mountRoleRuntime({ mountsMaster: true, ws });
   const first = (await sections())['piher-roles'];
@@ -703,7 +703,7 @@ test('role runtime: piher-roles is the derived menu, byte-identical until a swit
   assert.equal((await sections())['piher-roles'], first);
 
   // A role written mid-session appears on the next recompute — a switch, with no skill file edited.
-  await writeFile(join(wsDir, 'auditor.json'), JSON.stringify({ role: 'auditor', version: '1.0.0', description: 'audits a branch', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'auditor.json'), JSON.stringify({ name: 'auditor', version: '1.0.0', description: 'audits a branch', manifest: { tools: ['read'] } }));
   assert.equal((await sections())['piher-roles'], first, 'nothing recomputes without a switch');
   const switched = await runtime.applyRoleSwitch('reviewer');
   assert.equal(switched.ok, true, switched.message);
@@ -717,13 +717,13 @@ test('mount guard: a switch that contradicts the process’s delegation is refus
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-mount').path);
   const ws = cleanup.tempDir('catalog-ws-mount').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
-    role: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
+    name: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
   }));
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+    name: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
   }));
 
   // A process that mounts the tree cannot become a role that declares none: its subtree would keep
@@ -753,20 +753,20 @@ test('/piher-role offers exactly the names its own guard accepts (S1, S2, S10)',
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-menu').path);
   const ws = cleanup.tempDir('catalog-ws-menu').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
-    role: 'bounds-worker', version: '1.0.0', description: 'worker profile', manifest: { tools: ['read'] },
+    name: 'bounds-worker', version: '1.0.0', description: 'worker profile', manifest: { tools: ['read'] },
   }));
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', description: 'own a project',
+    name: 'project-owner', version: '1.0.0', description: 'own a project',
     manifest: { tools: ['read', 'subagent'], delegate: {} },
   }));
   await writeFile(join(wsDir, 'half-broken.json'), '{not json');
   // A role whose own graph contradicts the catalog: it composes nowhere, so a switch would refuse it
   // one step later. The menu must not offer what the guard refuses, and must say why.
   await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
-    role: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
+    name: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
   }));
 
   /** The one notification the command sends: `Available:`, then every hidden name with its reason. */
@@ -807,21 +807,21 @@ test('/piher-role reports the depth the catalog declares, measured from its file
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-depth').path);
   const ws = cleanup.tempDir('catalog-ws-depth').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   // A chain written down in three files, and one file whose declaration names nobody. Nothing in the
   // code knows this catalog: the number below is measured, which is the whole promise of S5/S6.
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0',
+    name: 'project-owner', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
   }));
   await writeFile(join(wsDir, 'tech-lead.json'), JSON.stringify({
-    role: 'tech-lead', version: '1.0.0',
+    name: 'tech-lead', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
   }));
-  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
   await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
-    role: 'ghostly', version: '1.0.0',
+    name: 'ghostly', version: '1.0.0',
     manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
   }));
 
@@ -849,13 +849,13 @@ test('replay guard: a replayed role record never contradicts the mounted tree (S
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-replay').path);
   const ws = cleanup.tempDir('catalog-ws-replay').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await writeFile(join(wsDir, 'bounds-worker.json'), JSON.stringify({
-    role: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
+    name: 'bounds-worker', version: '1.0.0', manifest: { tools: ['read'] },
   }));
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+    name: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
   }));
   const record = (role: string): unknown => ({
     type: 'custom',
@@ -895,16 +895,16 @@ test('a reserved name with a stray workspace file is offered by neither the menu
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-decoy').path);
   const ws = cleanup.tempDir('catalog-ws-decoy').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+    name: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
   }));
   // A decoy for a reserved built-in. `master` resolves from the bundle for self-application, but the
   // workspace layer is where `listRoleNames` found this name — so the menu and the switch must agree
   // about what asking for `master` does here, and the loader's answer is a refusal naming the file.
   await writeFile(join(wsDir, 'master.json'), JSON.stringify({
-    role: 'master', version: '1.0.0', manifest: { tools: ['read'] },
+    name: 'master', version: '1.0.0', manifest: { tools: ['read'] },
   }));
 
   const { pi, runtime } = await mountRoleRuntime({ mountsMaster: true, ws });
@@ -930,11 +930,11 @@ test('replay refusal forwards the real diagnostic of a role it cannot use (S5, S
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-diag').path);
   const ws = cleanup.tempDir('catalog-ws-diag').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   // The file parses and is a valid manifest: what it cannot do is name a role that resolves.
   await writeFile(join(wsDir, 'ghostly.json'), JSON.stringify({
-    role: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
+    name: 'ghostly', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nobody'] } },
   }));
   const record = {
     type: 'custom', customType: 'piher.role-manifest',
@@ -962,15 +962,15 @@ test('replay repair: a record written before the declaration travelled is mended
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-repair').path);
   const ws = cleanup.tempDir('catalog-ws-repair').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   // The role's file declares WHO it may spawn; the record below (written by an older build) does not
   // carry that fact at all.
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+    name: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
   }));
   await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({
-    role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
+    name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
   }));
   const record = {
     type: 'custom', customType: 'piher.role-manifest',
@@ -1011,15 +1011,15 @@ test('the level ceiling is measured from the live declaration and from the files
   const env = cleanup.env();
   env.set('HOME', cleanup.tempDir('catalog-home-ceiling').path);
   const ws = cleanup.tempDir('catalog-ws-ceiling').path;
-  const wsDir = join(ws, '.piher', 'roles');
+  const wsDir = join(ws, '.piher', 'agents');
   await mkdir(wsDir, { recursive: true });
   await writeFile(join(wsDir, 'project-owner.json'), JSON.stringify({
-    role: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
+    name: 'project-owner', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
   }));
   await writeFile(join(wsDir, 'tech-lead.json'), JSON.stringify({
-    role: 'tech-lead', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
+    name: 'tech-lead', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['reviewer'] } },
   }));
-  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
+  await writeFile(join(wsDir, 'reviewer.json'), JSON.stringify({ name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] } }));
 
   // The shipped root declares `delegate: {}`: its reported height is 1 and that 1 is NOT a ceiling.
   assert.equal(deriveLevelCeiling({ role: { role: 'master', delegate: {} }, level: 1, baseDir: ws }), null,
@@ -1041,7 +1041,7 @@ test('the level ceiling is measured from the live declaration and from the files
 
   // A narrowed declaration whose target disappears is a graph fault, which bounds nothing.
   await writeFile(join(wsDir, 'gone.json'), JSON.stringify({
-    role: 'gone', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nowhere'] } },
+    name: 'gone', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['nowhere'] } },
   }));
   assert.equal(deriveLevelCeiling({ role: { role: 'gone', delegate: { spawn: ['nowhere'] } }, level: 1, baseDir: ws }), null);
 

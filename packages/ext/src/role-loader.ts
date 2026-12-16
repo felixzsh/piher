@@ -1,12 +1,12 @@
 /**
- * Role manifest loading, three layers in order: workspace `<cwd>/.piher/roles/` (travels with the clone)
- * → user `~/.pi/agent/piher/roles/` → bundled `src/roles/`.
+ * Agent manifest loading, three layers in order: workspace `<cwd>/.piher/agents/` (travels with the clone)
+ * → user `~/.pi/agent/piher/agents/` → bundled `src/agents/`.
  *
  * Reserved built-in names (master / worker-default) may not be overridden by a user layer: tests and the D82
  * stance are anchored to the bundled manifests.
  *
  * Role names are restricted to [a-z0-9-] (no path traversal; invalid names never touch disk) and the manifest
- * `role` field must match the filename. Errors: unreadable = ROLE_NOT_FOUND (only after every layer missed);
+ * `name` field must match the filename. Errors: unreadable = ROLE_NOT_FOUND (only after every layer missed);
  * parsed-but-invalid JSON/validation/name = INVALID_ROLE_CONFIG at the hit layer — falling through would
  * silently hide a user editing a manifest incorrectly.
  */
@@ -18,7 +18,7 @@ import { userRolesDir, workspaceRolesDir as layoutWorkspaceRolesDir } from './st
 
 export { userRolesDir };
 
-export const ROLES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'roles');
+export const ROLES_DIR = join(dirname(fileURLToPath(import.meta.url)), 'agents');
 
 /** Workspace-level directory (the default base is the process cwd, i.e. the master's working directory). */
 export function workspaceRolesDir(baseDir?: string): string {
@@ -82,10 +82,10 @@ export function roleLayers(opts?: { baseDir?: string; userDir?: string }): Array
   const base = opts?.baseDir && isAbsolute(opts.baseDir) ? opts.baseDir
     : resolve(opts?.baseDir ?? process.cwd());
   return [
-    { label: 'workspace (.piher/roles/)', dir: workspaceRolesDir(base) },
+    { label: 'workspace (.piher/agents/)', dir: workspaceRolesDir(base) },
     // userDir lets tests keep the real ~/.pi out of the search.
-    { label: `user (${'~/.pi/agent/piher/roles/'})`, dir: opts?.userDir ?? userRolesDir() },
-    { label: 'builtin (src/roles/)', dir: ROLES_DIR },
+    { label: `user (${'~/.pi/agent/piher/agents/'})`, dir: opts?.userDir ?? userRolesDir() },
+    { label: 'builtin (src/agents/)', dir: ROLES_DIR },
   ];
 }
 
@@ -138,7 +138,7 @@ export function loadRoleConfig(name: string, opts?: LoadRoleOptions): RoleManife
       const code = (err as { code?: unknown })?.code;
       throw new RoleLoaderError('ROLE_NOT_FOUND', `role "${name}" not found (failed to read ${fileName}: ${typeof code === 'string' ? code : 'error'})`);
     }
-    return parseAndValidate(name, fileName, text, 'builtin (src/roles/)');
+    return parseAndValidate(name, fileName, text, 'builtin (src/agents/)');
   }
 
   const layerRead = opts?.layerRead ?? defaultLayerRead;
@@ -213,11 +213,11 @@ function parseAndValidate(name: string, fileName: string, text: string, layerLab
       result.issues,
     );
   }
-  if (result.value.role !== name) {
+  if (result.value.name !== name) {
     throw new RoleLoaderError(
       'INVALID_ROLE_CONFIG',
-      `role manifest name mismatch: role="${result.value.role}" in ${fileName} of ${layerLabel}`,
-      [`role field "${result.value.role}" does not match the requested "${name}"`],
+      `manifest name mismatch: name="${result.value.name}" in ${fileName} of ${layerLabel}`,
+      [`name field "${result.value.name}" does not match the requested "${name}"`],
     );
   }
   return result.value;

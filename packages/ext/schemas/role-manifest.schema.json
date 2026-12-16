@@ -5,7 +5,7 @@
   "description": "Tier-2 role manifest contract: version (P2 semantic version) + roleType (P3 planner/executor/hybrid) + rules (P1 allow/deny). Runtime validation is the hand-written zero-dependency implementation in src/role-manifest.ts; this file is the contract document.",
   "type": "object",
   "properties": {
-    "role": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "Role name; must match the file name" },
+    "name": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "Agent purpose name; must match the file name" },
     "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "Semantic version x.y.z" },
     "model": { "type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", "description": "Per-role model routing, provider/model (WS-D10; optional = process default)" },
     "thinking": {
@@ -71,6 +71,6 @@
       "additionalProperties": false
     }
   },
-  "required": ["role", "version", "manifest"],
+  "required": ["name", "version", "manifest"],
   "additionalProperties": false
 }

@@ -56,10 +56,10 @@ export function templateCommand(manifest: RoleManifest): string {
  */
 export function planHcTemplate(manifest: RoleManifest): HcTemplatePlan | null {
   if (manifest.modelInvocable === false) return null;
-  if (RESERVED_ROLE_NAMES.includes(manifest.role)) return null;
+  if (RESERVED_ROLE_NAMES.includes(manifest.name)) return null;
   const command = templateCommand(manifest);
-  const description = oneLine(manifest.description ?? `Role ${manifest.role}`);
-  const body: string[] = [`# ${manifest.role}`, ''];
+  const description = oneLine(manifest.description ?? `Role ${manifest.name}`);
+  const body: string[] = [`# ${manifest.name}`, ''];
   if (manifest.guidelines && manifest.guidelines.length > 0) {
     body.push('Rules for this role:', '');
     for (const line of manifest.guidelines) body.push(`- ${oneLine(line)}`);
@@ -72,7 +72,7 @@ export function planHcTemplate(manifest: RoleManifest): HcTemplatePlan | null {
   );
   const markdown = [
     '---',
-    `name: ${manifest.role}`,
+    `name: ${manifest.name}`,
     `description: ${description}`,
     `command: ${command}`,
     '---',
@@ -81,8 +81,8 @@ export function planHcTemplate(manifest: RoleManifest): HcTemplatePlan | null {
     '',
   ].join('\n');
   return {
-    name: manifest.role,
-    fileName: `${manifest.role}.md`,
+    name: manifest.name,
+    fileName: `${manifest.name}.md`,
     command,
     descriptionLine: `description: ${description}`,
     markdown,

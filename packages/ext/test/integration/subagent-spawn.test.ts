@@ -909,10 +909,10 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
   try {
     await withWorkerEnv(async (env) => {
       // S1: the operator's own name for a delegating role, declared in the manifest and nowhere else.
-      const rolesDir = join(env.cwd, '.piher', 'roles');
+      const rolesDir = join(env.cwd, '.piher', 'agents');
       mkdirSync(rolesDir, { recursive: true });
       writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
-        role: 'project-owner', version: '1.0.0',
+        name: 'project-owner', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, delegate: {} },
       }));
 
@@ -1114,11 +1114,11 @@ test('revive: the second fact is re-derived from the role file, at the base the 
   // therefore fails if the revive resolves anywhere else (the process cwd holds no such role).
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'roles');
+    const rolesDir = join(env.cwd, '.piher', 'agents');
     mkdirSync(rolesDir, { recursive: true });
     const ownerFile = join(rolesDir, 'project-owner.json');
     const ownerRole = (delegate: boolean) => JSON.stringify({
-      role: 'project-owner', version: '1.0.0',
+      name: 'project-owner', version: '1.0.0',
       manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, ...(delegate ? { delegate: {} } : {}) },
     });
     writeFileSync(ownerFile, ownerRole(true));
@@ -1183,11 +1183,11 @@ test('revive: a role file nobody can read refuses the revive, naming the file an
   // worker. Reviving as one would leave a live subtree behind a manifest that hides its tool.
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'roles');
+    const rolesDir = join(env.cwd, '.piher', 'agents');
     mkdirSync(rolesDir, { recursive: true });
     const ownerFile = join(rolesDir, 'project-owner.json');
     writeFileSync(ownerFile, JSON.stringify({
-      role: 'project-owner', version: '1.0.0',
+      name: 'project-owner', version: '1.0.0',
       manifest: { tools: ['read', 'subagent'], delegate: {} },
     }));
     const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
@@ -1230,18 +1230,18 @@ test('spawn: the edge is the caller’s own declaration, and roles resolve at th
       // is placed in, which is where the spawner used to look.
       const base = mkdtempSync(join(tmpdir(), 'piher-role-base-'));
       held.base = base;
-      const rolesDir = join(base, '.piher', 'roles');
+      const rolesDir = join(base, '.piher', 'agents');
       mkdirSync(rolesDir, { recursive: true });
       writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
-        role: 'project-owner', version: '1.0.0',
+        name: 'project-owner', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
       }));
       writeFileSync(join(rolesDir, 'tech-lead.json'), JSON.stringify({
-        role: 'tech-lead', version: '1.0.0',
+        name: 'tech-lead', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['worker-default'] } },
       }));
       writeFileSync(join(rolesDir, 'reviewer.json'), JSON.stringify({
-        role: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
+        name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
       }));
 
       // S4: a target the caller's file does not name is refused — before any pane exists — and the
@@ -1291,12 +1291,12 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
   };
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'roles');
+    const rolesDir = join(env.cwd, '.piher', 'agents');
     mkdirSync(rolesDir, { recursive: true });
     // An open declaration: nothing in the files forbids any of these names, which is what S5b covers.
     for (const name of ['coordinator', 'tech-lead']) {
       writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
-        role: name, version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+        name, version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
       }));
     }
     /** This process at some depth: its own role (the caller) and the chain that produced it. */
@@ -1367,11 +1367,11 @@ test('spawn: the ceiling is measured at every spawn and at every revive, from th
   try {
     await withWorkerEnv(async (env) => {
       env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'roles');
+      const rolesDir = join(env.cwd, '.piher', 'agents');
       mkdirSync(rolesDir, { recursive: true });
       const writeRole = (name: string, delegate?: { spawn: string[] }): void => {
         writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
-          role: name, version: '1.0.0',
+          name, version: '1.0.0',
           manifest: { tools: ['read', 'subagent'], ...(delegate ? { delegate } : {}) },
         }));
       };
@@ -1427,11 +1427,11 @@ test('spawn: the root’s own role is in the chain, so a root cannot spawn a rol
   try {
     await withWorkerEnv(async (env) => {
       env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'roles');
+      const rolesDir = join(env.cwd, '.piher', 'agents');
       mkdirSync(rolesDir, { recursive: true });
       // An open declaration: nothing in the files forbids the name, and no ceiling is set.
       writeFileSync(join(rolesDir, 'coordinator.json'), JSON.stringify({
-        role: 'coordinator', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
+        name: 'coordinator', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
       }));
       const refused = await runSubagentRejects(env.pi, { description: 'self', prompt: PROMPT, role: 'coordinator' }, env.cwd);
       assert.match(refused, /role "coordinator" may not spawn "coordinator"/, 'the root cannot spawn itself');
@@ -2647,11 +2647,11 @@ test('spawn cwd: a space is found where its shell is now, not where it launched 
 test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    mkdirSync(join(env.cwd, '.piher', 'roles'), { recursive: true });
+    mkdirSync(join(env.cwd, '.piher', 'agents'), { recursive: true });
     writeFileSync(
-      join(env.cwd, '.piher', 'roles', 'sweeper.json'),
+      join(env.cwd, '.piher', 'agents', 'sweeper.json'),
       JSON.stringify({
-        role: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] },
+        name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] },
       }),
     );
     env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));
@@ -2756,11 +2756,11 @@ test('spawn cwd in caller\'s space: leaf pane-less, lead paneled (S32)', async (
   ]);
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    mkdirSync(join(env.cwd, '.piher', 'roles'), { recursive: true });
+    mkdirSync(join(env.cwd, '.piher', 'agents'), { recursive: true });
     writeFileSync(
-      join(env.cwd, '.piher', 'roles', 'lead.json'),
+      join(env.cwd, '.piher', 'agents', 'lead.json'),
       JSON.stringify({
-        role: 'lead', version: '1.0.0', manifest: { tools: ['bash', 'subagent'], delegate: {} },
+        name: 'lead', version: '1.0.0', manifest: { tools: ['bash', 'subagent'], delegate: {} },
       }),
     );
     env.terminals.push(terminalInfo({ id: 't-repo', cwd: env.cwd }));

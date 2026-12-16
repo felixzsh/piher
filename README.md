@@ -175,8 +175,8 @@ failed validation`: `delegate` with a rule that denies `subagent` (naming `rules
 file nobody names still stops nothing, and the shipped root declares `"delegate": {}` — it names
 nothing, so it never walks into a user catalog at boot.
 
-Layers, in order, below one base: `<base>/.piher/roles/<name>.json` → `~/.pi/agent/piher/roles/<name>.json`
-→ the bundled `src/roles/`. `<base>` is the directory the process was started with (`PIHER_ROLE_BASE`,
+Layers, in order, below one base: `<base>/.piher/agents/<name>.json` → `~/.pi/agent/piher/agents/<name>.json`
+→ the bundled `src/agents/`. `<base>` is the directory the process was started with (`PIHER_ROLE_BASE`,
 else its cwd) and a spawned child inherits its spawner's base, so a role name resolves to the same file
 at every depth — including a worker placed with `cwd:` or `worktree:`, whose own directory is not where
 its roles are read. `master` and `worker-default` are reserved and read only from the bundle. Names are

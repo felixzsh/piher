@@ -46,7 +46,7 @@ export function sanitizeDelegateDeclaration(value: unknown): DelegateDeclaration
 }
 
 export interface RoleManifest {
-  role: string;
+  name: string;
   version: string;
   /** WS-D10: `provider/model` routing by role; omitted means follow the process default (spawn injects `--provider/--model`). */
   model?: string;
@@ -93,13 +93,13 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     return { ok: false, code: 'INVALID_ROLE_CONFIG', issues: ['role manifest must be a JSON object'] };
   }
 
-  const KNOWN_TOP = new Set(['role', 'version', 'model', 'thinking', 'description', 'guidelines', 'instructions', 'modelInvocable', 'lifecycle', 'manifest']);
+  const KNOWN_TOP = new Set(['name', 'version', 'model', 'thinking', 'description', 'guidelines', 'instructions', 'modelInvocable', 'lifecycle', 'manifest']);
   for (const k of Object.keys(input)) {
     if (!KNOWN_TOP.has(k)) issues.push(`unknown top-level key "${k}" (not in the contract; check spelling)`);
   }
 
-  if (typeof input.role !== 'string' || !ROLE_NAME_RE.test(input.role)) {
-    issues.push(`role must be a [a-z0-9-]+ string, got ${JSON.stringify(input.role)}`);
+  if (typeof input.name !== 'string' || !ROLE_NAME_RE.test(input.name)) {
+    issues.push(`name must be a [a-z0-9-]+ string, got ${JSON.stringify(input.name)}`);
   }
 
   if (typeof input.version !== 'string' || !SEMVER_RE.test(input.version)) {

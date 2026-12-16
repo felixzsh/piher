@@ -248,7 +248,7 @@ hc interrupt db                              # stop the current job, keep the pr
 
 ## Roles and configuration
 
-A role is a JSON manifest read from `<base>/.piher/roles/` (the directory the process was started
+A role is a JSON manifest read from `<base>/.piher/agents/` (the directory the process was started
 with — a spawned child keeps its spawner's, so a name means one file at every depth), then the
 user-global directory, then piher's builtin roles; it declares model, thinking level, tool allowlist,
 guidelines and lifetime, and per-spawn overrides do not exist. Roles are discovered through

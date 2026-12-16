@@ -106,7 +106,7 @@ function assertRoleGraph(
     : (): string | null => null; // a test-injected loader reads no files, so nothing may claim a path for it
   const graph = planRoleGraph({
     manifest: role,
-    file: fileOf(role.role),
+    file: fileOf(role.name),
     read: (name): RoleGraphRead => {
       try {
         // The file travels WITH the manifest: a fault declared by a role the walk reached must name the
@@ -124,7 +124,7 @@ function assertRoleGraph(
 export function toRuntimeManifest(composed: ComposedForRole): RuntimeRoleManifest {
   const { role, manifest } = composed;
   return {
-    role: role.role,
+    role: role.name,
     version: role.version,
     tools: manifest.tools,
     permissions: manifest.permissions,
@@ -153,7 +153,7 @@ export function deriveLevelCeiling(input: {
 }): number | null {
   const role = input.role;
   if (!role) return null;
-  const root: GraphRoot = { role: role.role, manifest: { delegate: role.delegate } };
+  const root: GraphRoot = { name: role.role, manifest: { delegate: role.delegate } };
   const opts = { baseDir: input.baseDir };
   return planLevelCeiling({
     configured: null,
@@ -172,7 +172,7 @@ export function deriveLevelCeiling(input: {
 
 /**
  * The two role facts a spawn hands its child: the composed manifest it must enforce, and the base
- * `/piher-role` resolves `.piher/roles/` against (the delegating process's checkout, never the
+ * `/piher-role` resolves `.piher/agents/` against (the delegating process's checkout, never the
  * child's). One builder for a fresh spawn and a revive, so a revived child enforces the same role
  * the spawn would have given it instead of inheriting the reviving process's.
  */

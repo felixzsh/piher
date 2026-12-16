@@ -152,14 +152,14 @@ interface Fixture {
 function makeFixture(cleanup: CleanupContext, opts: { brokenRole?: boolean; reservedRole?: boolean } = {}): Fixture {
   const base = cleanup.tempDir('cfg-guide').path;
   const cwd = join(base, 'repo');
-  const rolesDir = join(cwd, '.piher', 'roles');
+  const rolesDir = join(cwd, '.piher', 'agents');
   const userRolesDir = join(base, 'user-roles');
   for (const dir of [userRolesDir, rolesDir, join(cwd, '.pi')]) mkdirSync(dir, { recursive: true });
 
-  const role = (name: string, version: string) => JSON.stringify({ role: name, version, manifest: { tools: ['read', 'web_search'], rules: {}, unknownTools: 'allow' } });
+  const role = (name: string, version: string) => JSON.stringify({ name, version, manifest: { tools: ['read', 'web_search'], rules: {}, unknownTools: 'allow' } });
   const files: Array<[string, string]> = [
     [join(rolesDir, 'auditor.json'), role('auditor', '1.0.0')],
-    ...(opts.brokenRole ? [[join(rolesDir, 'broken.json'), JSON.stringify({ role: 'broken' })]] as Array<[string, string]> : []),
+    ...(opts.brokenRole ? [[join(rolesDir, 'broken.json'), JSON.stringify({ name: 'broken' })]] as Array<[string, string]> : []),
     ...(opts.reservedRole ? [[join(rolesDir, 'master.json'), role('master', '9.9.9')]] as Array<[string, string]> : []),
   ];
   for (const [path, content] of files) writeFileSync(path, content);

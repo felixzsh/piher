@@ -86,7 +86,7 @@ export function renderRoleCatalog(
   if (hidden > 0) {
     const where = opts?.searchDirs?.length
       ? ` (${opts.searchDirs.join(', ')})`
-      : ' (`.piher/roles/`, `~/.pi/agent/piher/roles/`)';
+      : ' (`.piher/agents/`, `~/.pi/agent/piher/agents/`)';
     lines.push(`- … ${hidden} more not listed here${where}; an unknown-role error names them all`);
   }
   lines.push(`- (default) — \`${DEFAULT_ROLE_NAME}\`, used when \`role\` is omitted`);

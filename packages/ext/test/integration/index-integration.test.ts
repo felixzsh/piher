@@ -319,10 +319,10 @@ test('role manifest deny returns terminate for the whole batch', withCleanup(asy
 
 test('role manifest ask: a role file writing `ask` never loads, so the gate is never armed with it', withCleanup(async (cleanup) => {
   const ws = cleanup.tempDir('ask-role-ws').path;
-  const rolesDir = join(ws, '.piher', 'roles');
+  const rolesDir = join(ws, '.piher', 'agents');
   await mkdir(rolesDir, { recursive: true });
   await writeFile(join(rolesDir, 'probe.json'), JSON.stringify({
-    role: 'probe', version: '1.0.0', manifest: { tools: ['bash'], rules: { '*': 'ask' } },
+    name: 'probe', version: '1.0.0', manifest: { tools: ['bash'], rules: { '*': 'ask' } },
   }));
   const pi = await mountIndex(cleanup, 'worker', {
     PIHER_ROLE_BASE: ws,

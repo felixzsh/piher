@@ -133,13 +133,13 @@ export function workspaceStateDir(cwd: string): string {
 }
 
 export function userRolesDir(): string {
-  return join(agentDir(), 'piher', 'roles');
+  return join(agentDir(), 'piher', 'agents');
 }
 
 /**
- * Workspace roles: the ONE `.piher/` a repository may carry, and only when its owner creates
- * it on purpose to commit role definitions with the clone. Piher never creates it.
+ * Workspace agents: the ONE `.piher/` a repository may carry, and only when its owner creates
+ * it on purpose to commit agent profiles with the clone. Piher never creates it.
  */
 export function workspaceRolesDir(baseDir: string): string {
-  return join(baseDir, '.piher', 'roles');
+  return join(baseDir, '.piher', 'agents');
 }

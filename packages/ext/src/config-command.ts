@@ -60,7 +60,7 @@ export interface ConfigGuideDeps {
   cwd?: string;
   env?: Record<string, string | undefined>;
   isProjectTrusted?: boolean;
-  /** User-level roles dir override (defaults to ~/.pi/agent/piher/roles). */
+  /** User-level agents dir override (defaults to ~/.pi/agent/piher/agents). */
   rolesUserDir?: string;
 }
 
