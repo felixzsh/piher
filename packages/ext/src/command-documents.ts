@@ -232,8 +232,7 @@ export async function awaitCommandPickup(
   } = {},
 ): Promise<CommandPickup> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref?.();
+    setTimeout(resolve, ms);
   }));
   const now = opts.now ?? Date.now;
   const deadline = now() + Math.max(0, budgetMs);

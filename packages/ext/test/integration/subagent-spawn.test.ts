@@ -2029,9 +2029,12 @@ test('ownership: foreign rows list marked, retire final, a relaunch starts new',
       const listed = (await runSubagent(bMount.pi, { action: 'list' }, env.cwd)).content[0]!.text;
       const lines = listed.split('\n');
       assert.equal(lines.length, 4, `B lists all four foreign workers: ${listed}`);
-      for (const [i, w] of workers.entries()) {
+      // Rows created in the same millisecond order by taskId, so match each worker by its own line.
+      for (const w of workers) {
+        const line = lines.find((l) => l.includes(`${w.slug}@${w.paneId}`));
+        assert.ok(line, `B lists ${w.slug}@${w.paneId}: ${listed}`);
         const foreignLine = `^\\[otra sesión\\] ${w.slug}@${w.paneId} \\[running [^\\]]+\\]`;
-        assert.match(lines[i]!, new RegExp(foreignLine), `worker ${i} is marked foreign`);
+        assert.match(line, new RegExp(foreignLine), `worker ${w.slug} is marked foreign`);
       }
 
       // Send and a relaunch on a live foreign row refuse with ownership, not finality: steering

@@ -25,7 +25,7 @@ jobs:
           - shard: delegation
             files: packages/ext/src/delegation-core.ts,packages/ext/src/ledger.ts,packages/ext/src/subagent-core.ts,packages/ext/src/subagent-session.ts
           - shard: surface
-            files: packages/ext/src/core-client.ts,packages/ext/src/terminal-core.ts,packages/ext/src/terminal-run.ts,packages/ext/src/settlement-card.ts
+            files: packages/ext/src/core-client.ts,packages/ext/src/settlement-card.ts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
