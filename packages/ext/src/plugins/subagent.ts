@@ -33,6 +33,7 @@ import {
   classifyForeignRow,
   describeTaskState,
   isActionable,
+  type TaskStateText,
   isClosed,
   isSpent,
   subtreeCountsOf,
@@ -99,7 +100,7 @@ import { MAX_DOCUMENT_BYTES, commandDocName, readReportDocument, type ReportDocu
 import { createSessionIo, executeSubagentOutput, type SessionReport, type SubagentOutputCursor } from '../subagent-session.ts';
 import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
 import type { NoticeRow, NoticeWakeInfo } from '../index-notices.ts';
-import type { WorkerWidgetRow } from '../tree-view.ts';
+import { formatAge, type WorkerWidgetRow } from '../tree-view.ts';
 
 type ToolParams = Record<string, unknown> | undefined;
 
@@ -174,7 +175,7 @@ const SUBAGENT_MANUAL = [
   '',
   'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
   '',
-  'list — every actionable task, one line per row: `<slug>@<paneId> [<state>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`. Another session\'s live task is marked `[otra sesión]`; a grandchild is listed by its own parent, never here; its gone pane never shows, and closed or spent rows never print.',
+  'list — every actionable task, one line per row: `<slug>@<paneId> [<state> <age>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`; the age is how long the current state has held. Another session\'s live task is marked `[otra sesión]`; a grandchild is listed by its own parent, never here; its gone pane never shows, and closed or spent rows never print.',
   '',
   'output — `agentId`; the state plus the finalized report or, while it runs, the latest lines (`max_chars`; the whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
   '',
@@ -188,6 +189,24 @@ const SUBAGENT_MANUAL = [
 ].join('\n');
 
 const SUBAGENT_CONCURRENCY = 4;
+
+/** Per-task memory of the current state word and when it began; `list` prints `<state> <age>`. */
+const stateSpans = new Map<string, { state: TaskStateText; since: number }>();
+
+function stateSpanFor(
+  row: Pick<TaskRow, 'taskId' | 'gen'>,
+  state: TaskStateText,
+  now: number,
+): { state: TaskStateText; since: number } {
+  const prev = stateSpans.get(row.taskId);
+  if (prev && prev.state === state) return prev;
+  // An idle row has a durable start: when its report was accepted. Every other state is only
+  // known from when it was observed, so its span starts at first sight of it.
+  const since = state === 'idle' && row.gen.consumedAt !== null ? row.gen.consumedAt : now;
+  const next = { state, since };
+  stateSpans.set(row.taskId, next);
+  return next;
+}
 
 /**
  * S14: what a revive must know about the task's role, re-derived from the stored role at the base
@@ -448,12 +467,15 @@ export default function subagentPlugin(ctx: Context): void {
 
   /** Record one probe result for the state text. Stale entries mislabel, never authorize (S26). */
   function noteObservation(taskId: string, probe: AliveProbe): void {
-    observations.set(taskId, {
+    const obs: TaskObservation = {
       paneExists: probe.paneExists,
       agentStatus: probe.agentStatus,
       lastActivityMs: probe.lastActivityMs,
       at: Date.now(),
-    });
+    };
+    observations.set(taskId, obs);
+    const entry = tasks.get(taskId);
+    if (entry) stateSpanFor(entry, describeTaskState(entry, obs), obs.at);
   }
   const outputCursors = new Map<string, SubagentOutputCursor>();
   /** Read counters shown in `subagent output` headers (one monotonic number per worker). */
@@ -572,6 +594,7 @@ export default function subagentPlugin(ctx: Context): void {
     const entry = tasks.get(taskId);
     if (entry) deleteTaskRecord(entry.cwd, taskId);
     observations.delete(taskId);
+    stateSpans.delete(taskId);
     const at = viewIds.indexOf(taskId);
     if (at >= 0) {
       viewIds.splice(at, 1);
@@ -1073,6 +1096,7 @@ export default function subagentPlugin(ctx: Context): void {
     panes.set(entry.gen.paneId, entry.taskId);
     // The new generation has not been observed yet: no stale "no pane" from its predecessor.
     observations.delete(entry.taskId);
+    stateSpans.delete(entry.taskId);
     writeRecord(entry);
     // S7/S12: the generation changed, so the settlement document's name changed with it
     // (`piher.rep.<pane>`). Arm the watch for the pane that now exists: the previous generation's
@@ -1791,15 +1815,21 @@ export default function subagentPlugin(ctx: Context): void {
       ...foreign.map((row) => probeRow(row, false)),
     ]);
     const lines: string[] = [];
+    const now = Date.now();
+    const stateText = (row: TaskRow, obs: Pick<TaskObservation, 'paneExists' | 'agentStatus'> | null): string => {
+      const state = describeTaskState(row, obs);
+      const span = stateSpanFor(row, state, now);
+      return `${state} ${formatAge(Math.max(0, now - span.since))}`;
+    };
     for (const row of visible) {
       const cached = probes.get(row.taskId) ?? observations.get(row.taskId) ?? null;
-      const head = `${taskRef(row.gen)} [${describeTaskState(row, cached)}]`;
+      const head = `${taskRef(row.gen)} [${stateText(row, cached)}]`;
       lines.push(`${head} (${row.kind} · ${row.lifecycle}) ${row.description}`);
     }
     for (const row of foreign) {
       const probe = probes.get(row.taskId);
       if (!probe?.paneExists) continue;
-      const head = `${taskRef(row.gen)} [${describeTaskState(row, probe)}]`;
+      const head = `${taskRef(row.gen)} [${stateText(row, probe)}]`;
       const mark = isMine.has(row.taskId) ? '' : '[otra sesión] ';
       lines.push(`${mark}${head} (${row.kind} · ${row.lifecycle}) ${row.description}`);
     }

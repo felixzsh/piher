@@ -554,8 +554,8 @@ test('subagent plugin: a reload restores the session view from the records and d
       await fire(pi, 'session_start', { reason: 'reload' }, {});
       const text = (await runSubagent(pi, { action: 'list' }, repo)).content[0]!.text;
       assert.doesNotMatch(text, /pruned worker/, 'a closed task was a decision: it is not listed');
-      assert.match(text, /w1:p8 \[idle\] \(task · persistent\) settled worker/);
-      assert.match(text, /w1:p4 \[running\] \(task · persistent\) live worker/);
+      assert.match(text, /w1:p8 \[idle [^\]]+\] \(task · persistent\) settled worker/);
+      assert.match(text, /w1:p4 \[running [^\]]+\] \(task · persistent\) live worker/);
     } finally {
       await root.fiber.dispose();
     }
@@ -709,7 +709,7 @@ test('subagent plugin: a restored row answers the ref `list` printed, and its cl
     try {
       await fire(pi, 'session_start', { reason: 'reload' }, {});
       const listed = (await runSubagent(pi, { action: 'list' }, repo)).content[0]!.text;
-      assert.match(listed, /t2-8a-2-shared-escalatio@t195 \[idle\] \(task · persistent\)/);
+      assert.match(listed, /t2-8a-2-shared-escalatio@t195 \[idle [^\]]+\] \(task · persistent\)/);
       // The combined ref spawn prints is what a master copies back, and it used to answer "unknown".
       const closed = await runSubagent(pi, { action: 'close', agentId: 't2-8a-2-shared-escalatio@t195' }, repo);
       assert.match(closed.content[0]!.text, /Subagent t2-8a-2-shared-escalatio@t195 closed/);
@@ -1354,8 +1354,41 @@ test('subagent plugin: list shows every row with its live state', async () => {
   });
   try {
     const lines = (await runSubagent(pi, { action: 'list' })).content[0]!.text.split('\n');
-    assert.equal(lines[0], 'p-1 [running] (task · persistent) Worker 1');
-    assert.equal(lines[1], 'p-2 [running] (task · persistent) Worker 2');
+    assert.match(lines[0]!, /^p-1 \[running \d+[smhd]\] \(task · persistent\) Worker 1$/);
+    assert.match(lines[1]!, /^p-2 \[running \d+[smhd]\] \(task · persistent\) Worker 2$/);
+  } finally {
+    await root.fiber.dispose();
+  }
+});
+
+test('subagent plugin: list shows how long the current state has held, for every state', async () => {
+  const now = Date.now();
+  const recent = taskRow({
+    paneId: 'p-recent', taskId: 'task-recent', description: 'recent idle', createdAt: 1,
+    consumedAt: now - 4 * 60_000,
+  });
+  const stale = taskRow({
+    paneId: 'p-stale', taskId: 'task-stale', description: 'stale idle', createdAt: 2,
+    consumedAt: now - 16 * 60_000,
+  });
+  const statuses = new Map<string, 'done' | 'working'>([['p-recent', 'done'], ['p-stale', 'done']]);
+  const { root, pi } = await mountSubagent({
+    client: {
+      available: false,
+      getTerminal: async (id) => terminalInfo({ id, status: statuses.get(id) ?? 'done' }),
+    },
+    deps: { initialTasks: [recent, stale], getCwd: () => '/workspace/repo' },
+  });
+  try {
+    const listed = (await runSubagent(pi, { action: 'list' }, '/workspace/repo')).content[0]!.text;
+    assert.match(listed, /p-recent \[idle 4m\] \(task · persistent\) recent idle/);
+    assert.match(listed, /p-stale \[idle 16m\] \(task · persistent\) stale idle/);
+    assert.doesNotMatch(listed, /pane live|consider close/, 'no cost or close nudge in the line');
+
+    statuses.set('p-recent', 'working');
+    const changed = (await runSubagent(pi, { action: 'list' }, '/workspace/repo')).content[0]!.text;
+    assert.match(changed, /p-recent \[running 0s\] \(task · persistent\) recent idle/, 'the running span restarts at the change');
+    assert.match(changed, /p-stale \[idle 16m\] \(task · persistent\) stale idle/, 'the unchanged state keeps its start');
   } finally {
     await root.fiber.dispose();
   }

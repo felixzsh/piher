@@ -280,7 +280,7 @@ test('pending wake counts and the running list ignore an observed dead pane, kee
   });
   try {
     const listed = (await runSubagent(pi, { action: 'list' }, cwd)).content[0]!.text;
-    assert.match(listed, /p-stale \[no pane\]/, 'the dead row is still listed, never dropped');
+    assert.match(listed, /p-stale \[no pane [^\]]+\]/, 'the dead row is still listed, never dropped');
     assert.deepEqual(
       port.current?.listRunningSubs().map((s) => s.paneId),
       ['p-live'],
@@ -314,7 +314,7 @@ test('tasks: a worker whose pane is gone is listed as actionable, not dropped', 
     // No sweep settles it anymore: a vanished pane is unfinished work, shown as `no pane` until
     // the master closes it or sends it back to life.
     const text = (await runSubagent(pi, { action: 'list' }, cwd)).content[0]!.text;
-    assert.match(text, /pZombie \[no pane\] \(task · persistent\) zombie worker/);
+    assert.match(text, /pZombie \[no pane [^\]]+\] \(task · persistent\) zombie worker/);
   } finally {
     await root.fiber.dispose();
   }

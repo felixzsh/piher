@@ -1951,7 +1951,7 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
       const lines = listed.split('\n');
       assert.equal(lines.length, 4, `B lists all four foreign workers: ${listed}`);
       for (const [i, w] of workers.entries()) {
-        const foreignLine = `^\\[otra sesión\\] ${w.slug}@${w.paneId} \\[running\\]`;
+        const foreignLine = `^\\[otra sesión\\] ${w.slug}@${w.paneId} \\[running [^\\]]+\\]`;
         assert.match(lines[i]!, new RegExp(foreignLine), `worker ${i} is marked foreign`);
       }
 
@@ -2190,7 +2190,7 @@ test('P1: the worker report document settles on the turn event — exactly once'
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(env.pi.userSent.length, 1, 'the same document value never settles twice');
     const listed = (await runSubagent(env.pi, { action: 'list' }, env.cwd)).content[0]!.text;
-    assert.match(listed, /doc-probe@p2 \[idle\]/, 'the settlement consumed the row');
+    assert.match(listed, /doc-probe@p2 \[idle [^\]]+\]/, 'the settlement consumed the row');
   }, { policy: { subagentTimeoutMs: 3_600_000 } });
 });
 
@@ -2236,7 +2236,7 @@ test('P4: a worker whose transcript is deleted mid-run still settles from its do
       'a report document is a settlement, not a silent or lost worker',
     );
     const listed = (await runSubagent(env.pi, { action: 'list' }, env.cwd)).content[0]!.text;
-    assert.match(listed, /doc-only-probe@p2 \[idle\]/, 'the settlement consumed the row');
+    assert.match(listed, /doc-only-probe@p2 \[idle [^\]]+\]/, 'the settlement consumed the row');
   }, { policy: { subagentTimeoutMs: 3_600_000 } });
 });
 
