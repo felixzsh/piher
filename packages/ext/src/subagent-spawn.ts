@@ -46,7 +46,7 @@ import {
   withoutPlacement,
   type WorktreeZone,
 } from './subagent-core.ts';
-import { allocateTaskSlug, isClosed, taskRef, type TaskEntry, type TaskRow } from './task-row.ts';
+import { allocateTaskSlug, isRetired, taskRef, type TaskEntry, type TaskRow } from './task-row.ts';
 import { readSpawns, readTaskRecord } from './task-store.ts';
 import type { Poller } from './subagent-poller.ts';
 import { formatWatchNotArmedNotice, REQUEST_BOUNDARY_SLACK_MS } from './subagent-poller.ts';
@@ -283,14 +283,14 @@ export function readyBackoffMs(attempt: number, baseMs = READY_BASE_INTERVAL_MS,
 
 /** Whether a boot failure leaves a pane worth keeping: everything but a pane that is gone keeps its
  *  terminal, its task row and its record, because a person (a dialog to answer) or the master's next
- *  action (read it, retry, close) can still act on it. Retiring it would make the advice a lie and
+ *  action (read it, retry, retire) can still act on it. Removing it would make the advice a lie and
  *  throw away the only place the reason is visible. */
 export function keepsPane(reason: ReadyFailure['reason']): boolean {
   return reason !== 'pane-gone';
 }
 
 /** Failure text for the model. Every live-pane case names the action that follows from it: when the
- *  caller keeps the pane, `output` reads it and the task can be retried or closed; when it does not
+ *  caller keeps the pane, `output` reads it and the task can be retried or retired; when it does not
  *  (`kept: false`), the text says the pane was retired instead of promising actions on nothing. */
 export function readyFailureText(failure: ReadyFailure): string {
   const seconds = Math.round(failure.elapsedMs / 1000);
@@ -309,7 +309,7 @@ export function readyFailureText(failure: ReadyFailure): string {
       : failure.reason === 'blocked'
         ? 'Nothing was pasted. The pane is kept: answer that dialog in the pane, then retry this task.'
         : failure.reason === 'error'
-          ? 'Nothing was pasted. The pane is kept so its last output can be read; retry the task or close it.'
+          ? 'Nothing was pasted. The pane is kept so its last output can be read; retry the task or retire it.'
           : tookTurn(failure.turn)
             ? `Nothing was pasted: the pane is alive and already running a turn of its own (turn ${failure.turn}). The pane is kept — give it time, read it with action "output", then retry this task.`
             : `The pane is alive but its agent never reported \`idle\` (last status: ${failure.lastStatus ?? 'none'}). The pane is kept: the child pi process may still be starting, or the program reports no status at all (piher's status comes from the program's own OSC 7501 report; \`PI_PROGRAM_STATUS=0\` turns that off).`;
@@ -341,8 +341,8 @@ export function formatBootFailureNotice(f: {
     : `is up but did not take its first message: ${f.reason}`;
   const watch = f.armed
     ? 'If nothing answers, its silence budget ends it.'
-    : 'No settlement watch could be armed for it, so its outcome will not arrive on its own — check it with action "output", then retry or close it.';
-  return `${head} ${state} The pane and the task are still there — read it with action "output" (agentId ${f.paneId}), then retry task ${f.taskId} or close it. ${watch}`;
+    : 'No settlement watch could be armed for it, so its outcome will not arrive on its own — check it with action "output", then retry or retire it.';
+  return `${head} ${state} The pane and the task are still there — read it with action "output" (agentId ${f.paneId}), then retry task ${f.taskId} or retire it. ${watch}`;
 }
 
 /** Whether a core error about the pane means nothing is there any more: the row and the advice must
@@ -400,7 +400,7 @@ export function taskNotStartedText(opts: {
   const started = opts.last.started === null ? 'null (the agent never reported status)' : String(opts.last.started);
   return `subagent pane ${opts.paneId} took no turn from its first message after ${opts.attempts} attempts in ${seconds}s `
     + `(last result: started ${started}, status ${opts.last.status ?? 'none'}, turn ${opts.last.turn}). `
-    + 'The pane is kept: read it with action "output", then retry this task or close it.';
+    + 'The pane is kept: read it with action "output", then retry this task or retire it.';
 }
 
 /* ── spawner ────────────────────────────────────────────────────── */
@@ -890,12 +890,12 @@ export function existingLeadOwner(
   masterCwd: string,
   cwd: string,
 ): TaskRow | null {
-  const live = [...board.values()].find((e) => e.kind === 'lead' && e.cwd === cwd && !isClosed(e));
+  const live = [...board.values()].find((e) => e.kind === 'lead' && e.cwd === cwd && !isRetired(e));
   if (live) return live;
   return readSpawns(masterCwd)
     .filter((ref) => ref.cwd === cwd)
     .map((ref) => readTaskRecord(ref.cwd, ref.taskId))
-    .find((row): row is TaskRow => row !== null && row.kind === 'lead' && !isClosed(row)) ?? null;
+    .find((row): row is TaskRow => row !== null && row.kind === 'lead' && !isRetired(row)) ?? null;
 }
 
 export function createSpawnAction(h: SpawnActionHost) {
@@ -981,7 +981,7 @@ export function createSpawnAction(h: SpawnActionHost) {
     let roleThinking: string | null = null;
     /** S9: the sessions that delegate this task, root first (see `childDelegation`). */
     let chainSessions: string[] | null = null;
-    /** S54: one-shot lifetimes get their pane reclaimed at settlement; persistent ones live until close. */
+    /** S54: one-shot lifetimes get their pane reclaimed at settlement; persistent ones live until retire. */
     let roleLifecycle: Lifecycle = 'persistent';
     /** S15/S18: whether the child's role may delegate. Nothing below it is verified yet, so its row
      *  starts `unaccounted` and only its own settlement replaces that with numbers — a child killed
@@ -1046,7 +1046,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       worktreeOutcome = ensured.kind;
       cwd = planned.plan.path;
       worktreeRecord = { path: planned.plan.path, branch: planned.plan.branch };
-      // S72: the task record names the checkout, so `resume` and `close` find it after a restart.
+      // S72: the task record names the checkout, so `resume` and `retire` find it after a restart.
       // The app opens it by listing worktrees, so there is nothing else to record.
     } else if (cwdParam) {
       cwd = pathResolve(masterCwd, cwdParam);
@@ -1146,7 +1146,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         roleBase,
         ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         createdAt: Date.now(),
-        closedAt: null,
+        retiredAt: null,
         gen: {
           paneId,
           slug,
@@ -1263,7 +1263,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       return {
         content: [{
           type: 'text',
-          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${roleLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you close it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}.${durable ? '' : ' Its record could not be written, so after a restart it cannot be listed or closed.'} Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
+          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${roleLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you retire it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}.${durable ? '' : ' Its record could not be written, so after a restart it cannot be listed or retired.'} Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
         }],
         details: {
           paneId,

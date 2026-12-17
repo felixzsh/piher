@@ -36,11 +36,11 @@ None open. Each was answered by the user before P1 and became a requirement in t
 
 | Phase | Outcome (one line) | Acceptance (can fail) | blocked_by |
 | --- | --- | --- | --- |
-| P1 | `TaskRow` + a shared atomic document store: spawn, settle and close write a task record and the session view, and a reload restores from them instead of the branch snapshot | a plugin test spawns two workers, delivers a `reload` `session_start` over an empty branch, and lists both; both refs close; the view references two ids and each record file holds its row; no `piher.subs` entry is appended | none |
-| P2 | liveness is an observation: `status` leaves the durable shape, no automatic sweep writes rows, the zombie sweep and the bounded tail are deleted, and the user-facing texts describe the three predicates | documents written by the suite contain no status field; a worker whose pane is gone is listed as actionable and `send` revives it; a row older than eleven settlements survives a reload and closes | P1 |
-| P3 | ownership: records carry their session, `list` shows another session's live task marked, and a dead foreign task disappears | two mounts sharing one repository directory and different session files: B lists A's live worker as foreign, B stops listing it once its pane is gone, and B's `close` makes A's next `list` drop it | P2 |
+| P1 | `TaskRow` + a shared atomic document store: spawn, settle and retire write a task record and the session view, and a reload restores from them instead of the branch snapshot | a plugin test spawns two workers, delivers a `reload` `session_start` over an empty branch, and lists both; both refs retire; the view references two ids and each record file holds its row; no `piher.subs` entry is appended | none |
+| P2 | liveness is an observation: `status` leaves the durable shape, no automatic sweep writes rows, the zombie sweep and the bounded tail are deleted, and the user-facing texts describe the three predicates | documents written by the suite contain no status field; a worker whose pane is gone is listed as actionable and `send` revives it; a row older than eleven settlements survives a reload and retires | P1 |
+| P3 | ownership: records carry their session, `list` shows another session's live task marked, and a dead foreign task disappears | two mounts sharing one repository directory and different session files: B lists A's live worker as foreign, B stops listing it once its pane is gone, and B's `retire` makes A's next `list` drop it | P2 |
 | P4 | `/piher-tree` is gone with its overlay, projection and port method; the widget hint names `subagent list` | the composed root registers no `piher-tree` command, no module imports the overlay, and the widget still renders one row per running worker | P2 |
-| P5 | the ledger and the temporary trace are deleted, and the docs describe the single model | spawning and closing a task creates exactly the two documents (asserted by a test); the trace module and its tests are gone; the doc-anchors test passes with no stale anchor, and the final `rg` sweep is empty | P3, P4 |
+| P5 | the ledger and the temporary trace are deleted, and the docs describe the single model | spawning and retiring a task creates exactly the two documents (asserted by a test); the trace module and its tests are gone; the doc-anchors test passes with no stale anchor, and the final `rg` sweep is empty | P3, P4 |
 
 ## Log
 
@@ -52,8 +52,8 @@ elegante".
 
 L2. "si puedes pensar libre y proponer cambios rompientes" — free design, breaking changes authorized.
 
-L3. `close` semantics settled by the user: "piens en close como la operacion del master para un agente que
-ya no nececita ... no habria porque nececitar revivir algo que ya se le hizo close" → `closedAt` is
+L3. `retire` semantics settled by the user: "piens en retire como la operacion del master para un agente que
+ya no nececita ... no habria porque nececitar revivir algo que ya se le hizo retire" → `retiredAt` is
 durable and final across sessions (S9).
 
 L4. "que es un task en toda esta propuesta?" → one spawned subagent, not a tool call, `bg_job` outside
@@ -79,14 +79,14 @@ from the cache. It closes the one place a fresh implementer could have trusted a
 P1 done: `a9cdb9c` (range `64786f5..a9cdb9c` on `master`), Risk: item 1 (S9/S25 review), `npm test`
 460/460 green (~12 s, run by the parent on that commit), Route: delegated. `task-row.ts` + `task-store.ts`
 replace `history-store.ts`, `subagent-registry-file.ts` and the branch snapshot; one correction round after
-the review found `resume` reviving a closed-but-unconsumed record (S9), a `createdAt` overwritten by a
+the review found `resume` reviving a retired-but-unconsumed record (S9), a `createdAt` overwritten by a
 revive (S3/S10), and S25 unproven at the plugin seam.
 
 P2 done: `04d8159` (range `8ffd6c0..04d8159`), Risk: item 2 (decision logic re-derived), `npm test` 461/461
 green (~8.5 s, run by the parent on that commit), Route: delegated. `TaskEntry.status` and `TaskStatus` are
-gone: every surface derives from `isClosed`/`isSpent`/`isActionable` plus a plugin-owned observation cache
+gone: every surface derives from `isRetired`/`isSpent`/`isActionable` plus a plugin-owned observation cache
 that feeds only the printed state text (S11/S26), and every action probes core itself. The zombie
-sweep and `releaseRow` are deleted; a task's pane lives until its master closes it or a one-shot
+sweep and `releaseRow` are deleted; a task's pane lives until its master retires it or a one-shot
 reclaims itself at settlement. `list` prints the contract's four state texts and line shape.
 
 P3 done: `97a599e` (range `84985f3..97a599e`), Risk: item 3 (S24 cross-session read), `npm test` 462/462
@@ -94,10 +94,10 @@ green (~7 s, run by the parent on that commit), Route: delegated. Plan correctio
 "records carry their session", and that is not implementable — S10 fixes the durable facts and has no owner
 field, so ownership is derived instead: a task in this session's view is its own, an actionable record of the
 repository the view does not name is another session's. `list` prints own rows then live foreign rows as
-`[otra sesión] …`, a dead foreign row silently; every printed ref resolves for the actions; a foreign close
+`[otra sesión] …`, a dead foreign row silently; every printed ref resolves for the actions; a foreign retire
 writes only that record. Correction round: the durable decisions became a read-through (`refreshFromRecord`
 at the shared spine and in `list`), so S24's "final on its next read" holds without a reload; `retry` of a
-closed or spent foreign row now reaches S2's new-task branch.
+retired or spent foreign row now reaches S2's new-task branch.
 
 P4 done: `b48e3a0` (range `97a599e..b48e3a0`), Risk: none (pure removal; acceptance asserted by the
 composition test), `npm test` 459/459 green (~7 s, run by the parent on that commit), Route: delegated.
@@ -109,9 +109,9 @@ P5 done: `8f68609` (range `b48e3a0..8f68609`, after `d1f215a`), Risk: item 4 (th
 worker), Route: delegated. `trace.ts`, its two specs and every call site are gone without losing a retry,
 a claim, a park or a notice; the trace knob and the subagent-card knob left the code and the docs; the
 description, the `help` manual and the shipped skill now say one model (task/taskId, two documents,
-observed liveness, `running`/`idle`/`no report`/`no pane`, close final, retry starts a new task,
+observed liveness, `running`/`idle`/`no report`/`no pane`, retire final, retry starts a new task,
 `[otra sesión]`, send revives a gone pane); README pair, INSTALL and `decisions.md` match it (D113 removed,
-D114-D118 added). The phase's headline test asserts that spawning and closing a task creates exactly the
+D114-D118 added). The phase's headline test asserts that spawning and retiring a task creates exactly the
 two documents and nothing else under `.piher/`, with no `status` key. Correction rounds: byte-comparisons
 that raced the owner's own poller became field comparisons, and D114/D117 were narrowed to what the code
 guarantees. Final sweep `rg -n "history\.jsonl|piher\.subs|HistoryEntry|piher-tree" packages/ext/src`: empty.

@@ -6,13 +6,13 @@ removed concept (`settled`, the ledger, `/piher-tree`) is rewritten.
 
 ## Refusals (kept verbatim where they already hold)
 
-- Close on a worker with a turn in flight:
-  `Error: subagent <ref> is still running — close only reclaims a worker that already finished, and a task must not disappear without a report. Use action "interrupt" to stop its current turn (the pane and its session stay), then close it once it settles.`
-  → the trailing sentence loses "once it settles" with S12; it becomes `…then close it once it has finished.`
-- Close on an already closed task:
-  `Subagent <ref> is already closed (pane and tab gone); action resume with taskId <taskId> revives its session.`
-  → **changes**, because S9 makes `close` final: `Error: task <taskId> was closed by the master; close is final, so there is nothing to resume or send to. Start a new subagent for further work.`
-- Resume or send on a closed task: the message above.
+- Retire on a worker with a turn in flight:
+  `Error: subagent <ref> is still running — retire only reclaims a worker that already finished, and a task must not disappear without a report. Use action "interrupt" to stop its current turn (the pane and its session stay), then retire it once it settles.`
+  → the trailing sentence loses "once it settles" with S12; it becomes `…then retire it once it has finished.`
+- Retire on an already retired task:
+  `Subagent <ref> is already retired (pane and tab gone); action resume with taskId <taskId> revives its session.`
+  → **changes**, because S9 makes `retire` final: `Error: task <taskId> was retired by the master; retire is final, so there is nothing to resume or send to. Start a new subagent for further work.`
+- Resume or send on a retired task: the message above.
 - Resume on a spent one-shot:
   `Error: task <taskId> was a one-shot and already delivered its verdict; there is nothing to resume. Spawn a new one-shot for new work.`
 - Resume whose transcript is gone: names the task, the path it expected, and offers `spawn` with that `taskId` as the way out.
@@ -62,12 +62,12 @@ under, listed on the line above. A row written before chains existed has no chai
 rather than being hidden; a restarted process has no subtree view, so rows of its previous run read
 as another session's, which is what it can honestly claim.
 
-A closed or spent row is never printed. Empty answer: `No subagents started (from this session view).`
+A retired or spent row is never printed. Empty answer: `No subagents started (from this session view).`
 
 ## send
 
 `agentId` + `message`. Live pane: steered at its next tool gap (`Message sent to subagent <ref>.`). Pane
-gone and the task is unresolved: a new generation is revived first, then the text is delivered. Closed or
+gone and the task is unresolved: a new generation is revived first, then the text is delivered. Retired or
 spent: refused.
 
 ## output
@@ -78,20 +78,20 @@ a live one the latest lines. Never writes a document.
 ## interrupt
 
 `agentId`. Stops the current turn only; the pane, the transcript and the record stay. A task with no turn
-in flight is refused, naming `close` (the natural next step) rather than a wait.
+in flight is refused, naming `retire` (the natural next step) rather than a wait.
 
 ## retry
 
-`agentId` or `taskId`, no message. Same task: resend the stored brief. Closed task or spent one-shot: a new
+`agentId` or `taskId`, no message. Same task: resend the stored brief. Retired task or spent one-shot: a new
 task with the same brief, role and checkout. No stored brief: refused, naming `send`.
 
-## close
+## retire
 
 `agentId`. Refuses a turn in flight (above), otherwise retires the pane and tab, releases the checkout when
-the spawn created one, and writes `closedAt`. The record survives, so the answer of a later `close` is the
+the spawn created one, and writes `retiredAt`. The record survives, so the answer of a later `retire` is the
 finality message above.
 
-A task that belongs to another session is closed the same way, with no adoption step: the record write **is**
+A task that belongs to another session is retired the same way, with no adoption step: the record write **is**
 the decision, and the owning session drops the row on its next read (**S24**).
 
 ## resume
@@ -106,7 +106,7 @@ terminal must still be the task's own — an address alone never identifies a co
 ## help
 
 One inline result: the actions, the parameters, and the placement/role notes. It names the two documents and
-the fact that `close` is final; it no longer mentions a ledger.
+the fact that `retire` is final; it no longer mentions a ledger.
 
 ## The three texts
 

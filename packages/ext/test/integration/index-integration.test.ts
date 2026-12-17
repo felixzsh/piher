@@ -244,9 +244,9 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
       assert.equal(own.taskId, 'task-mid', 'the document is the middle level\'s own settlement');
       assert.deepEqual(own.subtree, { spawned: 1, settled: 1, failed: 0, unaccounted: 0 },
         'one child spawned, and its settlement verified');
-      // Close the settled worker: its watch is what keeps this process's loop alive, and a closed
+      // Retire the settled worker: its watch is what keeps this process's loop alive, and a retired
       // row is the real end of the story (a settle does not reap a persistent worker).
-      await runSubagent(pi, { action: 'close', agentId: 'p2' }, cwd);
+      await runSubagent(pi, { action: 'retire', agentId: 'p2' }, cwd);
     } finally {
       await fire(pi, 'session_shutdown');
     }

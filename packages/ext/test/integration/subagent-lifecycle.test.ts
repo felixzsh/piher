@@ -1,4 +1,4 @@
-/** Subagent lifecycle: task restore, orphan recovery, explicit close/interrupt and subtree reaps. */
+/** Subagent lifecycle: task restore, orphan recovery, explicit retire/interrupt and subtree reaps. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -39,7 +39,7 @@ function board(terminals: TerminalInfo[]) {
 
 const parent = (id: string, of: string | null) => terminalInfo({ id, parent: of, status: 'working' });
 
-test('reapSubtree: the whole subtree goes, deepest first, and the close is confirmed by a fresh read (S17)', async () => {
+test('reapSubtree: the whole subtree goes, deepest first, and the retire is confirmed by a fresh read (S17)', async () => {
   const b = board([
     parent('mid', 't0'), parent('w1', 'mid'), parent('w2', 'mid'), parent('g1', 'w1'), parent('elsewhere', 'other'),
   ]);
@@ -51,7 +51,7 @@ test('reapSubtree: the whole subtree goes, deepest first, and the close is confi
   assert.deepEqual([...b.live.keys()], ['elsewhere'], 'nothing below it is running, and nothing else was touched');
 });
 
-test('reapSubtree: a worker has no descendants, so its close is exactly what it was', async () => {
+test('reapSubtree: a worker has no descendants, so its retire is exactly what it was', async () => {
   const b = board([parent('w1', 't0')]);
   assert.deepEqual(await reapSubtree(b.client, 'w1'),
     { killed: [], stillRunning: [], emptiedInRead: 1, reads: 1, unverified: false });
@@ -146,12 +146,12 @@ test('orphan recovery: a settlement nobody consumed is named, a finished one is 
     { taskId: 'known', paneId: 'p2', description: 'mine' },
     { taskId: 'read', paneId: 'p3', description: 'consumed' },
     { taskId: 'silent', paneId: 'p4', description: 'never reported' },
-    { taskId: 'over', paneId: 'p5', description: 'closed' },
+    { taskId: 'over', paneId: 'p5', description: 'retired' },
   ];
   const waiting = taskRow({ taskId: 'waiting', paneId: 'p1', description: 'lead', reportDelivered: { fingerprint: 'f', at: 1 } });
   const read = taskRow({ taskId: 'read', paneId: 'p3', description: 'consumed', consumedAt: 5, reportDelivered: { fingerprint: 'f', at: 1 } });
   const silent = taskRow({ taskId: 'silent', paneId: 'p4', description: 'never reported' });
-  const over = taskRow({ taskId: 'over', paneId: 'p5', description: 'closed', closedAt: 9, reportDelivered: { fingerprint: 'f', at: 1 } });
+  const over = taskRow({ taskId: 'over', paneId: 'p5', description: 'retired', retiredAt: 9, reportDelivered: { fingerprint: 'f', at: 1 } });
   const rows = new Map([[waiting.taskId, waiting], [read.taskId, read], [silent.taskId, silent], [over.taskId, over]]);
   // `known` is this session's own row; the rest are the four ways a pointer is not a lost settlement.
   assert.deepEqual(planOrphanRecovery(spawns, rows, new Set(['known'])), [
@@ -192,8 +192,8 @@ test('orphan recovery: session start names a settlement the previous session nev
 });
 
 test('ownSubtreeCounts: the account means the same thing before and after a restart (S15)', async () => {
-  // Memory holds the live rows, but a restore deliberately drops a closed one, and a previous run's
-  // rows arrive from the records. A level whose child was closed before the restart must still count
+  // Memory holds the live rows, but a restore deliberately drops a retired one, and a previous run's
+  // rows arrive from the records. A level whose child was retired before the restart must still count
   // it afterwards, or the same level reports 2 children in one process and 1 in the next.
   const cwd = mkdtempSync(join(tmpdir(), 'subtree-restart-'));
   mkdirSync(join(cwd, '.git'), { recursive: true });
@@ -204,18 +204,18 @@ test('ownSubtreeCounts: the account means the same thing before and after a rest
   });
   const sessionFile = join(cwd, 'sess-mid.jsonl');
   const seeds: TaskSeed[] = [
-    // One child that reported and was closed, one that is still open and settled.
-    { taskId: 'task-done', paneId: 'p2', description: 'finished and closed', cwd, consumedAt: 1_000, outcome: 'settled' },
+    // One child that reported and was retired, one that is still open and settled.
+    { taskId: 'task-done', paneId: 'p2', description: 'finished and retired', cwd, consumedAt: 1_000, outcome: 'settled' },
     { taskId: 'task-open', paneId: 'p3', description: 'settled, still open', cwd, consumedAt: 2_000, outcome: 'settled' },
   ];
   seedTaskDocuments(sessionFile, seeds);
-  const closed = { ...seeds[0]!, closedAt: 3_000 };
-  seedTaskDocuments(sessionFile, [closed, seeds[1]!]);
+  const retired = { ...seeds[0]!, retiredAt: 3_000 };
+  seedTaskDocuments(sessionFile, [retired, seeds[1]!]);
 
   const read = async (withMemory: boolean): Promise<SubtreeCounts | null> => {
     const { root, pi, port } = await mountSubagent({
       client: client(),
-      ...(withMemory ? { tasks: [taskRow(closed), taskRow(seeds[1]!)] } : {}),
+      ...(withMemory ? { tasks: [taskRow(retired), taskRow(seeds[1]!)] } : {}),
       deps: { getSessionFile: () => sessionFile, getCwd: () => cwd },
     });
     try {
@@ -229,7 +229,7 @@ test('ownSubtreeCounts: the account means the same thing before and after a rest
   const before = await read(true);
   const after = await read(false);
   assert.deepEqual(before, { spawned: 2, settled: 2, failed: 0, unaccounted: 0 });
-  assert.deepEqual(after, before, 'the restored process reports the same account, closed child included');
+  assert.deepEqual(after, before, 'the restored process reports the same account, retired child included');
 });
 
 test('restore: a row whose pane is gone is observed dead and does not hold the wake frontier', async () => {
@@ -320,9 +320,9 @@ test('tasks: a worker whose pane is gone is listed as actionable, not dropped', 
   }
 });
 
-test('close: a delegating role\'s close leaves no descendant pane running (S17)', async () => {
+test('retire: a delegating role\'s retire leaves no descendant pane running (S17)', async () => {
   // One root, its delegating child, and two workers below that child — the smallest chain where a
-  // close has to travel two levels and cannot rely on the core's cascade reporting itself.
+  // retire has to travel two levels and cannot rely on the core's cascade reporting itself.
   const cwd = mkdtempSync(join(tmpdir(), 'close-subtree-'));
   mkdirSync(join(cwd, '.git'), { recursive: true });
   const live = new Map([
@@ -345,22 +345,22 @@ test('close: a delegating role\'s close leaves no descendant pane running (S17)'
     })],
   });
   try {
-    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
+    const retired = await runSubagent(pi, { action: 'retire', agentId: 'p-owner' }, cwd);
     // Bottom-up: a worker never outlives the parent the enumeration walked through, and another tree's
-    // worker is not this close's business.
+    // worker is not this retire's business.
     assert.deepEqual(killed, ['p-w1', 'p-w2', 'p-owner']);
     assert.deepEqual([...live.keys()], ['p-other'], 'no pane below it is running');
-    assert.match(closed.content[0]!.text,
-      /Its subtree went with it: 2 workers closed, and read 2 of its subtree found nothing below it\./);
-    assert.match(closed.content[0]!.text, /close is final/);
-    assert.deepEqual(closed.details?.subtreeClosed, ['p-w1', 'p-w2'], 'the answer names what it reaped');
+    assert.match(retired.content[0]!.text,
+      /Its subtree went with it: 2 workers retired, and read 2 of its subtree found nothing below it\./);
+    assert.match(retired.content[0]!.text, /retire is final/);
+    assert.deepEqual(retired.details?.subtreeRetired, ['p-w1', 'p-w2'], 'the answer names what it reaped');
   } finally {
     await root.fiber.dispose();
   }
 });
 
-test('close: a descendant the core will not close is reported, never assumed gone (S17)', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'close-stuck-'));
+test('retire: a descendant the core will not retire is reported, never assumed gone (S17)', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'retire-stuck-'));
   mkdirSync(join(cwd, '.git'), { recursive: true });
   const live = new Map([
     ['p-owner', terminalInfo({ id: 'p-owner', parent: 't0', status: 'idle' })],
@@ -380,9 +380,9 @@ test('close: a descendant the core will not close is reported, never assumed gon
     })],
   });
   try {
-    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
-    assert.match(closed.content[0]!.text,
-      /1 worker still listed below it after the close \(p-stuck\): the close did not reach them\./);
+    const retired = await runSubagent(pi, { action: 'retire', agentId: 'p-owner' }, cwd);
+    assert.match(retired.content[0]!.text,
+      /1 worker still listed below it after the retire \(p-stuck\): the retire did not reach them\./);
   } finally {
     await root.fiber.dispose();
   }
@@ -451,10 +451,10 @@ test('interrupt: an idle delegating level still reaches the workers running belo
   }
 });
 
-test('close: a subtree that kept producing workers is never announced as gone (S17)', async () => {
+test('retire: a subtree that kept producing workers is never announced as gone (S17)', async () => {
   // The claim in the answer must be earned by a read, not by a count of kills: the same reap that
   // closes three workers says the tree was not confirmed empty when no read found it so.
-  const cwd = mkdtempSync(join(tmpdir(), 'close-unconfirmed-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'retire-unconfirmed-'));
   mkdirSync(join(cwd, '.git'), { recursive: true });
   let spawned = 0;
   const live = new Map([
@@ -482,11 +482,11 @@ test('close: a subtree that kept producing workers is never announced as gone (S
     })],
   });
   try {
-    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-owner' }, cwd);
-    const text = closed.content[0]!.text;
+    const retired = await runSubagent(pi, { action: 'retire', agentId: 'p-owner' }, cwd);
+    const text = retired.content[0]!.text;
     assert.doesNotMatch(text, /Its subtree went with it/, 'a count of kills is not evidence the tree is empty');
     assert.match(text, /Its subtree is not confirmed gone: 3 reads of it still found workers/);
-    assert.match(text, /anything below it now is outside what this close could see/);
+    assert.match(text, /anything below it now is outside what this retire could see/);
   } finally {
     await root.fiber.dispose();
   }

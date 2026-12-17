@@ -65,8 +65,8 @@ export function writeTaskRecord(cwd: string, entry: TaskEntry): boolean {
 }
 
 /**
- * Delete one task record (S8: besides `close`, deleting its record file is the only way a task
- * leaves use). What never started leaves nothing behind; anything else goes through `close`.
+ * Delete one task record (S8: besides `retire`, deleting its record file is the only way a task
+ * leaves use). What never started leaves nothing behind; anything else goes through `retire`.
  */
 export function deleteTaskRecord(cwd: string, taskId: string): void {
   if (taskId.trim() === '') return;

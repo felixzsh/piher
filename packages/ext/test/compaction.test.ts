@@ -265,9 +265,9 @@ test('E8: a worker re-states nothing — it holds no delegation records to state
 test('E8: the subagent port builds the roster from the session records', withCleanup(async () => {
   const tasks = [
     taskRow({ taskId: 'task-live', paneId: 'tLive', description: 'espera el informe' }),
-    // A delivered report is settled, and a closed task is final: neither is "unsettled".
+    // A delivered report is settled, and a retired task is final: neither is "unsettled".
     taskRow({ taskId: 'task-read', paneId: 'tRead', description: 'ya entregado', consumedAt: 5 }),
-    taskRow({ taskId: 'task-done', paneId: 'tDone', description: 'cerrado', closedAt: 9 }),
+    taskRow({ taskId: 'task-done', paneId: 'tDone', description: 'retirado', retiredAt: 9 }),
   ];
   const mounted = await mountSubagent({ tasks });
   try {
@@ -275,7 +275,7 @@ test('E8: the subagent port builds the roster from the session records', withCle
     assert.match(text ?? '', ROSTER_HEADER);
     assert.match(text ?? '', /tLive · running 0s · espera el informe/);
     assert.match(text ?? '', /1 running · 0 settled-unread · 0 failed/);
-    assert.doesNotMatch(text ?? '', /tRead|tDone/, 'a settled or closed task is not waiting for anything');
+    assert.doesNotMatch(text ?? '', /tRead|tDone/, 'a settled or retired task is not waiting for anything');
   } finally {
     await mounted.root.fiber.dispose();
   }

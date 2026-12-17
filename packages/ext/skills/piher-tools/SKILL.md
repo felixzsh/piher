@@ -2,12 +2,12 @@
 name: piher-tools
 description: >-
   Judgement for piher's two tools: when to delegate with subagent (spawn, send,
-  output, list, interrupt, suspend, close, resume, help), what a good prompt
+  output, list, interrupt, suspend, retire, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
   contract, and when a background job (start, status, log, stop, list) beats bash. It also
   holds the `hc` recipes for the one thing no tool owns: driving a live interactive program.
-  Load when delegating, following up on, interrupting, suspending, closing or resuming a worker, when a
+  Load when delegating, following up on, interrupting, suspending, retiring or resuming a worker, when a
   command will outlive the turn, or when a program has to be talked to line by line.
 license: MIT
 ---
@@ -56,8 +56,8 @@ description, tools and lifecycle, so never go hunting for role files on disk —
 display labels only), and
 `allowed_tools` only *adds* tools on top of the role baseline; a role's deny rules still win.
 `lifecycle` is the role's, never a per-spawn choice: `one-shot` reports once and exits (its row is
-consumed with the verdict), and a role that omits it is `persistent` — it stays until you `close` it
-(its pane and ~200 MB process go with that close).
+consumed with the verdict), and a role that omits it is `persistent` — it stays until you `retire` it
+(its pane and ~200 MB process go with that retire).
 The spawn acknowledgement and `list` both say which one you got, so read it before planning a
 follow-up.
 
@@ -125,7 +125,7 @@ you missed; if you want to know what is still live instead, `list` is the answer
 task, keeping its role and checkout. That is the move after a failure that says nothing about
 the task — a provider outage that left the worker silent, a dropped stream, a rate limit that
 ended the turn. The master wrote the brief once; rewriting it costs tokens and adds no
-information. Spotting a worker is the same call whether it closed or never got going; a live
+information. Spotting a worker is the same call whether it was retired or never got going; a live
 worker in a turn is refused, because a second one on the same brief would duplicate the task —
 use `send`, or `interrupt` and then spawn with that taskId. A task this piher never spawned (a
 resumed session, another checkout's row) has no stored brief and the call says so: send the
@@ -134,7 +134,7 @@ same session; `spawn` + `taskId` deliberately starts fresh.
 
 `send` takes `agentId` and `message`. To a working worker it lands at its next tool gap,
 inside the same turn — a correction, not a queue, because a worker has no mailbox of its own. To a worker with
-no turn in flight it wakes a new one, and a task whose pane is gone revives first. A closed
+no turn in flight it wakes a new one, and a task whose pane is gone revives first. A retired
 or spent task is refused. `output` answers with what the worker has to say: its
 finalized report once it has finished, the latest lines while it runs (bounded by
 `max_chars`, default 6000) — which is how you catch a worker that is stuck rather than
@@ -154,46 +154,46 @@ is the slug, the pane id, or `slug@paneId` printed by `spawn` and `list`, and a 
 prefix works everywhere a task id is taken. A worker's profile is fixed at spawn: there is
 no action that changes it mid-session.
 
-## interrupt, suspend, close, resume
+## interrupt, suspend, retire, resume
 
 **`interrupt`** stops the current turn only: the pane and the session stay, the call returns
 at once, and **no report arrives** for that turn. It is not a stop and not a cancel. Use it
 when a worker has gone down a wrong path and you already know what to say next, then `send`
 the correction.
 
-**`suspend`** parks an idle persistent worker without closing it: only its pane and process go,
+**`suspend`** parks an idle persistent worker without retiring it: only its pane and process go,
 freeing its RAM, while the task stays open and its session is kept. It needs the report already
 consumed, no turn in flight and no live descendants; `resume` or `send` brings it back.
 
-**`close`** is final: it reclaims a worker that already finished — pane and tab go — and the
+**`retire`** is final: it reclaims a worker that already finished — pane and tab go — and the
 record keeps the decision, so later `send` and `resume` are refused and a new subagent
-is the only next step. A closed worker cannot be sent to or resumed. A one-shot leaves the same
-way once its verdict is consumed. Another session's live task closes the same way, with no
+is the only next step. A retired worker cannot be sent to or resumed. A one-shot leaves the same
+way once its verdict is consumed. Another session's live task retires the same way, with no
 adoption step.
 
-Nothing else reclaims a persistent worker: its pane, tab and process stay alive until *you* close
-or suspend it, and each live worker costs a process (~200 MB). Close a persistent worker or lead when its
+Nothing else reclaims a persistent worker: its pane, tab and process stay alive until *you* retire
+or suspend it, and each live worker costs a process (~200 MB). Retire a persistent worker or lead when its
 work is done and you no longer need its session; a pane that is gone lists as `no pane` and `send`
 revives it. A worker with a turn in flight is refused, naming `interrupt`, because a task must not
-disappear without a report. Close is never how you kill work. When the
-spawn asked for a `worktree`, close ends that too: its space closes and the checkout is removed (a
+disappear without a report. Retire is never how you kill work. When the
+spawn asked for a `worktree`, retire ends that too: its space closes and the checkout is removed (a
 dirty one is refused), while the branch survives. A one-shot closes only its space: the checkout
 stays until *you* decide to merge or to close it. A dirty worktree is refused, naming the files, so commit first.
 
 **`resume`** takes `taskId` and is the inverse of `suspend`: it revives an unfinished task in a new
 generation, reusing a live pane for the same session when one exists, never the master's own; a
-follow-up then goes with `send`. A task with a turn in flight is not resumed, and a closed task is refused — as is
+follow-up then goes with `send`. A task with a turn in flight is not resumed, and a retired task is refused — as is
 another session's, which only its own session resumes. A missing transcript fails naming the
 path it expected, with `spawn` + `taskId` as the way out.
 
 A worker you cannot reach is not always a dead end: `resume(taskId)` is the way back for an
-unfinished task, and both the interrupt and the close refusal say so. A closed task has no way
+unfinished task, and both the interrupt and the retire refusal say so. A retired task has no way
 back: start a new subagent instead.
 
 ## Checkouts
 
 A spawn that names a `worktree` gets one made for it; piher records that in the task record,
-and that record — never a branch prefix — is what allows `close` to remove it. A `cwd` you pass
+and that record — never a branch prefix — is what allows `retire` to remove it. A `cwd` you pass
 stays yours: you made it, you remove it, when you decide. A worker whose checkout is gone
 cannot be resumed; the refusal names the branch and the `git worktree add` that brings the
 checkout back, so the work is one command away rather than lost.

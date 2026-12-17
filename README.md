@@ -73,13 +73,13 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 | Action | What it does |
 |---|---|
 | `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Pass `taskId` instead of `prompt` to start a new task from the brief piher stored for it — the recovery when a spawn never got going, with no brief to retype. Several spawns in one message run in parallel (cap four) |
-| `send` | Follow-up steered between tool calls; a task with no pane revives first, a closed or spent one is refused |
+| `send` | Follow-up steered between tool calls; a task with no pane revives first, a retired or spent one is refused |
 | `output` | What the worker printed since the previous `output` call, plus the final report once it has one — the one read for a single report |
 | `list` | Every actionable task this session holds, with state, handle, role and last activity — plus another session's live ones marked `[otra sesión]`. A grandchild is never here: the level that spawned it lists it, so a master reads only its own children |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
 | `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists — it continues the session; `spawn` + `taskId` restarts from the brief |
 | `suspend` | Park an idle persistent worker: only its pane and process go, freeing its RAM; the task stays open and its session is kept. It needs the report consumed, no turn in flight and no live descendants; `resume` or `send` brings it back |
-| `close` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
+| `retire` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
 | `help` | The full manual: placement, role profiles, the two documents, every parameter |
 
 A task is addressed by `agentId`: the slug printed by `spawn`/`list`, the bare pane id, or the
@@ -88,7 +88,7 @@ combined `slug@paneId`.
 `worktree: "<name>"` makes piher create `~/.herdr/worktrees/<repo>/<slug>` on branch `<name>` from
 the caller's HEAD and record the checkout in the task record; repeating it reuses the checkout that
 already sits on that branch. The worker then opens in its own app space, the same window the app's
-worktree button makes. `close` ends it: the space closes and the checkout is removed, the branch
+worktree button makes. `retire` ends it: the space closes and the checkout is removed, the branch
 survives, and a dirty checkout is refused naming the files. A **one-shot closes only its space** —
 the checkout stays, because merging is the master's decision. Closing a space is the one thing that
 needs `herdr-app`, and it is best effort: an unreachable window leaves an empty space, never lost work. `cwd` is the other way round: a checkout the caller already has stays the caller's
@@ -97,9 +97,9 @@ to remove.
 A role's `lifecycle` decides how long its worker lives — `one-shot` reports once and exits,
 `persistent` (the default) stays until the master closes it — and the spawn acknowledgement says
 which one was launched. A role that declares `lifecycle: "one-shot"` is reclaimed once its verdict is consumed,
-and leaves `list` with it: a one-shot is spent when its result arrives. `close` is the same decision
+and leaves `list` with it: a one-shot is spent when its result arrives. `retire` is the same decision
 for a persistent worker — after it, the worker, its pane and its process are gone, it leaves `list`
-and cannot be resumed. Persistent workers are the master's to close when their work is done.
+and cannot be resumed. Persistent workers are the master's to retire when their work is done.
 
 ### `bg_job`
 
@@ -207,7 +207,7 @@ agent dir at `<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, keyed by the r
 worktree, and the repository itself never gains a `.piher/` directory from delegation — this
 session's settlement ledger beside it, and this session's view. Liveness is observed, never
 stored: `list` shows `running`, `idle`, `no report` or `no pane` from live probes, not from a
-saved status. `close` is final for every session, so further work always starts a new
+saved status. `retire` is final for every session, so further work always starts a new
 subagent. Outside a git repository each directory keeps its own keyed directory under the
 agent dir, so delegation stays durable there too. (`PIHER_TASKS_DIR` overrides the directory.)
 

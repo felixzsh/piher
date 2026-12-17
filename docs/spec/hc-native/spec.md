@@ -102,7 +102,7 @@ task's state comes from.
   `pi.sendUserMessage(text, {deliverAs})`. `terminal.send` alone is not the steering channel: it pastes
   into the TUI, and the semantics belong to pi's input handling. (Measured: `send --if idle` refuses with
   `status_mismatch` when the worker is working; `--if working` accepts.)
-- **S16.** `interrupt`, `close`, `resume`, `list`, `output`, every refusal and its text are
+- **S16.** `interrupt`, `retire`, `resume`, `list`, `output`, every refusal and its text are
   unchanged; `docs/spec/contracts.md` is the contract. `output` stays screen-based because
   `terminal.read` takes only `caller`, `lines`, `terminal` (no cursor), so its deltas remain — but they
   never feed a decision (S5).

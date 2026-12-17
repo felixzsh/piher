@@ -1,4 +1,4 @@
-/** S71: a spawn may ask for its own checkout, `close` returns what piher created, and `resume` decides
+/** S71: a spawn may ask for its own checkout, `retire` returns what piher created, and `resume` decides
  *  by existence. The git side runs against a real repository, so a branch or a dirty file is observed
  *  rather than modelled. */
 import { test } from 'node:test';
@@ -315,7 +315,7 @@ async function withHarness(fn: (h: WtHarness) => Promise<void>): Promise<void> {
       },
     },
     client: {
-      // The harness panes report an idle agent — a close must see a finished turn rather than a
+      // The harness panes report an idle agent — a retire must see a finished turn rather than a
       // silent one — and the session their own Herdr extension reports (spec S18).
       getTerminal: async (id: string) => terminalInfo({
         id,
@@ -387,7 +387,7 @@ test('spawn worktree: one name makes the checkout, and says where it is', async 
     const result = await runSubagent(h.pi, { description: 'probe run', prompt: PROMPT, worktree: 'probe' }, h.repo);
     const text = result.content[0]!.text;
     const path = checkoutPath(h, 'probe');
-    assert.match(text, /^started subagent [a-z0-9-]+@p2 \(task [0-9a-f-]+, persistent — stays until you close it\) in worktree /);
+    assert.match(text, /^started subagent [a-z0-9-]+@p2 \(task [0-9a-f-]+, persistent — stays until you retire it\) in worktree /);
     assert.ok(text.includes(path), `the reply names the checkout: ${text}`);
     assert.match(text, /branch probe, created the worktree; open it with the app's Open worktree/);
     assert.equal(result.details?.worktree !== undefined, true, 'the answer carries the record');
@@ -413,7 +413,7 @@ test('spawn worktree: one name makes the checkout, and says where it is', async 
     assert.equal(h.labels[1]!['herdr.tab'], 'wtTab', "the second worker joins the first one's tab");
     h.listed.length = 0;
 
-    // The task record names the checkout `resume` and `close` depend on.
+    // The task record names the checkout `resume` and `retire` depend on.
     const spawnTaskId = result.details?.taskId as string;
     await waitFor(() => taskRows(h.repo).some((r) => r.taskId === spawnTaskId));
     const forPath = taskRows(h.repo).filter((r) => r.worktree?.path === path);
@@ -444,7 +444,7 @@ test('spawn worktree: cwd together with worktree is refused, naming which one to
   });
 });
 
-test('close: the worktree goes, the branch survives; a dirty checkout is refused', async () => {
+test('retire: the worktree goes, the branch survives; a dirty checkout is refused', async () => {
   await withHarness(async (h) => {
     const spawn = await runSubagent(h.pi, { description: 'probe run', prompt: PROMPT, worktree: 'probe' }, h.repo);
     const paneId = spawn.details?.paneId as string;
@@ -453,28 +453,28 @@ test('close: the worktree goes, the branch survives; a dirty checkout is refused
     await h.settle(paneId, spawn.details?.taskId as string, 'REPORT: done');
 
     writeFileSync(join(path, 'uncommitted.txt'), 'x\n');
-    const refused = await runSubagentRejects(h.pi, { action: 'close', agentId: paneId }, h.repo);
+    const refused = await runSubagentRejects(h.pi, { action: 'retire', agentId: paneId }, h.repo);
     assert.match(refused, /uncommitted\.txt/);
     assert.match(refused, /branch probe survives/);
     assert.ok(existsSync(path), 'a refusal leaves the worktree alone');
 
     rmSync(join(path, 'uncommitted.txt'));
-    const closed = (await runSubagent(h.pi, { action: 'close', agentId: paneId }, h.repo)).content[0]!.text;
-    assert.deepEqual(h.spaces.closed, [checkoutSpaceId(path)], 'the master\'s close ends the window too');
-    assert.match(closed, /worktree .*probe removed/);
-    assert.match(closed, /branch probe survives/);
+    const retired = (await runSubagent(h.pi, { action: 'retire', agentId: paneId }, h.repo)).content[0]!.text;
+    assert.deepEqual(h.spaces.closed, [checkoutSpaceId(path)], 'the master\'s retire ends the window too');
+    assert.match(retired, /worktree .*probe removed/);
+    assert.match(retired, /branch probe survives/);
     assert.equal(existsSync(path), false);
-    assert.ok(branches(h.repo).includes('probe'), 'close never deletes the branch');
+    assert.ok(branches(h.repo).includes('probe'), 'retire never deletes the branch');
     assert.ok(h.retired.includes(paneId), 'the pane is retired');
 
-    // Close is final: resume is refused for what the master already decided, checkout or not.
+    // Retire is final: resume is refused for what the master already decided, checkout or not.
     const resumed = await runSubagentRejects(h.pi, { action: 'resume', taskId: spawn.details?.taskId as string }, h.repo);
-    assert.match(resumed, /closed by the master/);
-    assert.match(resumed, /close is final/);
+    assert.match(resumed, /retired by the master/);
+    assert.match(resumed, /retire is final/);
   });
 });
 
-test('resume: unfinished work revives; a closed worker is final', async () => {
+test('resume: unfinished work revives; a retired worker is final', async () => {
   await withHarness(async (h) => {
     const spawn = await runSubagent(h.pi, { description: 'plain run', prompt: PROMPT, cwd: h.repo }, h.repo);
     const paneId = spawn.details?.paneId as string;
@@ -486,16 +486,16 @@ test('resume: unfinished work revives; a closed worker is final', async () => {
     assert.match(resumed.content[0]!.text, /resumed subagent/);
     assert.notEqual(resumed.details?.paneId, paneId, 'a fresh pane holds the revived session');
 
-    // Closing is the master's final word: no revival, no follow-up. Close only reclaims a worker
+    // Retiring is the master's final word: no revival, no follow-up. Retire only reclaims a worker
     // that already finished, so the revived one reports first.
     const revivedPane = resumed.details?.paneId as string;
     await waitFor(() => h.port.current !== null);
-    await runSubagent(h.pi, { action: 'close', agentId: revivedPane }, h.repo);
+    await runSubagent(h.pi, { action: 'retire', agentId: revivedPane }, h.repo);
     const refusedResume = await runSubagentRejects(h.pi, { action: 'resume', taskId }, h.repo);
-    assert.match(refusedResume, /closed by the master/);
-    assert.match(refusedResume, /close is final/);
+    assert.match(refusedResume, /retired by the master/);
+    assert.match(refusedResume, /retire is final/);
     const refusedSend = await runSubagentRejects(h.pi, { action: 'send', agentId: revivedPane, message: 'more' }, h.repo);
-    assert.match(refusedSend, /closed by the master/);
+    assert.match(refusedSend, /retired by the master/);
   });
 });
 
@@ -518,7 +518,7 @@ test('one-shot: its settlement closes the space and keeps the checkout for the m
     assert.ok(existsSync(path), 'a one-shot keeps its checkout for review');
     assert.ok(branches(h.repo).includes('shot'), 'the branch survives');
 
-    // The reclaim records the checkout it left behind, so a later close or resume reads the truth.
+    // The reclaim records the checkout it left behind, so a later retire or resume reads the truth.
     const sweptTaskId = spawn.details?.taskId as string;
     await waitFor(() => taskRows(h.repo).some((r) => r.taskId === sweptTaskId && r.consumed));
     const reclaimed = taskRows(h.repo).find((r) => r.taskId === sweptTaskId)!;

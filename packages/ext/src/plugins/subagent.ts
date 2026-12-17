@@ -34,7 +34,7 @@ import {
   describeTaskState,
   isActionable,
   type TaskStateText,
-  isClosed,
+  isRetired,
   isSpent,
   subtreeCountsOf,
   taskForPane,
@@ -158,7 +158,7 @@ export interface SubagentDeps {
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
 const SUBAGENT_DESCRIPTION = [
   'Delegate to a subagent: a separate pi session in its own herdr pane (own context — it does NOT see this conversation; a human can talk to it there).',
-  'Actions (default spawn): spawn | send | output | list | interrupt | resume | suspend | close | help.',
+  'Actions (default spawn): spawn | send | output | list | interrupt | resume | suspend | retire | help.',
   'spawn: `prompt` is the COMPLETE task — it is all the worker gets; `description` labels the pane. Up to 4 run in parallel, placed by `cwd` or `worktree` (a name piher creates, with its branch).',
   'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep/poll. Wake at the last blocking settlement; `blocking:false` stores silently unless it blocks/fails.',
   'spawn: a new task from `prompt`, or from the brief already stored for `taskId` — the recovery when a spawn never got going, so the master never retypes a long brief. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId, continuing its session. list: yours plus other sessions\' live ones, marked.',
@@ -173,21 +173,21 @@ const SUBAGENT_MANUAL = [
   '',
   'role + allowed_tools — the list below: workspace `.piher/agents/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
   '',
-  'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
+  'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and retire write it.',
   '',
-  'list — every actionable task: `<slug>@<paneId> [<state> <age>] (<kind> · <lifecycle>) <description>`. States: `running`, `idle`, `no report`, `no pane`; age is how long the state has held. Another session\'s live task is marked `[otra sesión]`; grandchildren list under their own parent; gone panes and closed or spent rows never print.',
+  'list — every actionable task: `<slug>@<paneId> [<state> <age>] (<kind> · <lifecycle>) <description>`. States: `running`, `idle`, `no report`, `no pane`; age is how long the state has held. Another session\'s live task is marked `[otra sesión]`; grandchildren list under their own parent; gone panes and retired or spent rows never print.',
   '',
   'output — `agentId`; state plus finalized report or latest lines (`max_chars`; whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
   '',
-  'send — `agentId` + `message`: steered into a working worker at its next tool gap. A task whose pane is gone revives first, then takes the text. A closed or spent task is refused; `Message sent` means it was applied.',
+  'send — `agentId` + `message`: steered into a working worker at its next tool gap. A task whose pane is gone revives first, then takes the text. A retired or spent task is refused; `Message sent` means it was applied.',
   '',
-  'close — `agentId`; reclaims a finished worker: pane and tab go, the record keeps the decision, close is final. A turn in flight is refused — interrupt first. One-shots reclaim automatically; a `worktree` checkout goes too (dirty refused, branch survives). Another session\'s task closes the same way.',
+  'retire — `agentId`; reclaims a finished worker: pane and tab go, the record keeps the decision, retire is final. A turn in flight is refused — interrupt first. One-shots reclaim automatically; a `worktree` checkout goes too (dirty refused, branch survives). Another session\'s task retires the same way.',
   '',
   'suspend — `agentId`; closes only the pane and process of an idle persistent worker (report consumed, no turn in flight, no live descendants), freeing RAM while keeping the task and session; `resume` or `send` brings it back.',
   '',
   'spawn — `prompt` + `description`, `cwd` or `worktree`, `role`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, role and checkout as that task, as a new task — what a spawn that failed to get going needs.',
   '',
-  'resume — `taskId`; the inverse of suspend: revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Closed tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
+  'resume — `taskId`; the inverse of suspend: revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Retired tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
 ].join('\n');
 
 const SUBAGENT_CONCURRENCY = 4;
@@ -327,7 +327,7 @@ function unreadCommandText(paneId: string, taskId: string, command: string, budg
   return `Error: subagent pane ${paneId} is ${state} and its message channel did not confirm the write `
     + `(${command} was not read within ${budgetMs} ms): the worker's extension host is not up yet; or `
     + 'it read the command and could not clear it; or its document watch is reconnecting and will read '
-    + `it within seconds. ${tail} action "close" retires the row ${taskId}.`;
+    + `it within seconds. ${tail} action "retire" ends the row ${taskId}.`;
 }
 
 /** The `resume` refusal for a task with no session anywhere: it names the three places the session
@@ -527,8 +527,8 @@ export default function subagentPlugin(ctx: Context): void {
 
   /**
    * S15: every child this session delegated, for its own settlement's accounting — the same set
-   * before and after a restart. Memory holds the live rows; a row this process closed, and every
-   * row of a previous run, lives only as a record (a restore deliberately drops closed rows), so
+   * before and after a restart. Memory holds the live rows; a row this process retired, and every
+   * row of a previous run, lives only as a record (a restore deliberately drops retired rows), so
    * reading the board alone would make one level report 2 children before a restart and 1 after it.
    * The view names the ids this session delegated, which also keeps another session's rows out of
    * the count: they live in the same directory, one tasks directory per repository (S16).
@@ -544,18 +544,18 @@ export default function subagentPlugin(ctx: Context): void {
     return rows;
   }
 
-  /** Write the close decision onto the freshest record: the rename is atomic against a torn
+  /** Write the retire decision onto the freshest record: the rename is atomic against a torn
    *  file, not against a lost field, so a concurrent report delivery from the owning session
    *  is merged in, never dropped by flushing a snapshot read earlier in the call. */
-  function writeCloseRecord(cwd: string, entry: TaskEntry): void {
+  function writeRetireRecord(cwd: string, entry: TaskEntry): void {
     const at = Date.now();
-    entry.closedAt = at;
+    entry.retiredAt = at;
     const fresh = readTaskRecord(cwd, entry.taskId);
     if (!fresh) {
       writeTaskRecord(cwd, entry);
       return;
     }
-    fresh.closedAt = at;
+    fresh.retiredAt = at;
     writeTaskRecord(cwd, fresh);
     // Keep memory truthful: the record may carry a delivery this session had not seen.
     if (fresh.gen.consumedAt !== null) entry.gen.consumedAt = fresh.gen.consumedAt;
@@ -564,12 +564,12 @@ export default function subagentPlugin(ctx: Context): void {
   }
 
   /** The disk is the authority (S24): adopt durable decisions another session may have written
-   *  since this row was read. Facts only move toward final — closedAt, consumedAt and the
+   *  since this row was read. Facts only move toward final — retiredAt, consumedAt and the
    *  delivered fingerprint are set, never cleared — so a refresh can never revive a task. */
   function refreshFromRecord(entry: TaskEntry): void {
     const row = readTaskRecord(entry.cwd, entry.taskId);
     if (!row) return;
-    if (row.closedAt !== null) entry.closedAt = row.closedAt;
+    if (row.retiredAt !== null) entry.retiredAt = row.retiredAt;
     if (row.gen.consumedAt !== null) entry.gen.consumedAt = row.gen.consumedAt;
     if (row.gen.reportDelivered !== null) entry.gen.reportDelivered = row.gen.reportDelivered;
     adoptSettlementFacts(entry, row);
@@ -638,7 +638,7 @@ export default function subagentPlugin(ctx: Context): void {
    *  under the survivor takes its tab away while the worker keeps running in it. */
   function checkoutInUseByAnother(entry: TaskEntry, path: string): boolean {
     for (const other of tasks.values()) {
-      if (other === entry || isClosed(other)) continue;
+      if (other === entry || isRetired(other)) continue;
       if (other.worktree?.path === path) return true;
     }
     return false;
@@ -825,7 +825,7 @@ export default function subagentPlugin(ctx: Context): void {
 
   /** Restored rows still awaiting a report whose pane the core does not list are `no pane` work:
    *  mark them dead before any replay verdict is measured, so they cannot hold the wake frontier as
-   *  phantom blocking workers. They stay actionable for `resume`/`close`. */
+   *  phantom blocking workers. They stay actionable for `resume`/`retire`. */
   function noteGoneRestoredPanes(liveTerminalIds: ReadonlySet<string>): void {
     for (const entry of tasks.values()) {
       if (!isActionable(entry) || entry.gen.consumedAt !== null || pollers.has(entry.gen.paneId)) continue;
@@ -836,7 +836,7 @@ export default function subagentPlugin(ctx: Context): void {
   }
 
   /** Re-arm settlement watches after a restart: only rows still awaiting a report whose pane core
-   *  still lists. A delivered report needs no watch; a closed task is final; a gone pane is
+   *  still lists. A delivered report needs no watch; a retired task is final; a gone pane is
    *  `resume` work, not a re-arm, observed dead so it never holds the wake frontier. The liveness
    *  lookup decides — never a stored status. */
   async function recoverRunningPollers(
@@ -961,7 +961,7 @@ export default function subagentPlugin(ctx: Context): void {
     const paneId = [...panes.keys()].find((id) => errText.includes(id));
     if (!paneId) return;
     const entry = taskForPane(tasks, panes, paneId);
-    if (!entry || isClosed(entry) || isSpent(entry)) return;
+    if (!entry || isRetired(entry) || isSpent(entry)) return;
     const probe = await probeAlive(paneId, entry.cwd);
     if (!isAlive(probe, Date.now())) return; // keep the original error only when the agent is truly dead
     // Move a live agent to the poller so its eventual result replaces the false error.
@@ -980,16 +980,16 @@ export default function subagentPlugin(ctx: Context): void {
     if (tasks.get(entry.taskId) !== entry) {
       throw new ToolError(
         `Error: task ${entry.taskId} belongs to another session; only its own session can revive `
-        + 'it — close it with action "close" if its work is over.',
+        + 'it — retire it with action "retire" if its work is over.',
       );
     }
     const latest: TaskRow = readTaskRecord(entry.cwd, entry.taskId) ?? entry;
-    // S9: close is final for every session, and the disk is the authority. A closed (or spent)
+    // S9: retire is final for every session, and the disk is the authority. A retired (or spent)
     // task never grows a new generation — otherwise a live pane would sit behind a record that
-    // still says closed, and the revive would carry the stale `closedAt` into the new record.
+    // still says retired, and the revive would carry the stale `retiredAt` into the new record.
     const verdict = spentText(latest);
     if (verdict !== null) throw new ToolError(verdict);
-    // S71: resume decides by existence, never by a flag — the same refusal whether `close`, a
+    // S71: resume decides by existence, never by a flag — the same refusal whether `retire`, a
     // one-shot settlement or a human removed the checkout.
     if (!existsSync(entry.cwd)) {
       throw new ToolError(missingCheckoutText({
@@ -1099,7 +1099,7 @@ export default function subagentPlugin(ctx: Context): void {
     // A revived row is reclaimed at settlement too when its role still declares one-shot (S54).
     entry.lifecycle = lifecycle;
     // A task outlives its pane: the pane index moves to the new generation, and the dead id must
-    // go, or a later zombie sweep closes the live row.
+    // go, or a later zombie sweep retires the live row.
     if (previousPaneId !== entry.gen.paneId) panes.delete(previousPaneId);
     suspendedPanes.delete(previousPaneId);
     panes.set(entry.gen.paneId, entry.taskId);
@@ -1122,12 +1122,12 @@ export default function subagentPlugin(ctx: Context): void {
     return { ...row, gen: { ...row.gen }, ...worktree };
   }
 
-  /** Ownership refusal: the row belongs to another session, so this one may only close it (S24).
-   *  Close and interrupt never reach here; send, retry and resume do. */
+  /** Ownership refusal: the row belongs to another session, so this one may only retire it (S24).
+   *  Retire and interrupt never reach here; send, retry and resume do. */
   function foreignRefusal(taskId: string, action: string): string {
     return `Error: task ${taskId} belongs to another session (list marks it [otra sesión]); `
-      + `action "${action}" only runs where the task lives. Close it with action "close" `
-      + 'if its work is over — close is final for every session.';
+      + `action "${action}" only runs where the task lives. Retire it with action "retire" `
+      + 'if its work is over — retire is final for every session.';
   }
 
   /** Resolve every id `list` prints (S17): this session's rows first, then the repository records
@@ -1195,14 +1195,14 @@ export default function subagentPlugin(ctx: Context): void {
   }
 
   /**
-   * `close` is the master's final word on a worker and a one-shot spends itself when its result is
+   * `retire` is the master's final word on a worker and a one-shot spends itself when its result is
    * consumed: neither may be revived. Resume exists for work that was left unfinished.
    */
   /** Refusal verdict from the durable facts alone (S12): a synthesized memory status never
-   *  authorizes it, so a closed record answers final whatever the caller resolved. */
+   *  authorizes it, so a retired record answers final whatever the caller resolved. */
   function spentText(row: TaskRow): string | null {
-    if (isClosed(row)) {
-      return `Error: task ${row.taskId} was closed by the master; close is final, so there is nothing to resume or send to. Start a new subagent for further work.`;
+    if (isRetired(row)) {
+      return `Error: task ${row.taskId} was retired by the master; retire is final, so there is nothing to resume or send to. Start a new subagent for further work.`;
     }
     if (isSpent(row)) {
       return `Error: task ${row.taskId} was a one-shot and already delivered its verdict; there is nothing to resume. Spawn a new one-shot for new work.`;
@@ -1224,9 +1224,9 @@ export default function subagentPlugin(ctx: Context): void {
   }
 
   /** Bring back a worker whose pane is gone (a person closed it, the core restarted, or the
-   *  process died) but whose task was never closed. A vanished pane and a closed task are
+   *  process died) but whose task was never retired. A vanished pane and a retired task are
    *  different states: the former is unfinished work, the latter is final. The probe decides;
-   *  a closed or spent task never reaches here (`send` refuses it first, `reviveEntry` guards). */
+   *  a retired or spent task never reaches here (`send` refuses it first, `reviveEntry` guards). */
   async function ensureLive(entry: TaskEntry): Promise<boolean> {
     let alive = false;
     try {
@@ -1245,7 +1245,7 @@ export default function subagentPlugin(ctx: Context): void {
       throw new ToolError(
         `Error: task ${entry.taskId} started ${Math.round(ageMs / 1000)}s ago and has not reported yet — `
         + `that is inside its ${Math.round(budget / 1000)}s boot budget, so its pane is coming up, not `
-        + 'gone. Use action "output" to read it, or action "close" to retire the task: a revive now '
+        + 'gone. Use action "output" to read it, or action "retire" to end the task: a revive now '
         + 'would put a second pi on the same session.',
       );
     }
@@ -1321,9 +1321,9 @@ export default function subagentPlugin(ctx: Context): void {
     const taskId = resolution.taskId;
     const latest = readTaskRecord(cwd, taskId);
     if (!latest) return toolError(`Error: no history for task "${taskId}" in this repository's tasks (${dir}).`);
-    // Resume needs an unresolved task: a closed one is final, a spent one-shot has no session
+    // Resume needs an unresolved task: a retired one is final, a spent one-shot has no session
     // left. The verdict derives from the record's durable facts, never from a synthesized status —
-    // a record closed before its report was consumed still says closed (S9).
+    // a record retired before its report was consumed still says retired (S9).
     {
       const verdict = spentText(latest);
       if (verdict !== null) return toolError(verdict);
@@ -1473,10 +1473,10 @@ export default function subagentPlugin(ctx: Context): void {
    */
   async function executeSubagentSend(params: ToolParams, toolCtx: unknown, signal?: AbortSignal) {
     const { entry, foreign } = targetOf(params, toolCtx);
-    // A closed worker or a spent one-shot is not a conversation partner any more.
+    // A retired worker or a spent one-shot is not a conversation partner any more.
     const spent = spentText(entry);
     if (spent !== null) return toolError(spent);
-    // Another session's live task resolves so it can be closed, not steered: steering would
+    // Another session's live task resolves so it can be retired, not steered: steering would
     // write a generation this session does not own (S7).
     if (foreign) return toolError(foreignRefusal(entry.taskId, 'send'));
     if (!client.available) return toolError(`subagent: ${CORE_REQUIRED}`);
@@ -1551,9 +1551,9 @@ export default function subagentPlugin(ctx: Context): void {
         + 'task, and a prompt would contradict it.',
       );
     }
-    // A finished row (closed, or a spent one-shot) has no work in flight to duplicate, whatever a
+    // A finished row (retired, or a spent one-shot) has no work in flight to duplicate, whatever a
     // stale observation still says about its pane.
-    const finished = entry.closedAt !== null || spentText(entry) !== null;
+    const finished = entry.retiredAt !== null || spentText(entry) !== null;
     // A worker in a turn is doing the task: a second one on the same brief would duplicate it. Only an
     // observation counts — a task with none is "no evidence yet", which is exactly the shape of a
     // spawn that never got going, and refusing that would refuse the case this call exists for.
@@ -1564,9 +1564,9 @@ export default function subagentPlugin(ctx: Context): void {
         + 'it. Use action "send" to correct it, or action "interrupt" and then spawn with this taskId.',
       );
     }
-    // Steering another session's live conversation is S7's refusal. A closed or spent foreign row has
+    // Steering another session's live conversation is S7's refusal. A retired or spent foreign row has
     // nothing to steer — the relaunch is this session's own new task, with its own id and record — so
-    // it stays allowed, which is what S2 says a closed row does.
+    // it stays allowed, which is what S2 says a retired row does.
     if (foreign && !finished) throw new ToolError(foreignRefusal(entry.taskId, 'spawn'));
     const brief = readTaskPrompt(entry.taskId);
     if (brief === null) {
@@ -1591,22 +1591,22 @@ export default function subagentPlugin(ctx: Context): void {
 
   async function executeSubagentInterrupt(params: ToolParams, toolCtx: unknown) {
     const { entry } = targetOf(params, toolCtx);
-    // Interrupt stops the current turn and nothing else. A closed task is final; otherwise the
-    // probe decides — a worker with no turn in flight has nothing to stop, and naming `close`
+    // Interrupt stops the current turn and nothing else. A retired task is final; otherwise the
+    // probe decides — a worker with no turn in flight has nothing to stop, and naming `retire`
     // points at the natural next step instead of a wait. A probe that fails never refuses: the core
     // call below is the honest test.
-    // No ownership refusal here: `close` refuses a worker with a turn in flight and points at
+    // No ownership refusal here: `retire` refuses a worker with a turn in flight and points at
     // `interrupt`, so refusing `interrupt` across sessions would make another session's stuck
     // worker impossible to end. Interrupting writes no document and adopts nothing.
     // Nor is `isSpent` consulted (`isSpent` means the master already holds this task's report, not
     // that the worker has no turn): a person may type into a persistent worker's attachable pane
     // after its report was consumed (S21), and that turn is exactly what someone wants stopped. The
     // probe below decides whether there is a turn, and it is the only fact this action needs.
-    if (isClosed(entry)) {
+    if (isRetired(entry)) {
       return toolError(
-        `Error: subagent ${taskRef(entry.gen)} is closed — its pane and tab are gone, so there is `
+        `Error: subagent ${taskRef(entry.gen)} is retired — its pane and tab are gone, so there is `
         + 'no turn to interrupt. '
-        + `Close is final for task ${entry.taskId} — start a new subagent for further work.`,
+        + `Retire is final for task ${entry.taskId} — start a new subagent for further work.`,
       );
     }
     // Nothing left in piher can stop a turn without the core: the interrupt IS a core call now.
@@ -1635,7 +1635,7 @@ export default function subagentPlugin(ctx: Context): void {
       return toolError(
         `Error: subagent ${taskRef(entry.gen)} has no running turn (${observed}) — interrupt stops `
         + `the current turn only, and there is nothing to stop.${subtree.text} `
-        + 'Close it with action "close" if its work is accepted, send it a follow-up '
+        + 'Retire it with action "retire" if its work is accepted, send it a follow-up '
         + 'with action "send" if its pane is still listed, or revive it with action "resume" '
         + `and taskId ${entry.taskId}.`,
       );
@@ -1675,7 +1675,7 @@ export default function subagentPlugin(ctx: Context): void {
 
   /**
    * S17: stop every turn below one task, and say what was reached. Panes and transcripts stay —
-   * interrupt is not cancel — and the enumeration is the one `close` reaps with, so the two actions
+   * interrupt is not cancel — and the enumeration is the one `retire` reaps with, so the two actions
    * can never disagree about what "its subtree" means. `text` is the sentence to append, empty when
    * there is nothing below the row.
    */  async function interruptBelow(
@@ -1701,9 +1701,9 @@ export default function subagentPlugin(ctx: Context): void {
   async function executeSubagentSuspend(params: ToolParams, toolCtx: unknown) {
     const { entry, foreign } = targetOf(params, toolCtx);
     if (foreign) return toolError(foreignRefusal(entry.taskId, 'suspend'));
-    if (isClosed(entry)) {
+    if (isRetired(entry)) {
       return toolError(
-        `Error: subagent ${taskRef(entry.gen)} is closed — close is final, so there is nothing to suspend. `
+        `Error: subagent ${taskRef(entry.gen)} is retired — retire is final, so there is nothing to suspend. `
         + 'Start a new subagent for further work.',
       );
     }
@@ -1774,7 +1774,7 @@ export default function subagentPlugin(ctx: Context): void {
       return toolError(
         `Error: subagent ${taskRef(entry.gen)} has ${below.length} live descendant`
         + `${below.length === 1 ? '' : 's'} (${below.map((t) => t.id).join(', ')}) — suspending its pane `
-        + 'would take them down with it. Wait for them to settle or close them first.',
+        + 'would take them down with it. Wait for them to settle or retire them first.',
       );
     }
     const paneId = entry.gen.paneId;
@@ -1798,21 +1798,21 @@ export default function subagentPlugin(ctx: Context): void {
     };
   }
 
-  /** S53: reclaim a worker that already finished. `close` is not `cancel`: a worker that is still
+  /** S53: reclaim a worker that already finished. `retire` is not `cancel`: a worker that is still
    *  running is refused with a pointer at `interrupt`, because a task must not vanish without a report. */
-  async function executeSubagentClose(params: ToolParams, toolCtx: unknown) {
+  async function executeSubagentRetire(params: ToolParams, toolCtx: unknown) {
     const { entry } = targetOf(params, toolCtx);
-    if (isClosed(entry)) {
-      // Memory can be closed while the record still holds no such decision (a close that happened
+    if (isRetired(entry)) {
+      // Memory can be retired while the record still holds no such decision (a retire that happened
       // elsewhere, or a sweep). Record the decision here too, so the record says who ended it
       // instead of trailing off at `consumed`.
       const latest = readTaskRecord(entry.cwd, entry.taskId);
-      if (!latest || !isClosed(latest)) writeCloseRecord(entry.cwd, entry);
-      const finality = `Error: task ${entry.taskId} was closed by the master; close is final, `
+      if (!latest || !isRetired(latest)) writeRetireRecord(entry.cwd, entry);
+      const finality = `Error: task ${entry.taskId} was retired by the master; retire is final, `
         + 'so there is nothing to resume or send to. Start a new subagent for further work.';
       return {
         content: [{ type: 'text', text: finality }],
-        details: { paneId: entry.gen.paneId, taskId: entry.taskId, alreadyClosed: true },
+        details: { paneId: entry.gen.paneId, taskId: entry.taskId, alreadyRetired: true },
       };
     }
     // S14: a task must not disappear while someone could still report it. The probe decides for
@@ -1833,15 +1833,15 @@ export default function subagentPlugin(ctx: Context): void {
     }
     if (live && !finished) {
       return toolError(
-        `Error: subagent ${taskRef(entry.gen)} is still running — close only reclaims `
+        `Error: subagent ${taskRef(entry.gen)} is still running — retire only reclaims `
         + 'a worker that already finished, and a task must not disappear without a report. '
         + 'Use action "interrupt" to stop its current turn (the pane and its session stay), '
-        + 'then close it once it has finished.',
+        + 'then retire it once it has finished.',
       );
     }
     // Nothing to reclaim: fall through and record the decision, so `list` stops offering it.
     if (!client.available) return toolError(`subagent: ${CORE_REQUIRED}`);
-    // S71: close is terminal for what piher created. The checkout goes first, because a dirty one is
+    // S71: retire is terminal for what piher created. The checkout goes first, because a dirty one is
     // a refusal that must leave the worker reachable. The record is resolved through the repository
     // root before the release, since the checkout it records is about to disappear.
     const toolCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
@@ -1854,13 +1854,13 @@ export default function subagentPlugin(ctx: Context): void {
       if (!released.ok) return toolError(released.text);
       checkoutLine = ` ${releasedCheckoutLine(entry.worktree, released.removed)};`;
     }
-    // S17: `close` reaches the whole subtree — the target's pane and everything below it,
+    // S17: `retire` reaches the whole subtree — the target's pane and everything below it,
     // enumerated and killed bottom-up by piher and confirmed with a fresh snapshot, because the
     // core's cascade returns only the target's terminal and its completion is not observable (the
-    // plan's U1). A worker has no descendants, so its close reads exactly as before.
+    // plan's U1). A worker has no descendants, so its retire reads exactly as before.
     const reap = await reapSubtree(client, entry.gen.paneId);
     // The record survives the pane so the decision is durable: `list` and the refusals answer from it.
-    writeCloseRecord(recordCwd, entry);
+    writeRetireRecord(recordCwd, entry);
     // S17: the answer states what the reaping READ, not what it hoped. A cascade's completion is
     // not observable from the call that causes it (the plan's U1), so the only basis for "its
     // subtree went with it" is a read of the subtree that came back empty — and when no read did,
@@ -1869,27 +1869,27 @@ export default function subagentPlugin(ctx: Context): void {
       ? ' Its subtree could not be enumerated, so what it had below it is unaccounted.'
       : reap.stillRunning.length > 0
         ? ` ${reap.stillRunning.length} worker${reap.stillRunning.length === 1 ? '' : 's'} still`
-          + ` listed below it after the close (${reap.stillRunning.join(', ')}): the close did not`
+          + ` listed below it after the retire (${reap.stillRunning.join(', ')}): the retire did not`
           + ' reach them.'
         : reap.emptiedInRead !== null
           ? reap.killed.length > 0
             ? ` Its subtree went with it: ${reap.killed.length} `
-              + `worker${reap.killed.length === 1 ? '' : 's'} closed, and read `
+              + `worker${reap.killed.length === 1 ? '' : 's'} retired, and read `
               + `${reap.emptiedInRead} of its subtree found nothing below it.`
             : ''
           : ` Its subtree is not confirmed gone: ${reap.reads} read${reap.reads === 1 ? '' : 's'}`
-            + ` of it still found workers, ${reap.killed.length} were closed, and anything below it`
-            + ' now is outside what this close could see.';
-    const doneText = `Subagent ${taskRef(entry.gen)} closed — pane and tab gone;${checkoutLine} `
-      + `close is final — start a new subagent for further work.${subtreeLine}`;
+            + ` of it still found workers, ${reap.killed.length} were retired, and anything below it`
+            + ' now is outside what this retire could see.';
+    const doneText = `Subagent ${taskRef(entry.gen)} retired — pane and tab gone;${checkoutLine} `
+      + `retire is final — start a new subagent for further work.${subtreeLine}`;
     return {
       content: [{ type: 'text', text: doneText }],
-      details: { paneId: entry.gen.paneId, taskId: entry.taskId, subtreeClosed: reap.killed },
+      details: { paneId: entry.gen.paneId, taskId: entry.taskId, subtreeRetired: reap.killed },
     };
   }
 
   /** The session's actionable tasks first, then another session's live ones, marked (S13/S23).
-   *  A closed or spent row is never printed, and a foreign record whose pane is gone is not
+   *  A retired or spent row is never printed, and a foreign record whose pane is gone is not
    *  printed at all. Every row shown is probed — the probe feeds the state text (S26).
    *
    *  S9: one directory holds every session's records, so a row outside this session's view is one
@@ -1898,7 +1898,7 @@ export default function subagentPlugin(ctx: Context): void {
    *  visible and marked as it always was. */
   async function executeSubagentList(toolCtx?: unknown) {
     const rows = [...tasks.values()];
-    // Every own row is re-read before it is shown: another session may have closed it since the
+    // Every own row is re-read before it is shown: another session may have retired it since the
     // restore, and `list` must drop it on sight, not on the next reload (S24).
     for (const row of rows) refreshFromRecord(row);
     const visible = rows.filter(isActionable);
@@ -2029,7 +2029,7 @@ export default function subagentPlugin(ctx: Context): void {
     interrupt: (params, toolCtx) => executeSubagentInterrupt(params, toolCtx),
     output: (params, toolCtx) => executeSubagentOutput(params, toolCtx, outputActionDeps),
     suspend: (params, toolCtx) => executeSubagentSuspend(params, toolCtx),
-    close: (params, toolCtx) => executeSubagentClose(params, toolCtx),
+    retire: (params, toolCtx) => executeSubagentRetire(params, toolCtx),
     help: async (_params, toolCtx) => {
       void toolCtx;
       return {
@@ -2044,7 +2044,7 @@ export default function subagentPlugin(ctx: Context): void {
     label: 'Subagent',
     // B4: the model picks tools from the system prompt's snippet/guideline surface; delegation
     // decisions are made here, so state them rather than hoping for recall.
-    promptSnippet: 'subagent: delegate a self-contained task to a pi worker pane (spawn/send/output/list/interrupt/resume/suspend/close/help).',
+    promptSnippet: 'subagent: delegate a self-contained task to a pi worker pane (spawn/send/output/list/interrupt/resume/suspend/retire/help).',
     promptGuidelines: [
       'Use subagent for self-contained work whose result is what matters: output that would flood this context, long builds/test runs, or independent parts of a bigger change that can run in parallel.',
       'The worker does not see this conversation: put paths, acceptance criteria, the test command and what to report back into the prompt.',
@@ -2060,7 +2060,7 @@ export default function subagentPlugin(ctx: Context): void {
         Type.Literal('interrupt'),
         Type.Literal('output'),
         Type.Literal('suspend'),
-        Type.Literal('close'),
+        Type.Literal('retire'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
       description: Type.Optional(Type.String({ description: '[spawn] Pane label' })),
@@ -2072,7 +2072,7 @@ export default function subagentPlugin(ctx: Context): void {
       blocking: Type.Optional(Type.Boolean({ description: '[spawn] Whether you need this reply to advance (default true). false = background work: its settlement is stored silently without waking you, and joins your next turn; you are woken only if it blocks or fails, or when it is the last thing still running' })),
       allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the role baseline' })),
       taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, role and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
-      agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|suspend|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),
+      agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|suspend|retire] Slug, pane id, or slug@paneId as printed by spawn/list' })),
       message: Type.Optional(Type.String({ description: '[send] Follow-up message' })),
       max_chars: Type.Optional(Type.Integer({ description: '[output] Output cap (default 6000, 100-16000)' })),
       full: Type.Optional(Type.Boolean({ description: '[output] Return the whole pane buffer instead of the latest lines (default false)' })),

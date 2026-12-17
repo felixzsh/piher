@@ -55,13 +55,13 @@ test('restoreTasks: a cross-repo lead record is found through the spawn index', 
   }
 });
 
-test('restoreTasks: a closed cross-repo record is not resurrected', () => {
+test('restoreTasks: a retired cross-repo record is not resurrected', () => {
   const master = repoDir();
   const childRepo = repoDir();
   const file = sessionFile();
   try {
     const row = taskRow({
-      taskId: 'lead-2', kind: 'lead', cwd: childRepo, paneId: 't98', closedAt: 123,
+      taskId: 'lead-2', kind: 'lead', cwd: childRepo, paneId: 't98', retiredAt: 123,
     });
     assert.equal(writeTaskRecord(childRepo, row), true);
     recordSpawn(master, 'lead-2', {
@@ -70,14 +70,14 @@ test('restoreTasks: a closed cross-repo record is not resurrected', () => {
     assert.equal(writeTaskView(file, ['lead-2']), true);
     const host = board(master, file);
     restoreTasks(host);
-    assert.equal(host.tasks.has('lead-2'), false, 'close is final across sessions');
+    assert.equal(host.tasks.has('lead-2'), false, 'retire is final across sessions');
   } finally {
     rmSync(master, { recursive: true, force: true });
     rmSync(childRepo, { recursive: true, force: true });
   }
 });
 
-test('existingLeadOwner: board first, then the spawn index; closed rows never own', () => {
+test('existingLeadOwner: board first, then the spawn index; retired rows never own', () => {
   const master = repoDir();
   const childRepo = repoDir();
   try {
@@ -92,16 +92,16 @@ test('existingLeadOwner: board first, then the spawn index; closed rows never ow
     assert.equal(existingLeadOwner(board, master, master), null, 'another checkout has no owner');
     board.set('lead-3', row);
     assert.equal(existingLeadOwner(board, master, childRepo)?.taskId, 'lead-3');
-    const closed = taskRow({
-      taskId: 'lead-4', kind: 'lead', cwd: childRepo, paneId: 't95', closedAt: 5,
+    const retired = taskRow({
+      taskId: 'lead-4', kind: 'lead', cwd: childRepo, paneId: 't95', retiredAt: 5,
     });
-    assert.equal(writeTaskRecord(childRepo, closed), true);
+    assert.equal(writeTaskRecord(childRepo, retired), true);
     recordSpawn(master, 'lead-4', {
       master, cwd: childRepo, paneId: 't95', description: 'lead', at: 2_000,
     });
     board.delete('lead-3');
     assert.equal(existingLeadOwner(board, master, childRepo)?.taskId, 'lead-3',
-      'the closed record does not shadow the live one');
+      'the retired record does not shadow the live one');
   } finally {
     rmSync(master, { recursive: true, force: true });
     rmSync(childRepo, { recursive: true, force: true });

@@ -7,7 +7,7 @@
 import { Context } from '@deepseek-ai/cordis';
 import type { CoreClientLike, CoreStatus, TerminalInfo } from './core-client.ts';
 import {
-  applyReportedSessionFile, isClosed, isSpent, taskForPane, type TaskEntry, type TaskObservation,
+  applyReportedSessionFile, isRetired, isSpent, taskForPane, type TaskEntry, type TaskObservation,
   type SubtreeAccount,
 } from './task-row.ts';
 import { runtimePolicy, type RuntimePolicy } from './runtime-policy.ts';
@@ -162,7 +162,7 @@ export function formatWatchNotArmedNotice(input: {
   taskId: string;
   description: string;
 }): string {
-  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) is running, but its settlement watch could not be armed: no notice will arrive by itself when it settles, so this is the last automatic word about it. Watch it by hand with subagent(action: "list") and action "output" (agentId ${input.paneId}), then close it with action "close" when it is done.`;
+  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) is running, but its settlement watch could not be armed: no notice will arrive by itself when it settles, so this is the last automatic word about it. Watch it by hand with subagent(action: "list") and action "output" (agentId ${input.paneId}), then retire it with action "retire" when it is done.`;
 }
 
 export function formatPaneClosedAfterSettleNotice(input: {
@@ -171,7 +171,7 @@ export function formatPaneClosedAfterSettleNotice(input: {
   taskId: string;
   ending: TerminalEnding | null;
 }): string {
-  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) had already settled and its pane is now gone: ${formatTerminalEnding(input.ending)}. It will do no further work unless revived: action "send" or "resume" starts it again, or action "close" reclaims the task when you are done with it.`;
+  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) had already settled and its pane is now gone: ${formatTerminalEnding(input.ending)}. It will do no further work unless revived: action "send" or "resume" starts it again, or action "retire" ends the task when you are done with it.`;
 }
 
 /** The other ending of the silence budget: the core says a turn ran, and no report document reached
@@ -243,7 +243,7 @@ export function formatReplayNotice(input: {
   if (input.kind === 'pane-gone') {
     if (input.afterSettle) {
       return `${head}Its pane is gone; it had settled earlier and will do no further work unless revived. `
-        + `Action "send" or "resume" starts it again, or action "close" reclaims the task when you are done.`;
+        + `Action "send" or "resume" starts it again, or action "retire" ends the task when you are done.`;
     }
     return `${head}Its pane was gone before it settled, so it never wrote a report: read what it left `
       + `with ${read} before relying on anything it did.`;
@@ -750,7 +750,7 @@ export function createPoller(h: PollerHost): Poller {
       while (true) {
         const current = requestByPane.get(paneId) ?? armed;
         const entry = taskForPane(h.tasks, h.panes, paneId);
-        if (!entry || isClosed(entry) || isSpent(entry)) return;
+        if (!entry || isRetired(entry) || isSpent(entry)) return;
         if (armedConsumed) return;
 
         // Read the version BEFORE the state: an event landing in between still wakes the park below.
@@ -1137,8 +1137,8 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
       // A task this session never held has no accepted settlement to compare with: the ledger is the
       // only record left, which is what makes it worth keeping.
       if (!row) return -1;
-      // A closed task is final: its history is not re-announced.
-      if (isClosed(row)) return Number.POSITIVE_INFINITY;
+      // A retired task is final: its history is not re-announced.
+      if (isRetired(row)) return Number.POSITIVE_INFINITY;
       return row.gen.consumedAt ?? -1;
     },
   });
@@ -1153,7 +1153,7 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
   for (const event of plan) {
     const row = h.tasks.get(event.taskId);
     const { report, reason } = await readReplayBody(h, event);
-    // Whether the pane id still addresses this task: after a close and a reused id it addresses
+    // Whether the pane id still addresses this task: after a retire and a reused id it addresses
     // the new one, and every read call the notice prints would return that task's work instead.
     const owner = h.panes.get(event.pane);
     const paneReused = owner !== undefined && owner !== event.taskId;

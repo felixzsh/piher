@@ -2,7 +2,7 @@
  * Task rows: the one row type behind delegation state (spec S1-S12, `docs/spec/domain.md`).
  *
  * A task is one delegation unit — a spawned subagent, never a tool call (S1). Every later
- * action sends, closes, retries or resumes the same task; only the generation (pane, tab,
+ * action sends, retires, retries or resumes the same task; only the generation (pane, tab,
  * transcript) is replaced on revive (S3). The durable facts are exactly the row below (S10);
  * liveness is an observation from core and lives in memory only (S11).
  */
@@ -12,7 +12,7 @@ import type { Lifecycle } from './role-manifest.ts';
 
 /** One observation of a task's liveness, read from core when a surface needs it (S11). It feeds
  *  only the state text a surface prints; an action never reads it to decide (S26). A stale
- *  observation can mislabel a row — never revive, close or steer the wrong one. */
+ *  observation can mislabel a row — never revive, retire or steer the wrong one. */
 export interface TaskObservation {
   paneExists: boolean;
   agentStatus: string | null;
@@ -122,7 +122,7 @@ export interface TaskRow {
   worktree?: WorktreeRecord;
   createdAt: number;
   /** The master's final word (S9). */
-  closedAt: number | null;
+  retiredAt: number | null;
   gen: TaskGeneration;
 }
 
@@ -193,7 +193,7 @@ export function classifyForeignRow(
  * (N2, N3).
  *
  * A child counts as `settled` only when its own settlement arrived (`gen.outcome`), and as
- * `failed` only when it ended without one — closed before delivering anything, a failure notice,
+ * `failed` only when it ended without one — retired before delivering anything, a failure notice,
  * or a kill. A child still in flight is counted in `spawned` alone: the number never claims what
  * did not happen.
  *
@@ -204,7 +204,7 @@ export function classifyForeignRow(
  * unreadable field parses to `unaccounted` (see `foldSubtree`), never to absent.
  */
 export function subtreeCountsOf(
-  rows: ReadonlyArray<Pick<TaskRow, 'subtree' | 'closedAt' | 'gen'>>,
+  rows: ReadonlyArray<Pick<TaskRow, 'subtree' | 'retiredAt' | 'gen'>>,
 ): SubtreeCounts {
   const counts: SubtreeCounts = { spawned: 0, settled: 0, failed: 0, unaccounted: 0 };
   for (const row of rows) {
@@ -226,21 +226,21 @@ export function subtreeCountsOf(
     // `consumedAt` meant then too. It is counted as what it says it verified, not dropped from both
     // numbers and left reading as a level still in flight.
     else if (row.gen.consumedAt !== null) counts.settled += 1;
-    else if (row.closedAt !== null) counts.failed += 1;
+    else if (row.retiredAt !== null) counts.failed += 1;
   }
   return counts;
 }
 
-export function isClosed(row: Pick<TaskRow, 'closedAt'>): boolean {
-  return row.closedAt !== null;
+export function isRetired(row: Pick<TaskRow, 'retiredAt'>): boolean {
+  return row.retiredAt !== null;
 }
 
 export function isSpent(row: Pick<TaskRow, 'lifecycle' | 'gen'>): boolean {
   return row.lifecycle === 'one-shot' && row.gen.consumedAt !== null;
 }
 
-export function isActionable(row: Pick<TaskRow, 'closedAt' | 'lifecycle' | 'gen'>): boolean {
-  return !isClosed(row) && !isSpent(row);
+export function isActionable(row: Pick<TaskRow, 'retiredAt' | 'lifecycle' | 'gen'>): boolean {
+  return !isRetired(row) && !isSpent(row);
 }
 
 /* ── tolerant parsing ─────────────────────────────────────────── */
@@ -339,7 +339,9 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     ...(subtree ? { subtree } : {}),
     ...(worktree ? { worktree } : {}),
     createdAt: asTime(rec.createdAt) ?? 0,
-    closedAt: asTime(rec.closedAt),
+    // Records written before the action was named `retire` carry the old field; read it once so
+    // an existing final decision is never resurrected as actionable.
+    retiredAt: asTime(rec.retiredAt) ?? asTime(rec.closedAt),
     gen: {
       paneId: asString(gen.paneId),
       slug: asString(gen.slug),

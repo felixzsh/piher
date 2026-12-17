@@ -1,11 +1,11 @@
 /**
- * Subagent lifecycle: task restore + orphan recovery, and the explicit close/interrupt helpers.
- * Nothing here runs on a timer; a task's pane lives until its master closes it or the process ends.
+ * Subagent lifecycle: task restore + orphan recovery, and the explicit retire/interrupt helpers.
+ * Nothing here runs on a timer; a task's pane lives until its master retires it or the process ends.
  */
 import type { CoreClientLike, TerminalInfo } from './core-client.ts';
 import { sessionStatePath } from './session-state.ts';
 import {
-  isClosed, type TaskEntry, type TaskRow,
+  isRetired, type TaskEntry, type TaskRow,
 } from './task-row.ts';
 import { readSpawns, readTaskRecord, readTaskView, seedTaskView, TASK_VIEW_NAME } from './task-store.ts';
 
@@ -24,7 +24,7 @@ export async function retirePane(
 /** What one reap of a subtree established (S17). */
 export interface SubtreeReap {
   /** Descendants closed, deepest first, in the order the enumeration found them. The target's own
-   *  pane is not here: that is the close itself, and calling it a descendant would make every
+   *  pane is not here: that is the retire itself, and calling it a descendant would make every
    *  worker report a subtree of one. */
   killed: string[];
   /** Descendants a fresh listing still shows as live after the last round, whether or not this reap
@@ -44,7 +44,7 @@ export interface SubtreeReap {
 
 /** How many times the reaper re-reads the subtree before it stops closing what appears. A child
  *  spawned inside the window costs one round; three is orders of magnitude more than a live tree
- *  produces, and bounded so a pathological spawner cannot pin the close forever. Reaching the bound
+ *  produces, and bounded so a pathological spawner cannot pin the retire forever. Reaching the bound
  *  is reported, never rounded up to a clean tree. */
 const REAP_READS = 3;
 
@@ -143,7 +143,7 @@ export interface OrphanSettlement {
 
 /** D: the master's own view dies with its session, so a worker that reported afterwards is nobody's
  *  row. The spawn index names what this workspace delegated and where the record lives; the record
- *  says whether a report is waiting. Known (this session holds it) and closed tasks are not orphans,
+ *  says whether a report is waiting. Known (this session holds it) and retired tasks are not orphans,
  *  and neither is one whose settlement was consumed — that is finished work, not lost work. */
 export function planOrphanRecovery(
   spawns: ReadonlyArray<{ taskId: string; paneId: string; description: string; cwd?: string }>,
@@ -154,7 +154,7 @@ export function planOrphanRecovery(
   for (const spawn of spawns) {
     if (known.has(spawn.taskId)) continue;
     const row = rows.get(spawn.taskId);
-    if (!row || isClosed(row)) continue;
+    if (!row || isRetired(row)) continue;
     if (!row.gen.reportDelivered || row.gen.consumedAt !== null) continue;
     out.push({
       taskId: spawn.taskId,
@@ -198,7 +198,7 @@ export interface TaskBoardHost {
 /** Seed one memory entry from its record. Unresolved rows arrive running when no report was
  *  delivered yet, consumed when it was — so the recovery never re-arms a finished row. */
 function seedEntryFromRow(host: Pick<TaskBoardHost, 'tasks' | 'panes'>, row: TaskRow): void {
-  if (isClosed(row) || host.tasks.has(row.taskId)) return;
+  if (isRetired(row) || host.tasks.has(row.taskId)) return;
   const entry: TaskEntry = {
     ...row,
     gen: { ...row.gen },
@@ -210,8 +210,8 @@ function seedEntryFromRow(host: Pick<TaskBoardHost, 'tasks' | 'panes'>, row: Tas
 
 /**
  * Restore on `session_start` (and `session_tree`): read the view, then each referenced record,
- * drop closed rows, seed memory. Additive: rows this session already holds are kept, and a
- * record that now says closed retires its memory row so every surface drops it. A record
+ * drop retired rows, seed memory. Additive: rows this session already holds are kept, and a
+ * record that now says retired drops its memory row so every surface drops it. A record
  * this session's own repository does not hold is looked up through the spawn index: a child
  * spawned into another checkout (a multi-repo lead) writes its record under that checkout,
  * and reading only the master's repo made every such child vanish from the board on restart
@@ -232,10 +232,10 @@ export function restoreTasks(host: TaskBoardHost, cwd?: string): void {
           : null);
       if (!row) continue;
       const known = host.tasks.get(taskId);
-      // `close` is final across sessions (S24): the record's decision wins over memory, and it
+      // `retire` is final across sessions (S24): the record's decision wins over memory, and it
       // only ever moves one way, so adopting it here can never resurrect a task.
-      if (known && row.closedAt !== null) known.closedAt = row.closedAt;
-      if (isClosed(row)) continue;
+      if (known && row.retiredAt !== null) known.retiredAt = row.retiredAt;
+      if (isRetired(row)) continue;
       if (!known) seedEntryFromRow(host, row);
     }
   } catch {

@@ -326,9 +326,9 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
 
 /** Flat overrides for a resident task row: generation identity stays top-level so seeds read
  *  like the rows they replace, and the factory nests them. */
-export type TaskSeed = Partial<Omit<TaskRow, 'gen' | 'lifecycle' | 'closedAt'>> & {
+export type TaskSeed = Partial<Omit<TaskRow, 'gen' | 'lifecycle' | 'retiredAt'>> & {
   lifecycle?: TaskRow['lifecycle'];
-  closedAt?: number | null;
+  retiredAt?: number | null;
   paneId?: string;
   slug?: string;
   /** S7: the recorded placement; tests that care about it say so, the rest place nothing. */
@@ -362,7 +362,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
     cwd = '/test/cwd',
     description = 'test worker subagent',
     createdAt = Date.now(),
-    closedAt = null,
+    retiredAt = null,
     ...rest
   } = over;
   return {
@@ -372,7 +372,7 @@ export function taskRow(over: TaskSeed = {}): TaskEntry {
     cwd,
     description,
     createdAt,
-    closedAt,
+    retiredAt,
     gen: {
       paneId,
       slug,

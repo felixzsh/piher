@@ -379,7 +379,7 @@ test('formatBootFailureNotice: a child that ran a turn is never said to have mis
   assert.doesNotMatch(running, /did not take its first message/);
   assert.match(running, /is running \(turn 2\)/);
   assert.match(running, /read it with action "output" \(agentId wX:p9\)/, 'the way to watch it is named');
-  assert.match(running, /then retry task task-1 or close it/);
+  assert.match(running, /then retry task task-1 or retire it/);
   assert.match(running, /silence budget/, 'and the watchdog the kept row has');
   // No turn is no evidence: the old text is still right there, and so is the unarmed-watch variant.
   for (const turn of [null, 0] as const) {
@@ -518,7 +518,7 @@ test('subagent plugin: ledger tombstone makes the tool inert', async () => {
   await root.fiber.dispose();
 });
 
-test('subagent plugin: a reload restores the session view from the records and drops closed rows', async () => {
+test('subagent plugin: a reload restores the session view from the records and drops retired rows', async () => {
   // A main checkout is a directory holding `.git`; the task directory lives inside it.
   const repo = mkdtempSync(join(tmpdir(), 'piher-list-restore-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
@@ -528,7 +528,7 @@ test('subagent plugin: a reload restores the session view from the records and d
     seedTaskDocuments(sessionFile, [
       {
         taskId: 'a1b2c3d4-0000-4000-8000-000000000001', paneId: 'w1:p9', cwd: repo,
-        description: 'pruned worker', closedAt: Date.now(), tabName: '',
+        description: 'pruned worker', retiredAt: Date.now(), tabName: '',
       },
       // Unfinished business in the same directory: a consumed row is resumable, so it must still show.
       {
@@ -553,7 +553,7 @@ test('subagent plugin: a reload restores the session view from the records and d
     try {
       await fire(pi, 'session_start', { reason: 'reload' }, {});
       const text = (await runSubagent(pi, { action: 'list' }, repo)).content[0]!.text;
-      assert.doesNotMatch(text, /pruned worker/, 'a closed task was a decision: it is not listed');
+      assert.doesNotMatch(text, /pruned worker/, 'a retired task was a decision: it is not listed');
       assert.match(text, /w1:p8 \[idle [^\]]+\] \(task · persistent\) settled worker/);
       assert.match(text, /w1:p4 \[running [^\]]+\] \(task · persistent\) live worker/);
     } finally {
@@ -667,11 +667,11 @@ test('subagent plugin: eleven settlements prune nothing, the oldest still closes
         const parsed: unknown = JSON.parse(readFileSync(join(dir, name), 'utf8'));
         for (const row of parseTaskDocument(parsed).rows) assert.ok(!('status' in row));
       }
-      const closed = await runSubagent(pi, { action: 'close', agentId: 'p0' }, repo);
-      assert.match(closed.content[0]!.text, /closed — pane and tab gone/);
+      const retired = await runSubagent(pi, { action: 'retire', agentId: 'p0' }, repo);
+      assert.match(retired.content[0]!.text, /retired — pane and tab gone/);
       const oldest = readTaskRecord(repo, 'settle-0');
       assert.ok(oldest, 'the oldest record exists');
-      assert.ok(oldest.closedAt !== null, 'the oldest row closes');
+      assert.ok(oldest.retiredAt !== null, 'the oldest row retires');
     } finally {
       await root.fiber.dispose();
     }
@@ -681,9 +681,9 @@ test('subagent plugin: eleven settlements prune nothing, the oldest still closes
   }
 });
 
-test('subagent plugin: a restored row answers the ref `list` printed, and its close lands in the record', async () => {
+test('subagent plugin: a restored row answers the ref `list` printed, and its retire lands in the record', async () => {
   // A reload restores the session's tasks from the view and the records, so a worker the master
-  // still sees in `list` is addressable by the ref it printed — and closing it writes `closedAt`.
+  // still sees in `list` is addressable by the ref it printed — and retiring it writes `retiredAt`.
   const repo = mkdtempSync(join(tmpdir(), 'piher-record-ref-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   const home = new TempHome('piher-record-ref-');
@@ -711,13 +711,13 @@ test('subagent plugin: a restored row answers the ref `list` printed, and its cl
       const listed = (await runSubagent(pi, { action: 'list' }, repo)).content[0]!.text;
       assert.match(listed, /t2-8a-2-shared-escalatio@t195 \[idle [^\]]+\] \(task · persistent\)/);
       // The combined ref spawn prints is what a master copies back, and it used to answer "unknown".
-      const closed = await runSubagent(pi, { action: 'close', agentId: 't2-8a-2-shared-escalatio@t195' }, repo);
-      assert.match(closed.content[0]!.text, /Subagent t2-8a-2-shared-escalatio@t195 closed/);
+      const retired = await runSubagent(pi, { action: 'retire', agentId: 't2-8a-2-shared-escalatio@t195' }, repo);
+      assert.match(retired.content[0]!.text, /Subagent t2-8a-2-shared-escalatio@t195 retired/);
       const record = readTaskRecord(repo, taskId);
-      assert.ok(record && record.closedAt !== null, 'the decision lands in the record');
+      assert.ok(record && record.retiredAt !== null, 'the decision lands in the record');
       // The bare pane id is the other form the master reached for.
-      const again = await runSubagent(pi, { action: 'close', agentId: 't195' }, repo);
-      assert.match(again.content[0]!.text, /close is final/, 'it answers by pane id too');
+      const again = await runSubagent(pi, { action: 'retire', agentId: 't195' }, repo);
+      assert.match(again.content[0]!.text, /retire is final/, 'it answers by pane id too');
     } finally {
       await root.fiber.dispose();
     }
@@ -768,27 +768,27 @@ test('subagent plugin: help returns the manual, and a missing action normalizes 
   await root.fiber.dispose();
 });
 
-test('subagent plugin: close records the decision even when the memory row is already closed', async () => {
-  // A memory row can be closed while the record trails off at `consumed`: the record should still
+test('subagent plugin: retire records the decision even when the memory row is already retired', async () => {
+  // A memory row can be retired while the record trails off at `consumed`: the record should still
   // say who ended it, or the row looks like work that stopped by itself.
-  const repo = mkdtempSync(join(tmpdir(), 'piher-close-idem-'));
+  const repo = mkdtempSync(join(tmpdir(), 'piher-retire-idem-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   try {
     seedTaskDocuments(null, [{
-      taskId: 'task-idem', description: 'already closed', paneId: 'pGone',
+      taskId: 'task-idem', description: 'already retired', paneId: 'pGone',
       createdAt: 1, consumedAt: 2, kind: 'worker', cwd: repo,
       tabId: 't1', tabName: 'w', lifecycle: 'persistent',
     }]);
     const { root, pi } = await mountSubagent({
       client: { listTerminals: async () => [] },
-      tasks: [taskRow({ paneId: 'pGone', taskId: 'task-idem', cwd: repo, closedAt: 1 })],
+      tasks: [taskRow({ paneId: 'pGone', taskId: 'task-idem', cwd: repo, retiredAt: 1 })],
     });
     try {
-      const res = await runSubagent(pi, { action: 'close', agentId: 'task-idem' }, repo);
-      assert.match(res.content[0]!.text, /closed by the master/);
-      assert.match(res.content[0]!.text, /close is final/);
+      const res = await runSubagent(pi, { action: 'retire', agentId: 'task-idem' }, repo);
+      assert.match(res.content[0]!.text, /retired by the master/);
+      assert.match(res.content[0]!.text, /retire is final/);
       const record = readTaskRecord(repo, 'task-idem');
-      assert.ok(record && record.closedAt !== null, 'the record now carries the decision');
+      assert.ok(record && record.retiredAt !== null, 'the record now carries the decision');
     } finally {
       await root.fiber.dispose();
     }
@@ -797,29 +797,29 @@ test('subagent plugin: close records the decision even when the memory row is al
   }
 });
 
-test('subagent plugin: a task closed in another session does not come back as settled', async () => {
-  // The restore reads the view, then each referenced record: a record that says closed retires its
-  // memory row. Without this the row a master closed yesterday keeps offering `action send revives`
+test('subagent plugin: a task retired in another session does not come back as settled', async () => {
+  // The restore reads the view, then each referenced record: a record that says retired drops its
+  // memory row. Without this the row a master retired yesterday keeps offering `action send revives`
   // in every new session of that project.
-  const cwd = mkdtempSync(join(tmpdir(), 'piher-closed-record-'));
+  const cwd = mkdtempSync(join(tmpdir(), 'piher-retired-record-'));
   mkdirSync(join(cwd, '.git'), { recursive: true });
-  const home = new TempHome('piher-closed-record-');
+  const home = new TempHome('piher-retired-record-');
   try {
     const sessionFile = join(home.dir('sessions'), '2026-01-03T00-00-00-000Z_cccccccc-0000-4000-8000-000000000000.jsonl');
     seedTaskDocuments(sessionFile, [{
-      taskId: 'task-closed', description: 'already handled', paneId: 'pGone',
-      createdAt: Date.now() - 60_000, closedAt: Date.now() - 30_000, kind: 'worker',
+      taskId: 'task-retired', description: 'already handled', paneId: 'pGone',
+      createdAt: Date.now() - 60_000, retiredAt: Date.now() - 30_000, kind: 'worker',
       cwd, tabId: 't1', tabName: 'w', lifecycle: 'persistent',
     }]);
     const { root, pi } = await mountSubagent({
       client: { listTerminals: async () => [] },
       // The session holds a settled copy of the same task; the restore retires it from the record.
-      tasks: [taskRow({ paneId: 'pGone', taskId: 'task-closed', tabId: 't1', tabName: 'w', cwd })],
+      tasks: [taskRow({ paneId: 'pGone', taskId: 'task-retired', tabId: 't1', tabName: 'w', cwd })],
       deps: { getSessionFile: () => sessionFile, getCwd: () => cwd },
     });
     try {
       const res = await runSubagent(pi, { action: 'list' }, cwd);
-      assert.doesNotMatch(res.content[0]!.text, /already handled/, 'a closed task is not offered again');
+      assert.doesNotMatch(res.content[0]!.text, /already handled/, 'a retired task is not offered again');
     } finally {
       await root.fiber.dispose();
     }
@@ -829,23 +829,23 @@ test('subagent plugin: a task closed in another session does not come back as se
   }
 });
 
-test('subagent plugin: resume refuses a record closed before its report was consumed (S9)', async () => {
-  // Close on a settled persistent worker writes `closedAt` with `consumedAt` still null. The resume
-  // verdict derives from those durable facts, so a disk-only row — another session's closed task —
+test('subagent plugin: resume refuses a record retired before its report was consumed (S9)', async () => {
+  // Retire on a settled persistent worker writes `retiredAt` with `consumedAt` still null. The resume
+  // verdict derives from those durable facts, so a disk-only row — another session's retired task —
   // can never revive, whatever status a memory copy would have synthesized for it.
-  const repo = mkdtempSync(join(tmpdir(), 'piher-resume-closed-'));
+  const repo = mkdtempSync(join(tmpdir(), 'piher-resume-retired-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   const taskId = 'c10aff1e-0000-4000-8000-000000000001';
   try {
     seedTaskDocuments(null, [{
-      taskId, paneId: 'pGone', cwd: repo, description: 'closed before report',
-      createdAt: 1, closedAt: 2, consumedAt: null,
+      taskId, paneId: 'pGone', cwd: repo, description: 'retired before report',
+      createdAt: 1, retiredAt: 2, consumedAt: null,
     }]);
     const { root, pi } = await mountSubagent({ deps: { getCwd: () => repo } });
     try {
       const refused = await runSubagentRejects(pi, { action: 'resume', taskId }, repo);
-      assert.match(refused, /closed by the master/);
-      assert.match(refused, /close is final/);
+      assert.match(refused, /retired by the master/);
+      assert.match(refused, /retire is final/);
     } finally {
       await root.fiber.dispose();
     }
@@ -854,17 +854,17 @@ test('subagent plugin: resume refuses a record closed before its report was cons
   }
 });
 
-test('subagent plugin: send to a disk-closed task never revives a new generation (S9/S24)', async () => {
-  // Memory still holds the row as running when another session closes its record. The pane is gone,
+test('subagent plugin: send to a disk-retired task never revives a new generation (S9/S24)', async () => {
+  // Memory still holds the row as running when another session retires its record. The pane is gone,
   // so `send` reaches `reviveEntry` — which re-reads the disk authority and refuses instead of
-  // putting a live pane behind a record that still says closed.
-  const repo = mkdtempSync(join(tmpdir(), 'piher-send-closed-'));
+  // putting a live pane behind a record that still says retired.
+  const repo = mkdtempSync(join(tmpdir(), 'piher-send-retired-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   const taskId = 'c10aff1e-0000-4000-8000-000000000002';
-  const seed = (closedAt: number | null): void => {
+  const seed = (retiredAt: number | null): void => {
     seedTaskDocuments(null, [{
-      taskId, paneId: 'pDead', cwd: repo, description: 'closed elsewhere',
-      createdAt: 1, closedAt, consumedAt: null,
+      taskId, paneId: 'pDead', cwd: repo, description: 'retired elsewhere',
+      createdAt: 1, retiredAt, consumedAt: null,
     }]);
   };
   try {
@@ -877,7 +877,7 @@ test('subagent plugin: send to a disk-closed task never revives a new generation
     try {
       seed(2);
       const refused = await runSubagentRejects(pi, { action: 'send', agentId: 'pDead', message: 'x' }, repo);
-      assert.match(refused, /closed by the master/);
+      assert.match(refused, /retired by the master/);
       const record = readTaskRecord(repo, taskId);
       assert.equal(record?.gen.paneId, 'pDead', 'no new generation was revived');
     } finally {
@@ -888,9 +888,9 @@ test('subagent plugin: send to a disk-closed task never revives a new generation
   }
 });
 
-test('subagent plugin: close reclaims a running row whose pane is already gone', async () => {
+test('subagent plugin: retire reclaims a running row whose pane is already gone', async () => {
   // A worker that stopped without a report leaves its row `running`. From a session that did not spawn
-  // it there is no pane to probe alive, so refusing the close would keep that row forever.
+  // it there is no pane to probe alive, so refusing the retire would keep that row forever.
   const retired: string[] = [];
   const { root, pi } = await mountSubagent({
     client: {
@@ -902,9 +902,9 @@ test('subagent plugin: close reclaims a running row whose pane is already gone',
   });
   try {
     // Outside any repository the decision has nowhere to land, so the test checkout stays clean.
-    const cwd = mkdtempSync(join(tmpdir(), 'piher-close-cwd-'));
-    const res = await runSubagent(pi, { action: 'close', agentId: 'pZombie' }, cwd);
-    assert.match(res.content[0]!.text, /closed — pane and tab gone/);
+    const cwd = mkdtempSync(join(tmpdir(), 'piher-retire-cwd-'));
+    const res = await runSubagent(pi, { action: 'retire', agentId: 'pZombie' }, cwd);
+    assert.match(res.content[0]!.text, /retired — pane and tab gone/);
     assert.deepEqual(retired, ['pZombie', 'pZombie'], 'the dead pane is still retired best-effort');
   } finally {
     await root.fiber.dispose();
@@ -1154,22 +1154,22 @@ test('subagent plugin: spawn with taskId relaunches a spent one-shot instead of 
   }
 });
 
-test('subagent plugin: spawn with taskId works from a closed row too, by starting a new worker', async () => {
-  // A row can be closed by the master. `send` and `resume` refuse it, but a retry
+test('subagent plugin: spawn with taskId works from a retired row too, by starting a new worker', async () => {
+  // A row can be retired by the master. `send` and `resume` refuse it, but a retry
   // is a request for the work, not a resurrection: it starts a fresh worker with the same brief.
-  const home = new TempHome('prompt-closed');
+  const home = new TempHome('prompt-retired');
   try {
-    const taskId = 'task-closed-1';
+    const taskId = 'task-retired-1';
     saveTaskPrompt(taskId, 'a brief');
     const { root, pi } = await mountSubagent({
       client: { available: false },
       tasks: [taskRow({
-        paneId: 't-closed', taskId, closedAt: 5, kind: 'reviewer', description: 'review Y',
+        paneId: 't-retired', taskId, retiredAt: 5, kind: 'reviewer', description: 'review Y',
       })],
     });
     try {
       const text = await runSubagentRejects(pi, { action: 'spawn', taskId });
-      assert.doesNotMatch(text, /close is final/);
+      assert.doesNotMatch(text, /retire is final/);
       assert.doesNotMatch(text, /no stored prompt/);
       assert.match(text, /herdr-core/, 'it went to spawn with the stored brief');
     } finally {
@@ -1180,13 +1180,13 @@ test('subagent plugin: spawn with taskId works from a closed row too, by startin
   }
 });
 
-test('subagent plugin: close reclaims a running row whose pane has no turn in flight', async () => {
+test('subagent plugin: retire reclaims a running row whose pane has no turn in flight', async () => {
   // A settlement the poller missed leaves the row `running` while the agent is idle: refusing the
-  // close then strands the task forever, and `interrupt` cannot help because there is no turn to stop.
-  const repo = mkdtempSync(join(tmpdir(), 'piher-close-repo-'));
+  // retire then strands the task forever, and `interrupt` cannot help because there is no turn to stop.
+  const repo = mkdtempSync(join(tmpdir(), 'piher-retire-repo-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   for (const status of ['idle', 'done', 'error'] as const) {
-    // One task per iteration: a close persists, so a shared id would read back already closed.
+    // One task per iteration: a retire persists, so a shared id would read back already retired.
     const taskId = `task-idle-${status}`;
     const retired: string[] = [];
     const { root, pi } = await mountSubagent({
@@ -1198,10 +1198,10 @@ test('subagent plugin: close reclaims a running row whose pane has no turn in fl
       tasks: [taskRow({ paneId: 'p-idle', taskId, cwd: repo })],
     });
     try {
-      const res = await runSubagent(pi, { action: 'close', agentId: 'p-idle' }, repo);
-      assert.match(res.content[0]!.text, /closed — pane and tab gone/, `status ${status} must be closable`);
+      const res = await runSubagent(pi, { action: 'retire', agentId: 'p-idle' }, repo);
+      assert.match(res.content[0]!.text, /retired — pane and tab gone/, `status ${status} must be retirable`);
       const record = readTaskRecord(repo, taskId);
-      assert.ok(record && record.closedAt !== null, 'the record carries the decision');
+      assert.ok(record && record.retiredAt !== null, 'the record carries the decision');
     } finally {
       await root.fiber.dispose();
     }
@@ -1209,7 +1209,7 @@ test('subagent plugin: close reclaims a running row whose pane has no turn in fl
   rmSync(repo, { recursive: true, force: true });
 });
 
-test('subagent plugin: close refuses a running worker with a pointer at interrupt', async () => {
+test('subagent plugin: retire refuses a running worker with a pointer at interrupt', async () => {
   const retired: string[] = [];
   const { root, pi } = await mountSubagent({
     client: {
@@ -1222,22 +1222,22 @@ test('subagent plugin: close refuses a running worker with a pointer at interrup
     tasks: [taskRow({ paneId: 'p-busy', taskId: 'task-busy' })],
   });
   try {
-    const refused = await runSubagentRejects(pi, { action: 'close', agentId: 'p-busy' });
+    const refused = await runSubagentRejects(pi, { action: 'retire', agentId: 'p-busy' });
     assert.match(refused, /still running[\s\S]*interrupt/);
     assert.match(refused, /once it has finished/, 'S12: no turn is ever called settled');
-    assert.deepEqual(retired, [], 'a refused close touches nothing');
+    assert.deepEqual(retired, [], 'a refused retire touches nothing');
   } finally {
     await root.fiber.dispose();
   }
 });
 
-test('subagent plugin: interrupt names the way back for a settled and for a closed worker', async () => {
+test('subagent plugin: interrupt names the way back for a settled and for a retired worker', async () => {
   const { root, pi } = await mountSubagent({
     // Both refusals happen before anything touches a pane: no pipe, no core calls.
     client: { available: false },
     tasks: [
       taskRow({ paneId: 'p-settled', taskId: 'task-settled', consumedAt: 1 }),
-      taskRow({ paneId: 'p-closed', taskId: 'task-closed', closedAt: 1 }),
+      taskRow({ paneId: 'p-retired', taskId: 'task-retired', retiredAt: 1 }),
       taskRow({ paneId: 'p-level', taskId: 'task-level', consumedAt: 1, subtree: { kind: 'unaccounted' } }),
     ],
   });
@@ -1245,12 +1245,12 @@ test('subagent plugin: interrupt names the way back for a settled and for a clos
     const settled = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-settled' });
     assert.match(settled, /no running turn/, 'a settled worker has no turn to stop, and says so');
     assert.match(settled, /\(its pane is gone\)/, 'the refusal names what it observed');
-    assert.match(settled, /action "close"/, 'and points at close, not a wait');
+    assert.match(settled, /action "retire"/, 'and points at retire, not a wait');
     assert.match(settled, /resume[\s\S]*task-settled/, 'the refusal names resume(taskId)');
-    const closed = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-closed' });
-    assert.match(closed, /closed/, 'a closed worker says it is closed');
-    assert.match(closed, /new subagent/, 'and points at new work, not a revive');
-    assert.match(closed, /task-closed/, 'naming the task that ended');
+    const retired = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-retired' });
+    assert.match(retired, /retired/, 'a retired worker says it is retired');
+    assert.match(retired, /new subagent/, 'and points at new work, not a revive');
+    assert.match(retired, /task-retired/, 'naming the task that ended');
     // A row that states a subtree says the subtree was not reached, rather than leaving a level with
     // running workers behind a sentence about there being nothing to stop (S17).
     const level = await runSubagentRejects(pi, { action: 'interrupt', agentId: 'p-level' });
@@ -1286,7 +1286,7 @@ test('subagent plugin: interrupt presses the pane\'s own stop key in the core an
       assert.match(text, /Interrupt accepted for subagent p-work \(fire-and-return\)\./);
       if (detail) assert.match(text, detail);
       else assert.match(text, /\(fire-and-return\)\.$/, 'a core that does not say adds no claim (S17)');
-      assert.equal(/is closed|nothing to stop/i.test(text), false, 'the accepted path refuses nothing');
+      assert.equal(/is retired|nothing to stop/i.test(text), false, 'the accepted path refuses nothing');
     } finally {
       await root.fiber.dispose();
     }
@@ -1313,7 +1313,7 @@ test('subagent plugin: interrupt acts on a consumed row whose worker is still tu
   }
 });
 
-test('subagent plugin: close reclaims a finished worker and keeps its task resumable', async () => {
+test('subagent plugin: retire reclaims a finished worker and keeps its task resumable', async () => {
   const retired: string[] = [];
   const { root, pi } = await mountSubagent({
     client: {
@@ -1325,16 +1325,16 @@ test('subagent plugin: close reclaims a finished worker and keeps its task resum
   });
   try {
     // Outside any repository the decision has nowhere to land, so the test checkout stays clean.
-    const cwd = mkdtempSync(join(tmpdir(), 'piher-close-cwd-'));
-    const closed = await runSubagent(pi, { action: 'close', agentId: 'p-done' }, cwd);
-    assert.match(closed.content[0]!.text, /p-done.*closed/);
-    assert.match(closed.content[0]!.text, /new subagent/, 'a closed task points at new work');
-    assert.deepEqual(retired, ['kill:p-done', 'remove:p-done'], 'the kill+rm pair close uses: pane and tab go');
-    assert.equal(closed.details?.taskId, 'task-done', 'the record keeps the taskId, so resume answers from it');
+    const cwd = mkdtempSync(join(tmpdir(), 'piher-retire-cwd-'));
+    const retiredRes = await runSubagent(pi, { action: 'retire', agentId: 'p-done' }, cwd);
+    assert.match(retiredRes.content[0]!.text, /p-done.*retired/);
+    assert.match(retiredRes.content[0]!.text, /new subagent/, 'a retired task points at new work');
+    assert.deepEqual(retired, ['kill:p-done', 'remove:p-done'], 'the kill+rm pair retire uses: pane and tab go');
+    assert.equal(retiredRes.details?.taskId, 'task-done', 'the record keeps the taskId, so resume answers from it');
 
-    // Closing an already-closed row is a no-op, with the finality spelled out.
-    const again = await runSubagent(pi, { action: 'close', agentId: 'p-done' }, cwd);
-    assert.match(again.content[0]!.text, /close is final/);
+    // Retiring an already-retired row is a no-op, with the finality spelled out.
+    const again = await runSubagent(pi, { action: 'retire', agentId: 'p-done' }, cwd);
+    assert.match(again.content[0]!.text, /retire is final/);
     assert.deepEqual(retired, ['kill:p-done', 'remove:p-done']);
   } finally {
     await root.fiber.dispose();
@@ -1383,7 +1383,7 @@ test('subagent plugin: list shows how long the current state has held, for every
     const listed = (await runSubagent(pi, { action: 'list' }, '/workspace/repo')).content[0]!.text;
     assert.match(listed, /p-recent \[idle 4m\] \(task · persistent\) recent idle/);
     assert.match(listed, /p-stale \[idle 16m\] \(task · persistent\) stale idle/);
-    assert.doesNotMatch(listed, /pane live|consider close/, 'no cost or close nudge in the line');
+    assert.doesNotMatch(listed, /pane live|consider retire/, 'no cost or retire nudge in the line');
 
     statuses.set('p-recent', 'working');
     const changed = (await runSubagent(pi, { action: 'list' }, '/workspace/repo')).content[0]!.text;
@@ -1411,9 +1411,9 @@ test('slugifyTask / allocateTaskSlug / taskRef: kebab-case, non-ASCII fallback, 
 });
 
 
-test('subagent plugin: a closed memory row is not resurrected from its record', async () => {
+test('subagent plugin: a retired memory row is not resurrected from its record', async () => {
   // The restore seeds only unresolved rows, so a record left at `consumed` never brings back a
-  // task the master already ended — a close that never took effect on screen.
+  // task the master already ended — a retire that never took effect on screen.
   const repo = mkdtempSync(join(tmpdir(), 'piher-no-resurrect-'));
   mkdirSync(join(repo, '.git'), { recursive: true });
   seedTaskDocuments(null, [{
@@ -1423,11 +1423,11 @@ test('subagent plugin: a closed memory row is not resurrected from its record', 
   }]);
   const { root, pi } = await mountSubagent({
     client: { listTerminals: async () => [] },
-    tasks: [taskRow({ paneId: 'pGone', taskId: 'task-ended', cwd: repo, closedAt: 20 })],
+    tasks: [taskRow({ paneId: 'pGone', taskId: 'task-ended', cwd: repo, retiredAt: 20 })],
   });
   try {
     const text = (await runSubagent(pi, { action: 'list' }, repo)).content[0]!.text;
-    assert.doesNotMatch(text, /ended worker/, 'closed is closed, whatever the record still holds');
+    assert.doesNotMatch(text, /ended worker/, 'retired is retired, whatever the record still holds');
   } finally {
     await root.fiber.dispose();
     rmSync(repo, { recursive: true, force: true });

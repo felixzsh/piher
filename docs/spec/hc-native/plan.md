@@ -279,7 +279,7 @@ exactly this `(taskId, at)`, otherwise the notice says the document is gone and 
 The unit also had to fix four test fixtures whose fakes pushed the text and never claimed pi accepted
 it, i.e. they asserted a delivery they had not made; every assertion they guarded is unchanged. Unproven:
 the live replay after a real `/reload` (proven against a fake host only), and `spawned | booted |
-steered | closed` exist in the format but nothing emits them yet. E1 stays open: durability is done,
+steered | retired` exist in the format but nothing emits them yet. E1 stays open: durability is done,
 delivery and `inbox` are not.
 L16. **E1b and E13: every settlement gets a row, and a working child is ready**: `39c63e1` + `aabc8a5`
 (E1b) and `a33b116` (E13), parent `ef393ea`, Risk: item 5 + item 3 (the delivery format changed and a

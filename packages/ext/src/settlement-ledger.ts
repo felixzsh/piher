@@ -35,7 +35,7 @@
  * No migration and no compatibility window: a row with no ledger line is legacy and is not replayed.
  *
  * What the poller writes today are the three kinds the master acts on — `settled`, `failed`,
- * `pane-gone`; `spawned`, `booted`, `steered` and `closed` are in the format because they are the
+ * `pane-gone`; `spawned`, `booted`, `steered` and `retired` are in the format because they are the
  * same kind of fact, and the phases after this one record them. The file is never pruned by age or
  * count (S8): one line per settlement is the price of a settlement nobody can lose.
  */
@@ -47,7 +47,7 @@ import { repoTasksDir } from './task-store.ts';
 /** Every fact kind the ledger understands. `settled | failed | pane-gone` are the ones the master
  *  acts on (a settlement notice); the rest are recorded facts with no delivery of their own yet. */
 export const SETTLEMENT_EVENT_KINDS = [
-  'spawned', 'booted', 'failed', 'settled', 'steered', 'closed', 'pane-gone',
+  'spawned', 'booted', 'failed', 'settled', 'steered', 'retired', 'pane-gone',
 ] as const;
 
 export type SettlementEventKind = (typeof SETTLEMENT_EVENT_KINDS)[number];

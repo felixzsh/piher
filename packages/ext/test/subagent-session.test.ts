@@ -387,11 +387,11 @@ test('computeSubagentOutputDelta: ambiguous tails, partial scrolls and clears re
 });
 
 test('resolveSubagentStatus: blocked > working > settled > idle, running as the default', () => {
-  const local = { consumed: false, closed: false };
+  const local = { consumed: false, retired: false };
   assert.equal(resolveSubagentStatus({ ...local, status: 'blocked' }), 'blocked');
   assert.equal(resolveSubagentStatus({ ...local, status: 'working' }), 'running');
-  assert.equal(resolveSubagentStatus({ consumed: true, closed: false, status: 'idle' }), 'settled');
-  assert.equal(resolveSubagentStatus({ consumed: false, closed: true, status: 'idle' }), 'settled');
+  assert.equal(resolveSubagentStatus({ consumed: true, retired: false, status: 'idle' }), 'settled');
+  assert.equal(resolveSubagentStatus({ consumed: false, retired: true, status: 'idle' }), 'settled');
   assert.equal(resolveSubagentStatus({ ...local, status: 'done' }), 'settled');
   const errored = resolveSubagentStatus({ ...local, status: 'error' });
   assert.equal(errored, 'settled', 'an error ends the turn');

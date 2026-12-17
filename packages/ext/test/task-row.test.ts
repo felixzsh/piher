@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  allocateTaskSlug, applyReportedSessionFile, classifyForeignRow, describeTaskState, isActionable, isClosed,
+  allocateTaskSlug, applyReportedSessionFile, classifyForeignRow, describeTaskState, isActionable, isRetired,
   isSpent, normalizeEntryKind, parseTaskDocument, parseTaskRow, slugifyTask, subtreeCountsOf, taskForPane,
   taskRef, toTaskRow,
   type TaskRow,
@@ -11,15 +11,15 @@ import { taskRow } from './test-utils.ts';
 
 const row = (over: Parameters<typeof taskRow>[0] = {}): TaskRow => toTaskRow(taskRow(over));
 
-test('predicates: closed, spent and actionable derive from the durable facts alone', () => {
-  assert.equal(isClosed(row({ closedAt: null })), false);
-  assert.equal(isClosed(row({ closedAt: 7 })), true);
+test('predicates: retired, spent and actionable derive from the durable facts alone', () => {
+  assert.equal(isRetired(row({ retiredAt: null })), false);
+  assert.equal(isRetired(row({ retiredAt: 7 })), true);
   assert.equal(isSpent(row({ lifecycle: 'one-shot', consumedAt: 9 })), true);
   assert.equal(isSpent(row({ lifecycle: 'one-shot' })), false);
   const persistentRow = row({ consumedAt: 9 });
   assert.equal(isSpent(persistentRow), false, 'a persistent row is never spent');
   assert.equal(isActionable(row({})), true);
-  assert.equal(isActionable(row({ closedAt: 1 })), false);
+  assert.equal(isActionable(row({ retiredAt: 1 })), false);
   assert.equal(isActionable(row({ lifecycle: 'one-shot', consumedAt: 1 })), false);
 });
 
@@ -81,7 +81,7 @@ test('parseTaskRow: a row without a taskId is not a row; the rest defaults, neve
   const minimal = parseTaskRow({ taskId: 't1' })!;
   assert.equal(minimal.kind, 'task');
   assert.equal(minimal.lifecycle, 'persistent');
-  assert.equal(minimal.closedAt, null);
+  assert.equal(minimal.retiredAt, null);
   assert.equal(minimal.gen.paneId, '');
   assert.deepEqual(minimal.gen.launchCommand, []);
   assert.equal(parseTaskRow({ taskId: 't1', kind: 'resident', lifecycle: 'forever' })?.kind,
@@ -95,6 +95,11 @@ test('parseTaskRow: a row without a taskId is not a row; the rest defaults, neve
   assert.deepEqual(delivered.gen.reportDelivered, { fingerprint: 'tail', at: 5 });
   const malformed = parseTaskRow({ taskId: 't1', gen: { reportDelivered: { fingerprint: 3 } } });
   assert.equal(malformed?.gen.reportDelivered, null);
+});
+
+test('parseTaskRow: a legacy closedAt record reads as retired', () => {
+  assert.equal(parseTaskRow({ taskId: 't1', closedAt: 12 })?.retiredAt, 12);
+  assert.equal(parseTaskRow({ taskId: 't1', retiredAt: 14, closedAt: 12 })?.retiredAt, 14);
 });
 
 test('parseTaskDocument: both envelopes share one tolerant reader', () => {
@@ -172,10 +177,10 @@ test('subtreeCountsOf: one formula per level, and no number claims what was not 
   assert.deepEqual(subtreeCountsOf([child({}, 'failed')]),
     { spawned: 1, settled: 0, failed: 1, unaccounted: 0 });
 
-  // Closed before delivering anything is a failure too; still in flight is counted in `spawned` only.
-  const closedSilent = row({ closedAt: 7 });
+  // Retired before delivering anything is a failure too; still in flight is counted in `spawned` only.
+  const retiredSilent = row({ retiredAt: 7 });
   const inFlight = row({ taskId: 't3' });
-  assert.deepEqual(subtreeCountsOf([closedSilent, inFlight]),
+  assert.deepEqual(subtreeCountsOf([retiredSilent, inFlight]),
     { spawned: 2, settled: 0, failed: 1, unaccounted: 0 });
 
   // A row written before the word `outcome` existed still says a report reached the master: that is
@@ -183,8 +188,8 @@ test('subtreeCountsOf: one formula per level, and no number claims what was not 
   assert.deepEqual(subtreeCountsOf([row({ consumedAt: 5 })]),
     { spawned: 1, settled: 1, failed: 0, unaccounted: 0 });
 
-  // A child that settled and was closed afterwards stays settled: the close did not unsay the report.
-  assert.deepEqual(subtreeCountsOf([row({ closedAt: 9, consumedAt: 5, outcome: 'settled' })]),
+  // A child that settled and was retired afterwards stays settled: the retire did not unsay the report.
+  assert.deepEqual(subtreeCountsOf([row({ retiredAt: 9, consumedAt: 5, outcome: 'settled' })]),
     { spawned: 1, settled: 1, failed: 0, unaccounted: 0 });
 
   // A level with nothing below it states zeroes, which is a verified number and not silence.

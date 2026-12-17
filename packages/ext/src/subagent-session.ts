@@ -19,7 +19,7 @@ import {
 } from './session-tail.ts';
 import { idParam, reportFingerprint, type AliveProbe } from './subagent-core.ts';
 import { readReportDocument } from './report-documents.ts';
-import { isClosed, type ResolvedTaskEntry, type TaskEntry } from './task-row.ts';
+import { isRetired, type ResolvedTaskEntry, type TaskEntry } from './task-row.ts';
 import { toolError } from './tool-error.ts';
 
 /* ── the worker's session report (spec S18) ─────────────────────── */
@@ -253,7 +253,7 @@ export function computeSubagentOutputDelta(
   return carry(currText, true);
 }
 
-type StatusInput = { consumed: boolean; closed: boolean; status?: CoreStatus | null };
+type StatusInput = { consumed: boolean; retired: boolean; status?: CoreStatus | null };
 
 /** First matching rule wins; a worker with no other signal is running. An `error` terminal ended
  *  its turn like `done`, so the transcript decides what came out. The local facts are durable
@@ -263,7 +263,7 @@ const STATUS_RULES: ReadonlyArray<{ status: SubagentStatus; match: (i: StatusInp
   { status: 'running', match: (i) => i.status === 'working' },
   {
     status: 'settled',
-    match: (i) => i.closed || i.consumed || i.status === 'done' || i.status === 'error',
+    match: (i) => i.retired || i.consumed || i.status === 'done' || i.status === 'error',
   },
   { status: 'idle', match: (i) => i.status === 'idle' },
 ];
@@ -716,7 +716,7 @@ export async function executeSubagentOutput(
 
   const status = resolveSubagentStatus({
     consumed: entry.gen.consumedAt !== null,
-    closed: isClosed(entry),
+    retired: isRetired(entry),
     status: terminalStatus,
   });
   const askQuestion = terminalStatus === 'blocked' ? await readBlockedQuestion(deps.client, entry.gen.paneId) : null;

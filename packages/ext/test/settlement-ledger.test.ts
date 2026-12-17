@@ -53,7 +53,7 @@ test('parseSettlementLedger: garbage, a repeat and a backwards seq are not facts
     formatSettlementEvent(event({ seq: 2, at: 2_000, taskId: 'task-b', pane: 'pB' })),
     formatSettlementEvent(event({ seq: 2, at: 2_500, taskId: 'task-c', pane: 'pC' })), // same seq, dropped
     formatSettlementEvent(event({ seq: 1, at: 3_000, taskId: 'task-d', pane: 'pD' })), // backwards, dropped
-    formatSettlementEvent(event({ seq: 3, at: 4_000, taskId: 'task-e', pane: 'pE', kind: 'closed' })),
+    formatSettlementEvent(event({ seq: 3, at: 4_000, taskId: 'task-e', pane: 'pE', kind: 'retired' })),
   ].join('\n') + '\n';
   const parsed = parseSettlementLedger(text);
   assert.deepEqual(parsed.events.map((e) => `${e.seq}:${e.taskId}`), ['1:task-a', '2:task-b', '3:task-e']);
@@ -399,13 +399,13 @@ function boot(world: World, opts: { busy: () => boolean }): Booted {
 async function runLoop(booted: Booted, world: World): Promise<Poller> {
   const poller = createPoller(booted.host);
   // A settlement nobody accepted keeps the row unspent, so the loop has no natural end: the test
-  // closes the row in memory once the notice is buffered (a close ends supervision, as it does live).
+  // retires the row in memory once the notice is buffered (a retire ends supervision, as it does live).
   // The cap is a safety net, not a step: without it a regression would leave the detached loop
   // parking forever and the whole suite hanging instead of failing.
   let parks = 0;
   world.onPark = () => {
     parks += 1;
-    if (booted.injected.count > 0 || parks > 50) booted.tasks.get(TASK)!.closedAt = world.now;
+    if (booted.injected.count > 0 || parks > 50) booted.tasks.get(TASK)!.retiredAt = world.now;
     return false;
   };
   await poller.startPoller(PANE, '/tmp', 10_000, 'ship the fix');
@@ -435,9 +435,9 @@ test('S30: the idle sweep re-announces it in the same process, without a reload'
     await runLoop(live, world);
     assert.equal(live.accepted.length, 0, 'the notice only reached the buffer');
     assert.equal(live.ledger.deliveredSeq(), 0, 'pi accepted nothing');
-    // The run loop closes the row to end the watch: a test device, not a settled task, and a closed row
+    // The run loop retires the row to end the watch: a test device, not a settled task, and a retired row
     // is final for the planner. The fact is what is re-delivered here.
-    live.tasks.get(TASK)!.closedAt = null;
+    live.tasks.get(TASK)!.retiredAt = null;
 
     // The turn ends: the same process reconciles before flushing. No reload, no new boot.
     busy = false;

@@ -131,7 +131,7 @@ number is meant, it is `height` or `level`.
   the master tree. There is no third mode and no new process kind: a role that delegates is a
   master and a worker at the same time.
 - **S12.** A role that may delegate has the complete master surface at any depth: `spawn`, `send`,
-  `resume`, `output`, `reports`, `inbox`, `list`, `interrupt`, `close`, `bg_job`, and the role
+  `resume`, `output`, `reports`, `inbox`, `list`, `interrupt`, `retire`, `bg_job`, and the role
   catalog it picks from. The mount is a property of the **process**, fixed when it starts: no
   mid-session role switch may contradict it in either direction, and a switch that would is refused
   with its reason.
@@ -157,8 +157,8 @@ number is meant, it is `height` or `level`.
 
 ## Lifecycle
 
-- **S17.** `close` and `interrupt` on a delegating role reach its **whole subtree**: after
-  `close`, no pane below it is running. Whether that cascades one level at a time or enumerates
+- **S17.** `retire` and `interrupt` on a delegating role reach its **whole subtree**: after
+  `retire`, no pane below it is running. Whether that cascades one level at a time or enumerates
   the descendants is an implementation choice, not a promise; the scarce resource is memory, and
   piher owns the enumeration.
 - **S18.** A level that ends without settling leaves its subtree accounted for: its parent's row
@@ -241,13 +241,13 @@ Fewer is better; these are the highest available.
 2. **The mount decision** (pure, exists as a plan function): S10–S13, which facts a process gets
    by declaration and by level.
 3. **Settlement content** (pure, exists): S15 — a level's subtree counts ride today's row builder.
-4. **Reaping** (fake core, exists): S17, S18 — `close` on a delegating role produces the
-   descendant closes in order.
+4. **Reaping** (fake core, exists): S17, S18 — `retire` on a delegating role produces the
+   descendant retires in order.
 5. **Live chain** (manual, P4): three levels, then a 5 × 3 run, numbers into the plan's log.
 
 ## Open questions
 
-- **U1.** Is the core's child enumeration transitive, and does `close` on a parent return before or
+- **U1.** Is the core's child enumeration transitive, and does `retire` on a parent return before or
   after its children die? Decides nothing about ownership — S17 says it is ours either way — only
   how many calls it takes. → spike, before the reaping phase.
 - **U2.** Cascade one level at a time, or enumerate the subtree from the closing level? The answer

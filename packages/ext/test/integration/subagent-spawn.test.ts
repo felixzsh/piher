@@ -225,7 +225,7 @@ test('waitReady/planTaskSend: the core decides readiness, and the turn proves de
     });
     assert.match(text, /took no turn from its first message after 3 attempts/);
     assert.match(text, /read it with action "output"/);
-    assert.match(text, /retry this task or close it/);
+    assert.match(text, /retry this task or retire it/);
     // The loop cannot know whether the core swallowed the text or the composer took it.
     assert.doesNotMatch(text, /holds the text/);
   });
@@ -430,7 +430,7 @@ interface WorkerEnv {
   /** The labels each pane was created with, what `terminal.get` reports back: a spawned worker carries
    *  its `hresume` (scripted) and the `piher.task` label piher wrote (spec S18/S26). */
   paneLabels: Map<string, Record<string, string>>;
-  /** Report the worker's terminal as gone, as a close or a core restart would leave it. */
+  /** Report the worker's terminal as gone, as a retire or a core restart would leave it. */
   paneGone: boolean;
   /** Report a pane as finished the moment it is created: a child that died before it was ready. */
   paneFinished: boolean;
@@ -790,7 +790,7 @@ test('spawn action: an acknowledgement now, the prompt later, the report as a no
       const result = await runSubagent(env.pi, { description: 'probe', prompt: PROMPT }, env.cwd);
       const elapsed = Date.now() - started;
       const text = result.content[0]!.text;
-      assert.match(text, /^started subagent [a-z0-9-]+@p2 \(task [0-9a-f-]+, persistent — stays until you close it\)/);
+      assert.match(text, /^started subagent [a-z0-9-]+@p2 \(task [0-9a-f-]+, persistent — stays until you retire it\)/);
       assert.match(text, /settlement notice/);
       assert.doesNotMatch(text, /REPORT:/, 'the acknowledgement is not the report');
       // The core takes a second to answer its `send` here: a blocking spawn would show it.
@@ -836,7 +836,7 @@ test('spawn action: an acknowledgement now, the prompt later, the report as a no
       assert.match(notice, /blocked: the program is waiting on a dialog/);
       assert.match(notice, /read it with action "output"/);
       assert.match(notice, /then retry task /);
-      assert.ok(readTaskRecord(env.cwd, failedTaskId) !== null, 'the task is still there to retry or close');
+      assert.ok(readTaskRecord(env.cwd, failedTaskId) !== null, 'the task is still there to retry or retire');
       // It also stays listed: a row whose pane is alive is actionable.
       const listed = (await runSubagent(env.pi, { action: 'list' }, env.cwd)).content[0]!.text;
       assert.match(listed, /blocked probe/);
@@ -1058,7 +1058,7 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
     // The spawn's own boot (readiness + first task) must be over before the worker can settle.
     await waitFor(() => env.frames.length === 1);
     await env.settle(paneId, taskId, 'REPORT: hola');
-    // The pane of a settled worker is gone (closed or lost), while the task itself was never closed.
+    // The pane of a settled worker is gone (closed or lost), while the task itself was never retired.
     // The core no longer lists the terminal, which is what a `send` sees first (spec S3).
     env.paneGone = true;
     const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'sigue aqui' }, env.cwd);
@@ -1082,7 +1082,7 @@ test('suspend: parks an idle persistent worker and send brings it back silently'
     assert.match(suspended.content[0]!.text, /stays open/);
     assert.equal(suspended.details?.taskId, taskId);
     assert.ok(env.retired.includes(paneId), 'its pane and process are gone');
-    assert.equal(readTaskRecord(env.cwd, taskId)?.closedAt, null, 'the task stays open');
+    assert.equal(readTaskRecord(env.cwd, taskId)?.retiredAt, null, 'the task stays open');
     assert.notEqual(readTaskRecord(env.cwd, taskId)?.gen.consumedAt, null, 'the settlement is kept');
 
     // The core now reports the pane gone: the watch must end silently, because this death was asked
@@ -1603,7 +1603,7 @@ test('P3: a send steers a worker that is mid-turn, and the result reports the de
       assert.match(rejected, /is alive and its message channel did not confirm the write/);
       assert.match(rejected, /piher\.cmd\.p2/);
       assert.match(rejected, /Nothing is confirmed delivered/);
-      assert.match(rejected, /action "close" retires the row/);
+      assert.match(rejected, /action "retire" ends the row/);
       // `resume` only works in the task's own workspace: offering it here was a dead end.
       assert.doesNotMatch(rejected, /action "resume"/);
       assert.equal(env.commands.length, panesBefore + 1, 'the write did land in the core');
@@ -1769,7 +1769,7 @@ test('tasks: a spawn outside a git repository records under the agent dir, and s
     const taskId = spawned.details?.taskId as string;
     assert.match(taskId, /^[0-9a-f-]{8,}$/);
     const row = readTaskRecord(env.cwd, taskId);
-    assert.ok(row, 'the task has a record: it can be listed, closed and resumed after a restart');
+    assert.ok(row, 'the task has a record: it can be listed, retired and resumed after a restart');
     assert.equal(row.taskId, taskId);
     // Resume gets past the lookup instead of refusing for want of a repository.
     assert.match(
@@ -1795,7 +1795,7 @@ test('tasks: outside a repository the record and its view id outlive a restart, 
     writeTaskView(masterSession(env.cwd), [dangling]);
     await env.remount!('reload');
     assert.match(
-      await runSubagentRejects(env.pi, { action: 'close', agentId: dangling.slice(0, 8) }, env.cwd),
+      await runSubagentRejects(env.pi, { action: 'retire', agentId: dangling.slice(0, 8) }, env.cwd),
       /has no record in this repository's tasks/,
       'a view id no record answers for names the reason instead of reading as unknown',
     );
@@ -1898,7 +1898,7 @@ test('slugs: spawn allocates and dedupes; list/send accept slug, slug@paneId, an
 
 /* ── P1: TaskRow + the two documents ───────────────────────────── */
 
-test('tasks: a reload restores two workers from the records, and both close by ref', async () => {
+test('tasks: a reload restores two workers from the records, and both retire by ref', async () => {
   const sessionStamp = '2026-11-07T00-00-00-000Z_aaaaaaaa-0000-4000-8000-000000000000.jsonl';
   const sessionFor = (cwd: string): string => join(cwd, sessionStamp);
   await withWorkerEnv(async (env) => {
@@ -1921,10 +1921,10 @@ test('tasks: a reload restores two workers from the records, and both close by r
     assert.equal(refs.length, 2, `a reload lists both workers: ${text}`);
     for (const ref of refs) assert.match(ref, /^[a-z0-9-]+@p[0-9]+$/);
 
-    // Both refs close: the pane is gone, so the probe says no turn is in flight to protect.
+    // Both refs retire: the pane is gone, so the probe says no turn is in flight to protect.
     for (const ref of refs) {
-      const closed = await runSubagent(env.pi, { action: 'close', agentId: ref }, env.cwd);
-      assert.match(closed.content[0]!.text, /closed — pane and tab gone/);
+      const retired = await runSubagent(env.pi, { action: 'retire', agentId: ref }, env.cwd);
+      assert.match(retired.content[0]!.text, /retired — pane and tab gone/);
     }
 
     // The view references both ids, and each record file holds its row.
@@ -1935,7 +1935,7 @@ test('tasks: a reload restores two workers from the records, and both close by r
       assert.equal(row.taskId, taskId);
       assert.equal(row.description, i === 0 ? 'reload probe one' : 'reload probe two');
       assert.equal(row.gen.paneId, refs[i]!.split('@')[1]);
-      assert.ok(row.closedAt !== null, 'close wrote the decision into the record');
+      assert.ok(row.retiredAt !== null, 'retire wrote the decision into the record');
     }
 
     // No session entry was appended: the branch is not a document in this model.
@@ -1962,7 +1962,7 @@ function stableRowFields(row: TaskRow) {
     cwd: row.cwd,
     worktree: row.worktree,
     createdAt: row.createdAt,
-    closedAt: row.closedAt,
+    retiredAt: row.retiredAt,
     gen: {
       paneId: row.gen.paneId,
       slug: row.gen.slug,
@@ -1975,7 +1975,7 @@ function stableRowFields(row: TaskRow) {
   };
 }
 
-test('ownership: foreign rows list marked, close final, a relaunch starts new', async () => {
+test('ownership: foreign rows list marked, retire final, a relaunch starts new', async () => {
   // Two mounts share one repository directory with different session files. Foreignness derives
   // from the view alone: a record the view does not name belongs to another session (S10 keeps
   // the durable facts fixed, so no owner field exists to read).
@@ -2055,8 +2055,8 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
       const gone = (await runSubagent(bMount.pi, { action: 'list' }, env.cwd)).content[0]!.text;
       assert.equal(gone, 'No subagents started (from this session view).');
 
-      // B's close drives one worker per id form the list line offers. The agents are idle,
-      // so no turn blocks any close; nothing is adopted anywhere.
+      // B's retire drives one worker per id form the list line offers. The agents are idle,
+      // so no turn blocks any retire; nothing is adopted anywhere.
       bMode = 'idle';
       const closes = [
         w1!.slug,
@@ -2065,8 +2065,8 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
         w4!.taskId.slice(0, 8),
       ];
       for (const ref of closes) {
-        const closed = await runSubagent(bMount.pi, { action: 'close', agentId: ref }, env.cwd);
-        assert.match(closed.content[0]!.text, /closed — pane and tab gone/, `close by ${ref}`);
+        const retired = await runSubagent(bMount.pi, { action: 'retire', agentId: ref }, env.cwd);
+        assert.match(retired.content[0]!.text, /retired — pane and tab gone/, `retire by ${ref}`);
       }
       assert.deepEqual(bKilled, [
         'kill:p2', 'remove:p2', 'kill:p3', 'remove:p3',
@@ -2075,23 +2075,23 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
       for (const w of workers) {
         const row = readTaskRecord(env.cwd, w.taskId);
         assert.ok(row, `${w.paneId} record exists`);
-        assert.ok(row.closedAt !== null, `${w.paneId} decision lands`);
+        assert.ok(row.retiredAt !== null, `${w.paneId} decision lands`);
       }
-      assert.equal(readTaskView(bSession), null, 'closes adopt nothing into the view');
+      assert.equal(readTaskView(bSession), null, 'retires adopt nothing into the view');
 
       // A's rows are still open in A's memory, but the refresh adopts the record's decision:
       // send and resume refuse with finality, and the next list drops them — all with no reload.
       assert.match(
         await runSubagentRejects(env.pi, { action: 'send', agentId: 'p2', message: 'x' }, env.cwd),
-        /closed by the master/);
+        /retired by the master/);
       assert.match(
         await runSubagentRejects(env.pi, { action: 'resume', taskId: w1!.taskId }, env.cwd),
-        /closed by the master/);
+        /retired by the master/);
       assert.equal(
         (await runSubagent(env.pi, { action: 'list' }, env.cwd)).content[0]!.text,
         'No subagents started (from this session view).');
 
-      // A's relaunch of its B-closed row starts a new own task (S2): new id, same brief, and the
+      // A's relaunch of its B-retired row starts a new own task (S2): new id, same brief, and the
       // old record stays final on its original pane.
       const aRetried = await runSubagent(env.pi, { action: 'spawn', taskId: w1!.taskId }, env.cwd);
       assert.match(aRetried.content[0]!.text, /^started subagent/);
@@ -2099,13 +2099,13 @@ test('ownership: foreign rows list marked, close final, a relaunch starts new', 
       assert.ok(aNewId && aNewId !== w1!.taskId, 'a new task, not a resurrection');
       const aOldRow = readTaskRecord(env.cwd, w1!.taskId);
       assert.ok(aOldRow, 'the old record still exists');
-      assert.ok(aOldRow.closedAt !== null, 'the old row stays final');
-      assert.equal(aOldRow.gen.paneId, 'p2', 'no new generation on the closed task');
+      assert.ok(aOldRow.retiredAt !== null, 'the old row stays final');
+      assert.equal(aOldRow.gen.paneId, 'p2', 'no new generation on the retired task');
       const aNewRow = readTaskRecord(env.cwd, aNewId);
       assert.ok(aNewRow, 'the new record exists');
       assert.equal(aNewRow.description, 'shared worker one');
 
-      // A relaunch of a foreign closed task starts a NEW task (S2): a new id in B's view alone,
+      // A relaunch of a foreign retired task starts a NEW task (S2): a new id in B's view alone,
       // the stored brief, A's row identity and decision unchanged (delivery excluded).
       const aRecordBefore = stableRowFields(readTaskRecord(env.cwd, w1!.taskId)!);
       const retried = await runSubagent(
@@ -2147,7 +2147,7 @@ test('PIHER_SPAWN_INTERVAL_MS: a burst of delegations boots one at a time', asyn
   }, { policy: { spawnIntervalMs: 500 } });
 });
 
-test('tasks: spawn and close create exactly the two documents, nothing else', async () => {
+test('tasks: spawn and retire create exactly the two documents, nothing else', async () => {
   // The phase headline: one task record plus the session view — no ledger, no registry file,
   // no branch entry, and no status key anywhere in either document.
   const stamp = '2026-11-07T00-00-00-000Z_dddddddd-0000-4000-8000-000000000000.jsonl';
@@ -2185,8 +2185,8 @@ test('tasks: spawn and close create exactly the two documents, nothing else', as
     await waitFor(() => env.frames.length === 1);
     const taskId = spawned.details?.taskId as string;
     env.paneGone = true;
-    const closed = await runSubagent(env.pi, { action: 'close', agentId: 'p2' }, env.cwd);
-    assert.match(closed.content[0]!.text, /closed — pane and tab gone/);
+    const retired = await runSubagent(env.pi, { action: 'retire', agentId: 'p2' }, env.cwd);
+    assert.match(retired.content[0]!.text, /retired — pane and tab gone/);
 
     // Document one: the task record holds exactly one row, with the decision and no status.
     const recordFile = taskRecordPath(repoTasksDir(env.cwd)!, taskId);
@@ -2197,7 +2197,7 @@ test('tasks: spawn and close create exactly the two documents, nothing else', as
     const row = readTaskRecord(env.cwd, taskId);
     assert.ok(row, 'the record parses');
     assert.equal(row.taskId, taskId);
-    assert.ok(row.closedAt !== null, 'close wrote the decision');
+    assert.ok(row.retiredAt !== null, 'retire wrote the decision');
     assert.ok(!keysOf(recordJson).includes('status'), 'no status key anywhere in the record');
 
     // Document two: the session view references exactly this task id, as ids and nothing else.
