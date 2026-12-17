@@ -536,8 +536,9 @@ export interface SubagentPort {
    *  a report. */
   listRunningSubs(): WorkerWidgetRow[];
   /** Running counts with the given panes set aside, for the notice buffer's wake verdict:
-   *  blocking tasks still out, and tasks of any kind still out. Set aside is the batch being
-   *  delivered — its rows are settled whatever their `consumedAt` still says. */
+   *  blocking tasks still out, and tasks of any kind still out — only rows that can still settle
+   *  count (a row observed without a pane is not a barrier). Set aside is the batch being delivered —
+   *  its rows are settled whatever their `consumedAt` still says. */
   pendingWakeCounts?(
     excludePanes: ReadonlySet<string>,
   ): { barrierPending: number; totalPending: number };

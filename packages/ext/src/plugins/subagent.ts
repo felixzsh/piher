@@ -647,12 +647,16 @@ export default function subagentPlugin(ctx: Context): void {
     }));
   }
 
+  /** A row observed without a pane cannot settle or report on its own; the watch that announces its
+   *  death/report owns the wake. It must never hold a barrier or read as a running worker. */
+  const observedDead = (taskId: string): boolean => observations.get(taskId)?.paneExists === false;
+
   const boundPort: SubagentPort = {
     listRunningSubs() {
       // The widget shows the tasks still awaiting a report. The state text comes from the last
       // observation, defaulting to the zero-observation base a fresh spawn shares (S26).
       return [...tasks.values()]
-        .filter((s) => isActionable(s) && s.gen.consumedAt === null)
+        .filter((s) => isActionable(s) && s.gen.consumedAt === null && !observedDead(s.taskId))
         .map((s): WorkerWidgetRow => ({
           paneId: s.gen.paneId,
           slug: s.gen.slug,
@@ -667,7 +671,7 @@ export default function subagentPlugin(ctx: Context): void {
       let totalPending = 0;
       for (const s of tasks.values()) {
         if (!isActionable(s) || s.gen.consumedAt !== null) continue;
-        if (excludePanes.has(s.gen.paneId)) continue;
+        if (excludePanes.has(s.gen.paneId) || observedDead(s.taskId)) continue;
         totalPending += 1;
         if (s.blocking !== false) barrierPending += 1;
       }
@@ -770,24 +774,49 @@ export default function subagentPlugin(ctx: Context): void {
   /** The gap between two spawn starts: what keeps a fan-out from being a burst of boots. */
   const spawnIntervalMs = d.policy?.spawnIntervalMs ?? runtimePolicy.spawnIntervalMs;
 
+  /** The terminal ids the core currently lists; null when it cannot be asked (blindness is not death). */
+  async function readLiveTerminalIds(): Promise<ReadonlySet<string> | null> {
+    if (!client.available) return null;
+    try {
+      return new Set((await client.listTerminals()).map((terminal) => terminal.id));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Restored rows still awaiting a report whose pane the core does not list are `no pane` work:
+   *  mark them dead before any replay verdict is measured, so they cannot hold the wake frontier as
+   *  phantom blocking workers. They stay actionable for `resume`/`close`. */
+  function noteGoneRestoredPanes(liveTerminalIds: ReadonlySet<string>): void {
+    for (const entry of tasks.values()) {
+      if (!isActionable(entry) || entry.gen.consumedAt !== null || pollers.has(entry.gen.paneId)) continue;
+      if (!liveTerminalIds.has(entry.gen.paneId)) {
+        noteObservation(entry.taskId, { paneExists: false, agentStatus: null, lastActivityMs: null });
+      }
+    }
+  }
+
   /** Re-arm settlement watches after a restart: only rows still awaiting a report whose pane core
    *  still lists. A delivered report needs no watch; a closed task is final; a gone pane is
-   *  `resume` work, not a re-arm. The liveness lookup decides — never a stored status. */
-  async function recoverRunningPollers(via: string): Promise<void> {
+   *  `resume` work, not a re-arm, observed dead so it never holds the wake frontier. The liveness
+   *  lookup decides — never a stored status. */
+  async function recoverRunningPollers(
+    via: string,
+    preloadedLive?: ReadonlySet<string> | null,
+  ): Promise<void> {
     if (!client.available) return;
     const running = [...tasks.values()].filter((s) =>
       isActionable(s) && s.gen.consumedAt === null && !pollers.has(s.gen.paneId));
     if (running.length === 0) return;
-    let liveTerminalIds: ReadonlySet<string>;
-    try {
-      liveTerminalIds = new Set((await client.listTerminals()).map((terminal) => terminal.id));
-    } catch {
-      return; // liveness lookup failed → do not guess
-    }
+    const liveTerminalIds = preloadedLive === undefined ? await readLiveTerminalIds() : preloadedLive;
+    if (liveTerminalIds === null) return; // liveness lookup failed → do not guess
     const recovered: string[] = [];
     for (const entry of running) {
-      // A gone pane is resume work, not a re-arm.
-      if (!liveTerminalIds.has(entry.gen.paneId)) continue;
+      if (!liveTerminalIds.has(entry.gen.paneId)) {
+        // A gone pane is resume work, not a re-arm; observed dead, it stops counting as a barrier.
+        noteObservation(entry.taskId, { paneExists: false, agentStatus: null, lastActivityMs: null });
+        continue;
+      }
       // Only a watch that actually armed is announced: `startPoller` answers that fact, not the intent.
       if (await startPoller(entry.gen.paneId, entry.cwd, entry.gen.startedAt, entry.description)) {
         recovered.push(`${entry.gen.paneId} (${entry.description})`);
@@ -866,17 +895,21 @@ export default function subagentPlugin(ctx: Context): void {
     // configured override, else the process checkout.
     const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
     restoreTasks(board, typeof ctxCwd === 'string' ? ctxCwd : undefined);
+    const restoredLive = await readLiveTerminalIds();
+    if (restoredLive !== null) noteGoneRestoredPanes(restoredLive);
     await replaySettlementLedger(typeof ctxCwd === 'string' ? ctxCwd : undefined);
     await recoverOrphanedSettlementsFor(typeof ctxCwd === 'string' ? ctxCwd : undefined);
-    await recoverRunningPollers('session_start');
+    await recoverRunningPollers('session_start', restoredLive);
   });
   scoped.on('session_tree', async (_event: unknown, eventCtx: unknown) => {
     // S9: a branch navigation may land on a session file with another id: both stay mine.
     noteOwnSession();
     const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
     restoreTasks(board, typeof ctxCwd === 'string' ? ctxCwd : undefined);
+    const restoredLive = await readLiveTerminalIds();
+    if (restoredLive !== null) noteGoneRestoredPanes(restoredLive);
     await replaySettlementLedger(typeof ctxCwd === 'string' ? ctxCwd : undefined);
-    await recoverRunningPollers('session_tree');
+    await recoverRunningPollers('session_tree', restoredLive);
   });
 
   /** A failing subagent call must not read as a dead worker: probe liveness first, so the model
@@ -1028,6 +1061,8 @@ export default function subagentPlugin(ctx: Context): void {
     // go, or a later zombie sweep closes the live row.
     if (previousPaneId !== entry.gen.paneId) panes.delete(previousPaneId);
     panes.set(entry.gen.paneId, entry.taskId);
+    // The new generation has not been observed yet: no stale "no pane" from its predecessor.
+    observations.delete(entry.taskId);
     writeRecord(entry);
     // S7/S12: the generation changed, so the settlement document's name changed with it
     // (`piher.rep.<pane>`). Arm the watch for the pane that now exists: the previous generation's

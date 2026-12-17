@@ -13,7 +13,8 @@ import type { TerminalInfo } from '../../src/core-client.ts';
 import { subtreeOf } from '../../src/core-client.ts';
 import { interruptSubtree, planOrphanRecovery, reapSubtree } from '../../src/subagent-lifecycle.ts';
 import type { SubtreeCounts } from '../../src/task-row.ts';
-import { recordSpawn, spawnIndexPath, writeTaskRecord } from '../../src/task-store.ts';
+import { readTaskRecord, recordSpawn, spawnIndexPath, writeTaskRecord } from '../../src/task-store.ts';
+import { planNoticeWake } from '../../src/settle-wake-core.ts';
 
 /* ── S17: reaping a subtree ─────────────────────────────────────── */
 
@@ -229,6 +230,76 @@ test('ownSubtreeCounts: the account means the same thing before and after a rest
   const after = await read(false);
   assert.deepEqual(before, { spawned: 2, settled: 2, failed: 0, unaccounted: 0 });
   assert.deepEqual(after, before, 'the restored process reports the same account, closed child included');
+});
+
+test('restore: a row whose pane is gone is observed dead and does not hold the wake frontier', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'restore-gone-'));
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const sessionFile = join(cwd, 'sess-gone.jsonl');
+  const taskId = 'task-stale-review';
+  seedTaskDocuments(sessionFile, [{
+    taskId, paneId: 'p-stale', tabId: '', tabName: '', cwd, description: 'stale reviewer',
+    lifecycle: 'one-shot', sessionFile: null, createdAt: 1_000,
+  }]);
+  const { root, pi, port } = await mountSubagent({
+    deps: { getCwd: () => cwd, getSessionFile: () => sessionFile },
+  });
+  try {
+    await fire(pi, 'session_start', { reason: 'reload' }, {});
+    assert.equal(readTaskRecord(cwd, taskId)?.gen.consumedAt ?? null, null, 'a gone pane is resume work, not a new settlement');
+    const counts = port.current?.pendingWakeCounts?.(new Set()) ?? { barrierPending: -1, totalPending: -1 };
+    assert.deepEqual(counts, { barrierPending: 0, totalPending: 0 }, 'a dead-pane row is not a barrier');
+    assert.deepEqual(
+      planNoticeWake({ info: { kind: 'settled', blocking: true }, barrierPendingAfter: counts.barrierPending, totalPendingAfter: counts.totalPending }),
+      { wake: true },
+      'so the next live settlement wakes the master instead of storing silently',
+    );
+    assert.deepEqual(port.current?.listRunningSubs(), [], 'a dead row does not read as running');
+  } finally {
+    await root.fiber.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('pending wake counts and the running list ignore an observed dead pane, keeping live siblings', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dead-pane-pending-'));
+  mkdirSync(join(cwd, '.git'), { recursive: true });
+  const stale = taskRow({
+    taskId: 'task-stale', paneId: 'p-stale', cwd, description: 'stale reviewer', lifecycle: 'one-shot',
+  });
+  const live = taskRow({
+    taskId: 'task-live', paneId: 'p-live', cwd, description: 'live worker', lifecycle: 'persistent', blocking: true,
+  });
+  const { root, pi, port } = await mountSubagent({
+    client: {
+      getTerminal: async (id) => id === 'p-live'
+        ? terminalInfo({ id, state: 'live', status: 'working' })
+        : null,
+    },
+    deps: { initialTasks: [stale, live], getCwd: () => cwd, getSessionFile: () => null },
+  });
+  try {
+    const listed = (await runSubagent(pi, { action: 'list' }, cwd)).content[0]!.text;
+    assert.match(listed, /p-stale \[no pane\]/, 'the dead row is still listed, never dropped');
+    assert.deepEqual(
+      port.current?.listRunningSubs().map((s) => s.paneId),
+      ['p-live'],
+      'only the live sibling still reads as running',
+    );
+    assert.deepEqual(
+      port.current?.pendingWakeCounts?.(new Set()),
+      { barrierPending: 1, totalPending: 1 },
+      'the dead pane is not a barrier; the live sibling still is',
+    );
+    assert.deepEqual(
+      port.current?.pendingWakeCounts?.(new Set(['p-live'])),
+      { barrierPending: 0, totalPending: 0 },
+      'so a live worker\'s settlement closes the frontier instead of storing silently',
+    );
+  } finally {
+    await root.fiber.dispose();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test('tasks: a worker whose pane is gone is listed as actionable, not dropped', async () => {
