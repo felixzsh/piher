@@ -205,6 +205,8 @@ function reviveIdentity(kind: string, recordedBase: string | undefined): {
   role: string;
   lifecycle: Lifecycle;
   delegate: boolean;
+  model: string | null;
+  thinking: string | null;
   env: Record<string, string>;
 } {
   // A "task" pane was spawned with no role of its own: the same substitution the spawn made.
@@ -214,10 +216,16 @@ function reviveIdentity(kind: string, recordedBase: string | undefined): {
   const baseDir = recordedBase ?? roleBaseFromEnv();
   try {
     const composed = composeForRole(role, [], { loadRoleOpts: { baseDir } });
+    const model = typeof composed.role.model === 'string' && composed.role.model.trim()
+      ? composed.role.model.trim() : null;
+    const thinking = typeof composed.role.thinking === 'string' && composed.role.thinking.trim()
+      ? composed.role.thinking.trim() : null;
     return {
       role,
       lifecycle: composed.role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
       delegate: composed.role.manifest.delegate !== undefined,
+      model,
+      thinking,
       env: spawnRoleEnv(composed, baseDir),
     };
   } catch (err) {
@@ -966,12 +974,14 @@ export default function subagentPlugin(ctx: Context): void {
       ? latest.gen.sessionFile : null;
     // D86 trust matches spawn; revive has no tool context, so use the process cwd.
     const approve = await approveFor(entry.cwd, process.cwd());
-    const argv = launchParts(resumeFile, null, null, approve);
     // S14: the role's facts come from its file at the base the SPAWN used (recorded on the row),
     // and a file nobody can read refuses the revive here — before a pane exists to carry the wrong
-    // role.
+    // role. The role's model and thinking are passed just as the spawn does: resuming a session
+    // otherwise inherits the model that session last recorded, which may be a retired or different
+    // provider/model.
     const identity = reviveIdentity(entry.kind, latest.roleBase ?? entry.roleBase);
     const lifecycle = identity.lifecycle;
+    const argv = launchParts(resumeFile, identity.model, identity.thinking, approve);
     // S6: a revive continues the SAME level, so the ceiling a fresh spawn of this child would have
     // carried is the one to hand it now. Resolved on this call from the live declaration — a frozen
     // start-time number would let a revived level spawn past the belt its first generation obeyed.

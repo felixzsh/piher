@@ -423,6 +423,8 @@ interface WorkerEnv {
   retired: string[];
   /** env blocks handed to `terminal.run` in spawn order. */
   spawnEnvs: Array<Record<string, string>>;
+  /** argv handed to `terminal.run` in spawn order. */
+  spawnArgvs: Array<readonly string[]>;
   /** `herdr.*` label blocks handed to `terminal.run` in spawn order. */
   spawnLabels: Array<Record<string, string>>;
   /** The labels each pane was created with, what `terminal.get` reports back: a spawned worker carries
@@ -523,7 +525,7 @@ async function withWorkerEnv(
   let wake = false;
   const env: WorkerEnv = {
     cwd, home, pi: undefined as never, port: undefined as never, frames: [], terminals: [],
-    retired: [], spawnEnvs: [], spawnLabels: [],
+    retired: [], spawnEnvs: [], spawnArgvs: [], spawnLabels: [],
     paneLabels: new Map(),
     parkPollers: () => { parked = true; }, rejectSend: false, sendError: null, sendDelayMs: 0, paneGone: false, paneFinished: false,
     finishedPanes: new Set<string>(), answerAndExit: false,
@@ -711,6 +713,7 @@ async function withWorkerEnv(
     listTerminals: async () => env.terminals,
     run: async (o) => {
       env.spawnEnvs.push(o.env ?? {});
+      env.spawnArgvs.push(o.argv ?? []);
       env.spawnLabels.push(o.labels ?? {});
       // A new pane exists, so the old pane's disappearance no longer describes this worker.
       env.paneGone = false;
@@ -1175,6 +1178,38 @@ test('revive: the second fact is re-derived from the role file, at the base the 
     assert.equal(env.spawnEnvs.length, 3);
     assert.equal(env.spawnEnvs[2]!.PIHER_SUBAGENT, '1');
     assert.equal(env.spawnEnvs[2]!.PIHER_DELEGATE, undefined, 'no declaration in the file, no master tree');
+  }, { paneSeq: true });
+});
+
+test('revive: the role model and thinking override the session\'s recorded model', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const agentsDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(agentsDir, { recursive: true });
+    writeFileSync(join(agentsDir, 'project-owner.json'), JSON.stringify({
+      name: 'project-owner', version: '1.0.0',
+      model: 'acme/lead-model', thinking: 'high',
+      manifest: { tools: ['read', 'subagent'], delegate: {} },
+    }));
+    const spawned = await runSubagent(
+      env.pi,
+      { description: 'owner', prompt: PROMPT, role: 'project-owner' },
+      env.cwd,
+    );
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: still here');
+    env.paneGone = true;
+    const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue again' }, env.cwd);
+    assert.match(sent.content[0]!.text, /Message sent to subagent/);
+    assert.equal(env.spawnArgvs.length, 2, 'spawn and revive each created a terminal');
+    for (const [index, argv] of env.spawnArgvs.entries()) {
+      const arg = (flag: string): string | undefined => argv[argv.indexOf(flag) + 1];
+      assert.equal(arg('--provider'), 'acme', `argv ${index} provider`);
+      assert.equal(arg('--model'), 'lead-model', `argv ${index} model`);
+      assert.equal(arg('--thinking'), 'high', `argv ${index} thinking`);
+    }
   }, { paneSeq: true });
 });
 
