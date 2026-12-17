@@ -1,25 +1,25 @@
 /**
- * The `piher-roles` prompt section: which roles a spawn can name, derived from the role manifests
- * (never from prose). S20 — one line per visible role, ordered by layer then name, deduped by name,
- * closing with the default line; `master` and `modelInvocable: false` roles are absent.
+ * The `piher-agents` prompt section: which agents a spawn can name, derived from the agent manifests
+ * (never from prose). S20 — one line per visible agent, ordered by layer then name, deduped by name,
+ * closing with the default line; `master` and `modelInvocable: false` agents are absent.
  *
- * A static skill file cannot enumerate roles that appear per workspace, and an action would spend a
+ * A static skill file cannot enumerate agents that appear per workspace, and an action would spend a
  * round trip on text that fits in the prompt for free — so the catalog is prompt-only (S21/S22).
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESERVED_ROLE_NAMES, roleLayers } from './role-loader.ts';
+import { RESERVED_AGENT_NAMES, agentLayers } from './agent-loader.ts';
 
-/** Prompt-budget cap: past this the section says how many roles it left out. */
-export const CATALOG_MAX_ROLES = 12;
-/** The role piher composes when a spawn omits `role`. */
-export const DEFAULT_ROLE_NAME = 'worker-default';
+/** Prompt-budget cap: past this the section says how many agents it left out. */
+export const CATALOG_MAX_AGENTS = 12;
+/** The agent piher composes when a spawn omits `agent`. */
+export const DEFAULT_AGENT_NAME = 'worker-default';
 
 export interface CatalogEntry {
   name: string;
   /** Manifest `description`; absent when the file does not carry one. */
   description?: string;
-  /** `false` keeps a role launchable by name but out of the catalog. */
+  /** `false` keeps an agent launchable by name but out of the catalog. */
   modelInvocable?: boolean;
   /** Layer index (0 = workspace, 1 = user); ordering and dedupe only — the lower layer wins. */
   layer: number;
@@ -31,7 +31,7 @@ export interface CatalogEntry {
  */
 export function catalogEntries(opts?: { baseDir?: string; userDir?: string }): CatalogEntry[] {
   const entries: CatalogEntry[] = [];
-  roleLayers(opts).slice(0, 2).forEach((layer, layerIndex) => {
+  agentLayers(opts).slice(0, 2).forEach((layer, layerIndex) => {
     let files: string[];
     try {
       files = readdirSync(layer.dir);
@@ -61,23 +61,23 @@ export function catalogEntries(opts?: { baseDir?: string; userDir?: string }): C
 }
 
 /** Renders the section body. Deterministic: same entries in, byte-identical text out. */
-export function renderRoleCatalog(
+export function renderAgentCatalog(
   entries: readonly CatalogEntry[],
-  opts?: { maxRoles?: number; searchDirs?: readonly string[] },
+  opts?: { maxAgents?: number; searchDirs?: readonly string[] },
 ): string {
-  const max = opts?.maxRoles ?? CATALOG_MAX_ROLES;
+  const max = opts?.maxAgents ?? CATALOG_MAX_AGENTS;
   const ordered = [...entries].sort((a, b) => a.layer - b.layer || a.name.localeCompare(b.name));
   const seen = new Set<string>();
   const visible: CatalogEntry[] = [];
   for (const entry of ordered) {
     if (seen.has(entry.name)) continue; // Higher layer wins.
     seen.add(entry.name);
-    if (RESERVED_ROLE_NAMES.includes(entry.name)) continue; // master is the caller; worker-default is the default line.
+    if (RESERVED_AGENT_NAMES.includes(entry.name)) continue; // master is the caller; worker-default is the default line.
     if (entry.modelInvocable === false) continue;
     visible.push(entry);
   }
 
-  const lines = ['Roles a `subagent` spawn can name (`role` parameter):'];
+  const lines = ['Agents a `subagent` spawn can name (`agent` parameter):'];
   for (const entry of visible.slice(0, max)) {
     const description = entry.description?.replace(/\s+/g, ' ').trim();
     lines.push(`- ${entry.name} — ${description || '(no description)'}`);
@@ -87,13 +87,13 @@ export function renderRoleCatalog(
     const where = opts?.searchDirs?.length
       ? ` (${opts.searchDirs.join(', ')})`
       : ' (`.piher/agents/`, `~/.pi/agent/piher/agents/`)';
-    lines.push(`- … ${hidden} more not listed here${where}; an unknown-role error names them all`);
+    lines.push(`- … ${hidden} more not listed here${where}; an unknown-agent error names them all`);
   }
-  lines.push(`- (default) — \`${DEFAULT_ROLE_NAME}\`, used when \`role\` is omitted`);
+  lines.push(`- (default) — \`${DEFAULT_AGENT_NAME}\`, used when \`agent\` is omitted`);
   return lines.join('\n');
 }
 
 /** Every spawn-target directory a truncation notice can point at. */
 export function catalogSearchDirs(opts?: { baseDir?: string; userDir?: string }): string[] {
-  return roleLayers(opts).slice(0, 2).map((layer) => layer.dir);
+  return agentLayers(opts).slice(0, 2).map((layer) => layer.dir);
 }

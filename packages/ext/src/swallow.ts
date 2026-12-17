@@ -5,7 +5,7 @@
  */
 
 export interface SwallowedError {
-  /** Stable site label, e.g. 'role.persist-switch'. */
+  /** Stable site label, e.g. 'agent.persist-switch'. */
   readonly tag: string;
   readonly message: string;
   /** Epoch ms. */

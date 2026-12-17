@@ -1,5 +1,5 @@
 /**
- * Role manifest file format + validator; the contract document is `schemas/role-manifest.schema.json`.
+ * Agent manifest file format + validator; the contract document is `schemas/agent-manifest.schema.json`.
  * Validation is hand-written with zero dependencies so workers carry no ajv overhead. Strict: unknown
  * top-level keys are reported (a typo like "rulez" must not silently fail) and every issue is
  * collected in one pass so a manifest can be repaired in one go.
@@ -12,14 +12,14 @@ export type UnknownToolStance = 'allow' | 'deny';
 /** pi's thinking levels, ascending. `--thinking` on the child's argv; never carried in its runtime env. */
 export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
-/** S9/S54: a worker's lifetime is the role's — `one-shot` settles, reports and exits, `persistent` stays for `send`. */
+/** S9/S54: a worker's lifetime is the agent's — `one-shot` settles, reports and exits, `persistent` stays for `send`. */
 export const LIFECYCLES = ['persistent', 'one-shot'] as const;
 export type Lifecycle = (typeof LIFECYCLES)[number];
 
 /**
- * The delegation declaration — the `delegate` key. Its presence is what makes a role a *delegating
- * role* (`spec/delegation-depth` S1): the name is the operator's, the fact is this key. `spawn`
- * NARROWS the roles it may spawn; omitting it (`"delegate": {}`) accepts every role the catalog
+ * The delegation declaration — the `delegate` key. Its presence is what makes an agent a *delegating
+ * agent* (`spec/delegation-depth` S1): the name is the operator's, the fact is this key. `spawn`
+ * NARROWS the agents it may spawn; omitting it (`"delegate": {}`) accepts every agent the catalog
  * resolves, delegating or not (S3). Nothing delegates unless a file says so, which is what keeps the
  * default flat without forbidding depth.
  */
@@ -29,7 +29,7 @@ export interface DelegateDeclaration {
 
 /**
  * The declaration as a runtime shape may carry it (an env-carried manifest, a session record): a
- * spawn list of role names, `{}` for an open declaration, and nothing at all for anything else. The
+ * spawn list of agent names, `{}` for an open declaration, and nothing at all for anything else. The
  * sanitizer is the only place an unknown shape becomes a declaration, so a hand-written env or an old
  * record can never authorize an edge the file format would have refused.
  */
@@ -40,32 +40,32 @@ export function sanitizeDelegateDeclaration(value: unknown): DelegateDeclaration
   const raw: unknown = value.spawn;
   if (raw === undefined) return {};
   if (!Array.isArray(raw)) return undefined;
-  const spawn = [...new Set(raw.filter((n): n is string => typeof n === 'string' && ROLE_NAME_RE.test(n)))];
+  const spawn = [...new Set(raw.filter((n): n is string => typeof n === 'string' && AGENT_NAME_RE.test(n)))];
   // A list nothing valid survives is NOT an open declaration: garbage must never widen an edge.
   return spawn.length > 0 ? { spawn } : undefined;
 }
 
-export interface RoleManifest {
+export interface AgentManifest {
   name: string;
   version: string;
-  /** WS-D10: `provider/model` routing by role; omitted means follow the process default (spawn injects `--provider/--model`). */
+  /** WS-D10: `provider/model` routing by agent; omitted means follow the process default (spawn injects `--provider/--model`). */
   model?: string;
   /** Thinking level for the child launch (spawn injects `--thinking`); omitted means the process default. */
   thinking?: ThinkingLevel;
   description?: string;
-  /** P0 per-role guidelines (RFC §4.6): constraints a tool set cannot express; injected as a prompt section. */
+  /** P0 per-agent guidelines (RFC §4.6): constraints a tool set cannot express; injected as a prompt section. */
   guidelines?: string[];
-  /** Prose too long for a bullet: injected after `guidelines` in the same `piher-role` prompt section. */
+  /** Prose too long for a bullet: injected after `guidelines` in the same `piher-agent` prompt section. */
   instructions?: string;
-  /** Lifetime of a worker of this role (S9); omitted means `persistent`. Never a per-spawn choice. */
+  /** Lifetime of a worker of this agent (S9); omitted means `persistent`. Never a per-spawn choice. */
   lifecycle?: Lifecycle;
-  /** `false` keeps the role launchable by name but out of the master's role catalog (internal/experimental). */
+  /** `false` keeps the agent launchable by name but out of the master's agent catalog (internal/experimental). */
   modelInvocable?: boolean;
   manifest: {
     tools: string[];
     /** Three-state permissions; `*` supplies the default; omitted means `{"*":"allow"}`. */
     rules?: Record<string, PermissionAction>;
-    /** S1/S3: present means this role delegates; absent means it is a worker. Outside `rules` on
+    /** S1/S3: present means this agent delegates; absent means it is a worker. Outside `rules` on
      *  purpose — `rules` grants tools, `delegate` grants the right to spawn (S4). */
     delegate?: DelegateDeclaration;
     /**
@@ -78,19 +78,19 @@ export interface RoleManifest {
 }
 
 export type ValidateResult =
-  | { ok: true; value: RoleManifest }
-  | { ok: false; code: 'INVALID_ROLE_CONFIG'; issues: string[] };
+  | { ok: true; value: AgentManifest }
+  | { ok: false; code: 'INVALID_AGENT_CONFIG'; issues: string[] };
 
-const ROLE_NAME_RE = /^[a-z0-9-]+$/;
+const AGENT_NAME_RE = /^[a-z0-9-]+$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+$/;
 const TOOL_KEY_RE = /^[a-z0-9_*-]+$/;
 const ACTIONS: readonly PermissionAction[] = ['allow', 'deny'];
 
 
-export function validateRoleManifest(input: unknown): ValidateResult {
+export function validateAgentManifest(input: unknown): ValidateResult {
   const issues: string[] = [];
   if (!isPlainObject(input)) {
-    return { ok: false, code: 'INVALID_ROLE_CONFIG', issues: ['role manifest must be a JSON object'] };
+    return { ok: false, code: 'INVALID_AGENT_CONFIG', issues: ['agent manifest must be a JSON object'] };
   }
 
   const KNOWN_TOP = new Set(['name', 'version', 'model', 'thinking', 'description', 'guidelines', 'instructions', 'modelInvocable', 'lifecycle', 'manifest']);
@@ -98,7 +98,7 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     if (!KNOWN_TOP.has(k)) issues.push(`unknown top-level key "${k}" (not in the contract; check spelling)`);
   }
 
-  if (typeof input.name !== 'string' || !ROLE_NAME_RE.test(input.name)) {
+  if (typeof input.name !== 'string' || !AGENT_NAME_RE.test(input.name)) {
     issues.push(`name must be a [a-z0-9-]+ string, got ${JSON.stringify(input.name)}`);
   }
 
@@ -175,14 +175,14 @@ export function validateRoleManifest(input: unknown): ValidateResult {
         const spawn = m.delegate.spawn;
         if (spawn !== undefined) {
           if (!Array.isArray(spawn)) {
-            issues.push('manifest.delegate.spawn must be an array of role names');
+            issues.push('manifest.delegate.spawn must be an array of agent names');
           } else if (spawn.length === 0) {
             issues.push('omit manifest.delegate.spawn instead of passing an empty array ("delegate": {} means the same)');
           } else {
             const named = new Set<string>();
             for (const entry of spawn) {
-              if (typeof entry !== 'string' || !ROLE_NAME_RE.test(entry)) {
-                issues.push(`manifest.delegate.spawn entry must be a role name ([a-z0-9-]+), got ${JSON.stringify(entry)}`);
+              if (typeof entry !== 'string' || !AGENT_NAME_RE.test(entry)) {
+                issues.push(`manifest.delegate.spawn entry must be an agent name ([a-z0-9-]+), got ${JSON.stringify(entry)}`);
               } else if (named.has(entry)) {
                 issues.push(`duplicate entry in manifest.delegate.spawn "${entry}"`);
               } else {
@@ -207,19 +207,19 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     }
 
     // S7: a declaration and the manifest it lives in must agree, and each disagreement names BOTH
-    // keys — one switch per fact, never a silent precedence. A role that mounts the tree but cannot
+    // keys — one switch per fact, never a silent precedence. An agent that mounts the tree but cannot
     // use it, or a one-shot that exits while its subtree still runs, is a mistake in the file.
     if (m.delegate !== undefined) {
       if (input.lifecycle === 'one-shot') {
         issues.push(
-          'manifest.delegate and lifecycle contradict each other: a `one-shot` role exits when it '
+          'manifest.delegate and lifecycle contradict each other: a `one-shot` agent exits when it '
           + 'settles, which would leave the subtree it spawned running behind nobody — use ' +
           '`persistent`, or drop `delegate`',
         );
       }
       if (toolList !== null && toolList.length > 0 && !toolList.includes('subagent')) {
         issues.push(
-          'manifest.delegate and manifest.tools contradict each other: the role mounts the master '
+          'manifest.delegate and manifest.tools contradict each other: the agent mounts the master '
           + `tree but "subagent" is not in its tools (${toolList.join(', ')}), so it could not use it — ` +
           'add "subagent" or drop `delegate`',
         );
@@ -232,7 +232,7 @@ export function validateRoleManifest(input: unknown): ValidateResult {
       if (denier !== null) {
         issues.push(
           `manifest.delegate and manifest.${denier} contradict each other: the rule denies "subagent", `
-          + 'so the role would mount a master tree it may never use — allow it or drop `delegate`',
+          + 'so the agent would mount a master tree it may never use — allow it or drop `delegate`',
         );
       }
     }
@@ -253,6 +253,6 @@ export function validateRoleManifest(input: unknown): ValidateResult {
     }
   }
 
-  if (issues.length > 0) return { ok: false, code: 'INVALID_ROLE_CONFIG', issues };
-  return { ok: true, value: input as unknown as RoleManifest };
+  if (issues.length > 0) return { ok: false, code: 'INVALID_AGENT_CONFIG', issues };
+  return { ok: true, value: input as unknown as AgentManifest };
 }

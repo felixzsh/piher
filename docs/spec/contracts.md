@@ -36,7 +36,7 @@ removed concept (`settled`, the ledger, `/piher-tree`) is rewritten.
 
 ## spawn
 
-Input: `prompt` (complete brief) **or** `taskId` (the stored brief of that task), `description`, `role`,
+Input: `prompt` (complete brief) **or** `taskId` (the stored brief of that task), `description`, `agent`,
 `cwd` | `worktree`, `tab`. Writes one record and appends its id to the view, then answers with
 `started subagent <slug>@<paneId> (task <taskId>, …)` and returns. The prompt is stored beside the user's
 agent directory, so a relaunch after a failure carries the brief without the master writing it again.
@@ -83,7 +83,7 @@ in flight is refused, naming `retire` (the natural next step) rather than a wait
 ## retry
 
 `agentId` or `taskId`, no message. Same task: resend the stored brief. Retired task or spent one-shot: a new
-task with the same brief, role and checkout. No stored brief: refused, naming `send`.
+task with the same brief, agent and checkout. No stored brief: refused, naming `send`.
 
 ## retire
 
@@ -105,7 +105,7 @@ terminal must still be the task's own — an address alone never identifies a co
 
 ## help
 
-One inline result: the actions, the parameters, and the placement/role notes. It names the two documents and
+One inline result: the actions, the parameters, and the placement/agent notes. It names the two documents and
 the fact that `retire` is final; it no longer mentions a ledger.
 
 ## The three texts

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 
 export function taskPromptsDir(): string {
   // pi's own agent dir wins when set (a test home, a second profile), matching how piher locates
-  // sessions and roles elsewhere.
+  // sessions and agents elsewhere.
   const base = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
   return join(base, 'piher', 'prompts');
 }

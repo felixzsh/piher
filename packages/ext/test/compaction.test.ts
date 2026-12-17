@@ -213,7 +213,7 @@ async function mountIndex(cleanup: CleanupContext, mode: IndexMode): Promise<Fak
   const env = cleanup.env();
   for (const key of [
     'PIHER_SUBAGENT', 'HC_TERMINAL_SOCKET', 'HC_TERMINAL_ID',
-    'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE', 'PIHER_DELEGATION',
+    'PIHER_AGENT_MANIFEST', 'PIHER_AGENT_BASE', 'PIHER_DELEGATION',
     'PI_SESSION_FILE', 'PI_SESSION_ID',
   ]) env.delete(key);
   if (mode === 'worker') env.set('PIHER_SUBAGENT', '1');

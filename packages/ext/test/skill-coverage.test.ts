@@ -169,7 +169,7 @@ let cached: Truth | undefined;
 /** Extraction is memoized but never swallowed: a shape change throws out of the first test. */
 const truth = (): Truth => (cached ??= extract());
 
-/** Does `text` name `word` as a whole word? `role` must not be satisfied by `roles`. */
+/** Does `text` name `word` as a whole word? `agent` must not be satisfied by `agents`. */
 const names = (text: string, word: string): boolean => {
   const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`).test(text);
@@ -199,7 +199,7 @@ test('SUBAGENT_DESCRIPTION names every action and stays inside its per-request b
 test('SUBAGENT_MANUAL stays inside the inline budget it is read through', () => {
   // An output larger than 4096 B is indexed and replaced by a pointer by the context-mode extension:
   // a help text that big arrives as "ctx_search(...) searches the whole output" and the caller never
-  // sees the manual or the role catalog. The catalog costs ~650 B, so the manual keeps 3000.
+  // sees the manual or the agent catalog. The catalog costs ~650 B, so the manual keeps 3000.
   const manual = truth().manual as string;
   assert.ok(Buffer.byteLength(manual) <= 3000, `SUBAGENT_MANUAL is ${Buffer.byteLength(manual)} B, over 3000`);
 });

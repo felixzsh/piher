@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Fail if staged source files introduce CJK in comments.
- * Runtime strings (notices, role issues) are code, not comments.
+ * Runtime strings (notices, agent issues) are code, not comments.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

@@ -1,13 +1,13 @@
 # Configuration
 
-Two planes, and nothing else: **roles** (per file) and **env** (`PIHER_*`).
+Two planes, and nothing else: **agents** (per file) and **env** (`PIHER_*`).
 
 ## Start here
 
 ```text
 /piher-config            # plane index; hands a guided change to the agent
 /piher-config show all   # effective value + where it came from, per key
-/piher-config show roles # the role plane only
+/piher-config show agents # the agent plane only
 /piher-config show env   # the env plane only
 /piher-config check      # validation across both planes
 /piher-config doc        # write the current state to a report file
@@ -21,26 +21,26 @@ write locks apply as usual.
 
 | Plane | Where it lives | Applies |
 |---|---|---|
-| `roles` | `<base>/.piher/agents/<name>.json`, then `~/.pi/agent/piher/agents/<name>.json`, then the bundled `src/agents/` | at the next spawn that names the role |
+| `agents` | `<base>/.piher/agents/<name>.json`, then `~/.pi/agent/piher/agents/<name>.json`, then the bundled `src/agents/` | at the next spawn that names the agent |
 | `env` | the process environment | to new processes only |
 
-Precedence inside the roles plane is the order above: the first layer that has the file wins, and a
+Precedence inside the agents plane is the order above: the first layer that has the file wins, and a
 malformed file is an error at the layer that holds it — piher never falls through to a lower layer
-silently. `<base>` is the directory the process was **started with** (`PIHER_ROLE_BASE`, else its cwd),
-and a spawned child inherits its spawner's base — so a role name resolves to the same file at every
-depth, and a worker placed with `cwd:`/`worktree:` still reads its roles from the base it was given
+silently. `<base>` is the directory the process was **started with** (`PIHER_AGENT_BASE`, else its cwd),
+and a spawned child inherits its spawner's base — so an agent name resolves to the same file at every
+depth, and a worker placed with `cwd:`/`worktree:` still reads its agents from the base it was given
 rather than from the checkout it works in. `master` and `worker-default` are reserved: they are read
 from the bundle only, so a stray file cannot hijack them.
 
 The env plane is one registry (`packages/ext/src/options.ts`): a knob has one name, one default, and
 one set of bounds, shared by the runtime and by this catalog. `PIHER_SUBAGENT`, `PIHER_DELEGATE`,
-`PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE` are not options: they are contracts
+`PIHER_DELEGATION`, `PIHER_AGENT_MANIFEST` and `PIHER_AGENT_BASE` are not options: they are contracts
 handed to a child at spawn. `PIHER_SUBAGENT` is *I am a child* and `PIHER_DELEGATE` is *I may
-delegate*: the second is written only when the spawned role declares `manifest.delegate`, so a child
+delegate*: the second is written only when the spawned agent declares `manifest.delegate`, so a child
 can hold a master tree and owe its own settlement at the same time. `PIHER_MAX_LEVEL` is both: the one
 knob a spawn resolves and hands down, because a level means the same thing at every depth. It has three
 values — unset derives the ceiling from the chain the caller's declaration names plus the level it
-starts from (and none when a role on that chain declares `delegate: {}`), `0` says no ceiling, `n ≥ 1`
+starts from (and none when an agent on that chain declares `delegate: {}`), `0` says no ceiling, `n ≥ 1`
 is that level — and anything else refuses the spawn (and `check` names it) instead of being read as one
 of the three.
 
@@ -48,12 +48,12 @@ of the three.
 
 | I want to… | Plane | How | When it applies |
 |---|---|---|---|
-| Add a constrained worker profile | `roles` | Write `<repo>/.piher/agents/<name>.json` (schema: `packages/ext/schemas/role-manifest.schema.json`) | the next spawn that names it |
-| Pin a model or thinking level to a role | `roles` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
-| Let a role spawn its own workers | `roles` | `manifest.delegate: {}` (any role the catalog resolves) or `manifest.delegate: { "spawn": ["<role>", …] }` (narrowed) | the next spawn of that role |
-| Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL`: `0` for no ceiling, `n ≥ 1` for that level (the root is level 1), unset to derive it from the chain the caller's declaration names (none when a role on it declares `delegate: {}`) | new pi processes, then the whole tree they spawn |
-| Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
-| Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
+| Add a constrained worker agent manifest | `agents` | Write `<repo>/.piher/agents/<name>.json` (schema: `packages/ext/schemas/agent-manifest.schema.json`) | the next spawn that names it |
+| Pin a model or thinking level to an agent | `agents` | `model: "provider/model"`, `thinking: "low"` in the manifest | the next spawn |
+| Let an agent spawn its own workers | `agents` | `manifest.delegate: {}` (any agent the catalog resolves) or `manifest.delegate: { "spawn": ["<agent>", …] }` (narrowed) | the next spawn of that agent |
+| Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL`: `0` for no ceiling, `n ≥ 1` for that level (the root is level 1), unset to derive it from the chain the caller's declaration names (none when an agent on it declares `delegate: {}`) | new pi processes, then the whole tree they spawn |
+| Make an agent clean itself up | `agents` | `lifecycle: "one-shot"` | at that worker's settlement |
+| Keep an agent out of the model-facing list | `agents` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout or window | `env` | Export the `PIHER_*` variable | new pi processes |
 | Choose where job logs are written | `env` | `PIHER_JOBS_DIR` (default: system temp `piher-jobs`) | new pi processes |
 | Make a write conflict block instead of warn | `env` | `PIHER_WRITE_LOCK=1` | new pi processes |
@@ -80,7 +80,7 @@ itself stays read-only and the actual write still goes through the normal tools 
 - **"I changed it and nothing happened"** — `check` first: an out-of-bounds value is reported and the
   runtime falls back to the default. Then confirm whether a new process is needed; env is read once at
   start.
-- **"The role is not applied"** — `show roles` prints every layer it looked at; `check` lists broken
+- **"The agent is not applied"** — `show agents` prints every layer it looked at; `check` lists broken
   JSON and ignored built-in homonyms.
 - **"A write was blocked"** — `/piher-locks` names every holder; the same table is in the
   `piher.lock.<hash>` labels (`hc get <terminal> --json`).
@@ -90,5 +90,5 @@ itself stays read-only and the actual write still goes through the normal tools 
 | Document | Content |
 |---|---|
 | [decisions.md](decisions.md) | The design decision index, each row anchored to the code |
-| [role-manifest.schema.json](../packages/ext/schemas/role-manifest.schema.json) | The role contract: keys and types |
+| [agent-manifest.schema.json](../packages/ext/schemas/agent-manifest.schema.json) | The agent contract: keys and types |
 | [INSTALL.md](INSTALL.md) | Install, use, compatibility matrix |

@@ -1,6 +1,6 @@
 /**
  * A settlement travels as a custom `piher.settlement` message: the transcript draws a card
- * (name, role, outcome, elapsed) while the text the model reads stays exactly the settlement
+ * (name, agent, outcome, elapsed) while the text the model reads stays exactly the settlement
  * notice. A host without custom-message support gets the same text as a plain user message, so
  * delivery never depends on the rendering.
  */
@@ -13,8 +13,8 @@ export type SettlementOutcome = 'settled' | 'failed' | 'closed';
 /** Card fields only — the notice text itself is the message content. */
 export interface SettlementCard {
   name: string;
-  /** Role name from the ledger row's `kind`; `null` for a plain task. */
-  role: string | null;
+  /** Agent name from the ledger row's `kind`; `null` for a plain task. */
+  agent: string | null;
   outcome: SettlementOutcome;
   /** Worker lifetime, spawn → settlement; `null` when the row is gone. */
   elapsedMs: number | null;
@@ -29,8 +29,8 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}m`;
 }
 
-/** `kind` is the ledger row's role label; `'task'` (the default) means the worker ran no role. */
-export function settlementRole(kind: string | null | undefined): string | null {
+/** `kind` is the ledger row's agent label; `'task'` (the default) means the worker ran no agent. */
+export function settlementAgent(kind: string | null | undefined): string | null {
   return typeof kind === 'string' && kind !== '' && kind !== 'task' ? kind : null;
 }
 
@@ -47,7 +47,7 @@ export function settlementCard(input: {
     : null;
   return {
     name: input.name,
-    role: settlementRole(input.kind),
+    agent: settlementAgent(input.kind),
     outcome: input.outcome,
     elapsedMs: startedAt === null ? null : Math.max(0, now - startedAt),
   };

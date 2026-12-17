@@ -40,9 +40,9 @@ function sourceText(dir: string): string {
 }
 
 test('drift guards: the catalog mirrors the planes and every runtime env read is registered', () => {
-  // The catalog has exactly the planes the command renders: roles is per-file, env is derived.
-  assert.deepEqual(CONFIG_PLANES.map((p) => p.id), ['roles', 'env']);
-  assert.deepEqual(knobsOfPlane('roles'), [], 'the roles plane is per-file: its schema is the reference');
+  // The catalog has exactly the planes the command renders: agents is per-file, env is derived.
+  assert.deepEqual(CONFIG_PLANES.map((p) => p.id), ['agents', 'env']);
+  assert.deepEqual(knobsOfPlane('agents'), [], 'the agents plane is per-file: its schema is the reference');
   assert.deepEqual(knobsOfPlane('env'), OPTION_SPECS.map((o) => o.name), 'the env plane is the OPTION_SPECS registry');
 
   // Every `PIHER_*` the WHOLE source tree reads must be known to the catalog: the registry, a spawn
@@ -86,7 +86,7 @@ test('checkEnvKnobs names a level ceiling nobody can parse, instead of reading i
   for (const good of ['0', '3']) {
     assert.deepEqual(checkEnvKnobs({ PIHER_MAX_LEVEL: good }), [], `"${good}" is one of the documented values`);
   }
-  // Unset is the documented default, not an error: the number comes from the role graph then.
+  // Unset is the documented default, not an error: the number comes from the agent graph then.
   assert.deepEqual(checkEnvKnobs({}), []);
   const knob = CONFIG_KNOBS.find((k) => k.key === 'PIHER_MAX_LEVEL')!;
   assert.equal(knob.kind, 'number', 'registered as a number, not as a string');
@@ -110,7 +110,7 @@ test('checkEnvKnobs names a removed knob instead of leaving it a silent no-op', 
   assert.match(checkEnvKnobs({ PIHER_PIPE_TRACE: '1' }).join(' | '), /PIHER_PIPE_TRACE="1" is set but no code reads it/);
   // The spawn contracts are read by the code and are not knobs: they are never "removed".
   assert.deepEqual(checkEnvKnobs({
-    PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1', PIHER_DELEGATION: '{}', PIHER_ROLE_MANIFEST: '{}', PIHER_ROLE_BASE: '/r',
+    PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1', PIHER_DELEGATION: '{}', PIHER_AGENT_MANIFEST: '{}', PIHER_AGENT_BASE: '/r',
   }), []);
 });
 
@@ -136,43 +136,43 @@ test('secret-shaped keys are redacted and never rendered verbatim', () => {
 
 test('renderers cover the two planes and stay compact', () => {
   const resolved = resolveEnvKnobs({ PIHER_READY_TIMEOUT_MS: '5000' });
-  const index = renderIndex({ env: resolved, roleSummary: '2 role(s)' });
+  const index = renderIndex({ env: resolved, agentSummary: '2 agent(s)' });
   assert.match(index[0]!, /2 planes/); assert.ok(index.length <= 6, 'index stays a short summary');
   assert.ok(index.some((l) => l.includes('1 set (env 1)')));
 
   assert.ok(renderPlane(resolved).some((l) => l.includes('PIHER_READY_TIMEOUT_MS = 5000  [env]'))); assert.deepEqual(renderPlane([]), []);
   assert.equal(summarizePlane([]), 'all defaults'); assert.equal(summarizePlane([{ knob: CONFIG_KNOBS[0]!, value: 'true', source: 'env' }]), '1 set (env 1)');
 
-  const check = renderCheck([{ plane: 'env', ok: false, issues: ['bad value'] }, { plane: 'roles', ok: true, issues: [] }]);
-  assert.ok(check.some((l) => l.includes('FAIL env'))); assert.ok(check.some((l) => l.includes('- bad value'))); assert.ok(check.some((l) => l.includes('ok   roles')));
+  const check = renderCheck([{ plane: 'env', ok: false, issues: ['bad value'] }, { plane: 'agents', ok: true, issues: [] }]);
+  assert.ok(check.some((l) => l.includes('FAIL env'))); assert.ok(check.some((l) => l.includes('- bad value'))); assert.ok(check.some((l) => l.includes('ok   agents')));
 });
 
 /* ── command-side probe ─────────────────────────────────────────────────── */
 
 interface Fixture {
   base: string; deps: ConfigGuideDeps;
-  paths: { cwd: string; rolesDir: string };
+  paths: { cwd: string; agentsDir: string };
 }
 
-function makeFixture(cleanup: CleanupContext, opts: { brokenRole?: boolean; reservedRole?: boolean } = {}): Fixture {
+function makeFixture(cleanup: CleanupContext, opts: { brokenAgent?: boolean; reservedAgent?: boolean } = {}): Fixture {
   const base = cleanup.tempDir('cfg-guide').path;
   const cwd = join(base, 'repo');
-  const rolesDir = join(cwd, '.piher', 'agents');
-  const userRolesDir = join(base, 'user-roles');
-  for (const dir of [userRolesDir, rolesDir, join(cwd, '.pi')]) mkdirSync(dir, { recursive: true });
+  const agentsDir = join(cwd, '.piher', 'agents');
+  const userAgentsDir = join(base, 'user-agents');
+  for (const dir of [userAgentsDir, agentsDir, join(cwd, '.pi')]) mkdirSync(dir, { recursive: true });
 
-  const role = (name: string, version: string) => JSON.stringify({ name, version, manifest: { tools: ['read', 'web_search'], rules: {}, unknownTools: 'allow' } });
+  const agent = (name: string, version: string) => JSON.stringify({ name, version, manifest: { tools: ['read', 'web_search'], rules: {}, unknownTools: 'allow' } });
   const files: Array<[string, string]> = [
-    [join(rolesDir, 'auditor.json'), role('auditor', '1.0.0')],
-    ...(opts.brokenRole ? [[join(rolesDir, 'broken.json'), JSON.stringify({ name: 'broken' })]] as Array<[string, string]> : []),
-    ...(opts.reservedRole ? [[join(rolesDir, 'master.json'), role('master', '9.9.9')]] as Array<[string, string]> : []),
+    [join(agentsDir, 'auditor.json'), agent('auditor', '1.0.0')],
+    ...(opts.brokenAgent ? [[join(agentsDir, 'broken.json'), JSON.stringify({ name: 'broken' })]] as Array<[string, string]> : []),
+    ...(opts.reservedAgent ? [[join(agentsDir, 'master.json'), agent('master', '9.9.9')]] as Array<[string, string]> : []),
   ];
   for (const [path, content] of files) writeFileSync(path, content);
 
   return {
     base,
-    paths: { cwd, rolesDir },
-    deps: { rolesUserDir: userRolesDir, cwd, env: {} },
+    paths: { cwd, agentsDir },
+    deps: { agentsUserDir: userAgentsDir, cwd, env: {} },
   };
 }
 
@@ -182,30 +182,30 @@ test('collectConfigSnapshot: reports effective env values, sources and per-plane
 
   assert.equal(knobValue(snapshot, 'env', 'PIHER_READY_TIMEOUT_MS'), '5000 [env]');
   assert.equal(knobValue(snapshot, 'env', 'PIHER_SUBAGENT_TIMEOUT_MS'), '300000 [default]');
-  for (const plane of ['roles', 'env'] as const) assert.equal(planeReport(snapshot, plane).ok, true, planeReport(snapshot, plane).issues.join(' | '));
-  assert.equal(snapshot.roleSummary, '3 role(s): workspace 1 / user 0 / builtin 2');
+  for (const plane of ['agents', 'env'] as const) assert.equal(planeReport(snapshot, plane).ok, true, planeReport(snapshot, plane).issues.join(' | '));
+  assert.equal(snapshot.agentSummary, '3 agent(s): workspace 1 / user 0 / builtin 2');
 
   assert.ok(renderGuide(snapshot, 'index').some((l) => l.includes('/piher-config show')));
-  const roleLines = renderGuide(snapshot, 'roles');
-  assert.ok(roleLines.some((l) => l.includes(fx.paths.rolesDir) && l.includes('present')), 'the plane names its source file');
-  assert.ok(roleLines.some((l) => l.includes('per-file plane')));
+  const agentLines = renderGuide(snapshot, 'agents');
+  assert.ok(agentLines.some((l) => l.includes(fx.paths.agentsDir) && l.includes('present')), 'the plane names its source file');
+  assert.ok(agentLines.some((l) => l.includes('per-file plane')));
   assert.ok(renderGuide(snapshot, 'env').some((l) => l.includes('PIHER_READY_TIMEOUT_MS')));
   assert.ok(renderGuide(snapshot, 'check').some((l) => l.includes('all planes look consistent')));
 
   const report = guideReportMarkdown(snapshot, { generatedAt: '2026-09-13T00:00:00Z', cwd: fx.paths.cwd, piVersion: 'test' });
   assert.match(report, /# piher config report/); assert.match(report, /## Files observed/);
-  assert.match(report, new RegExp(fx.paths.rolesDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(report, new RegExp(fx.paths.agentsDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 }));
 
 interface ProbeCase {
-  name: string; fixture?: { brokenRole?: boolean; reservedRole?: boolean };
+  name: string; fixture?: { brokenAgent?: boolean; reservedAgent?: boolean };
   setup?: (fx: Fixture) => void; deps?: (fx: Fixture) => ConfigGuideDeps;
   /** [plane, issue substring, plane stays ok?] */
   expect: Array<[string, string, boolean?]>; extra?: (snapshot: ConfigGuideSnapshot, fx: Fixture) => void;
 }
 
 const PROBE_CASES: ProbeCase[] = [
-  { name: 'invalid and reserved roles are flagged', fixture: { brokenRole: true, reservedRole: true }, expect: [['roles', 'broken'], ['roles', 'master']] },
+  { name: 'invalid and reserved agents are flagged', fixture: { brokenAgent: true, reservedAgent: true }, expect: [['agents', 'broken'], ['agents', 'master']] },
   { name: 'an out-of-range env value is reported on the env plane', deps: (fx) => ({ ...fx.deps, env: { PIHER_READY_TIMEOUT_MS: 'nope' } }), expect: [['env', 'PIHER_READY_TIMEOUT_MS']],
     extra: (s) => assert.ok(renderGuide(s, 'all').length > 3, 'a failing plane must not break rendering') },
 ];

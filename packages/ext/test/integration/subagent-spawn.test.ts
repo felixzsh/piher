@@ -738,8 +738,8 @@ async function withWorkerEnv(
           spacesOf: async (spaceId: string) =>
             (opts.appWorkspaces ? opts.appWorkspaces(spaceId) : null),
         },
-        // S8: role names resolve at this workspace, the base a spawn records and hands its child.
-        getRoleBase: () => cwd,
+        // S8: agent names resolve at this workspace, the base a spawn records and hands its child.
+        getAgentBase: () => cwd,
         ...((sessionPath || opts.policy || opts.brokenSessionRoot)
           ? {
             ...(sessionPath ? { getSessionFile: () => sessionPath, getCwd: () => cwd } : {}),
@@ -807,7 +807,7 @@ test('spawn action: an acknowledgement now, the prompt later, the report as a no
       env.sendDelayMs = 0;
       const result = await runSubagent(env.pi, { description: 'long probe', prompt: PROMPT }, env.cwd);
       assert.equal(result.details?.paneId, 'p2');
-      assert.equal(result.details?.role, 'task');
+      assert.equal(result.details?.agent, 'task');
       await waitFor(() => env.frames.length === 2);
       const running = env.port.current?.listRunningSubs() ?? [];
       // The harness reuses the pane id across subtests, so the parked first task reads as running
@@ -888,12 +888,12 @@ test('spawn env: the worker gets the spawn contract on top of the caller environ
     assert.equal(env.spawnEnvs[0]!.PI_PROGRAM_STATUS, '1',
       'the worker reports its state without waiting for a handshake it may never get');
     assert.equal(env.spawnEnvs[0]!.PIHER_SUBAGENT, '1');
-    // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns parent/task/role.
+    // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns parent/task/agent.
     const delegation = JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION ?? 'null') as Record<string, unknown>;
     assert.equal(delegation.parentPaneId, 't0', 'parent terminal is the master terminal');
     assert.equal(delegation.description, 'probe');
     assert.equal(typeof delegation.taskId, 'string');
-    assert.equal(delegation.role, 'worker-default');
+    assert.equal(delegation.agent, 'worker-default');
     // A worker opens no pane: no placement label, so the app never adopts it. Its parent is still
     // this terminal, which is what makes the agents view nest it under the master.
     assert.equal('herdr.space' in env.spawnLabels[0]!, false);
@@ -911,10 +911,10 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
   for (const key of ambient.keys()) delete process.env[key];
   try {
     await withWorkerEnv(async (env) => {
-      // S1: the operator's own name for a delegating role, declared in the manifest and nowhere else.
-      const rolesDir = join(env.cwd, '.piher', 'agents');
-      mkdirSync(rolesDir, { recursive: true });
-      writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
+      // S1: the operator's own name for a delegating agent, declared in the manifest and nowhere else.
+      const agentsDir = join(env.cwd, '.piher', 'agents');
+      mkdirSync(agentsDir, { recursive: true });
+      writeFileSync(join(agentsDir, 'project-owner.json'), JSON.stringify({
         name: 'project-owner', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, delegate: {} },
       }));
@@ -922,15 +922,15 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       // A worker carries one fact: it is a child, and nothing about delegating.
       const worker = await runSubagent(env.pi, { description: 'worker probe', prompt: PROMPT }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 1);
-      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, undefined, 'a role with no `delegate` starts no master tree');
+      assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, undefined, 'an agent with no `delegate` starts no master tree');
       assert.deepEqual((JSON.parse(env.spawnEnvs[0]!.PIHER_DELEGATION!) as { chain?: string[] }).chain,
         ['master', 'worker-default'], 'S14: the chain starts at the root, so its child is the second name');
       // S15: a worker's row states no subtree at all — it cannot have one (S13), so its parent needs
       // no number to read, and "unaccounted" would be a claim about a level that cannot exist.
       assert.equal(readTaskRecord(env.cwd, worker.details?.taskId as string)?.subtree, undefined);
 
-      // A delegating role carries both: it is a child AND it may delegate (S10).
-      const owner = await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+      // A delegating agent carries both: it is a child AND it may delegate (S10).
+      const owner = await runSubagent(env.pi, { description: 'owner probe', prompt: PROMPT, agent: 'project-owner' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
       assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'the declaration is what the child reads');
       assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'and it is still a child on every other surface');
@@ -944,7 +944,7 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       process.env.PIHER_DELEGATION = JSON.stringify({
         parentPaneId: 't0', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
         chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
-        role: 'project-owner', lifecycle: 'persistent',
+        agent: 'project-owner', lifecycle: 'persistent',
       });
       process.env.PIHER_DELEGATE = '1';
       await runSubagent(env.pi, { description: 'grandchild probe', prompt: PROMPT }, env.cwd);
@@ -959,7 +959,7 @@ test('spawn env: the two facts ride the spawn, one per declaration, with the cha
       assert.notEqual(grandchild.parentSessionId, 'root-sess', 'the parent is the middle level, never the root');
 
       // The child env is this process's env plus overrides, so an omitted key would be INHERITED:
-      // the worker would read `mayDelegate: true` and mount a master tree no role granted it.
+      // the worker would read `mayDelegate: true` and mount a master tree no agent granted it.
       const spawnedEnv = env.spawnEnvs[2]!;
       assert.equal(planIndexMode(spawnedEnv).isSubagent, true, 'the first fact still rides the spawn');
       assert.equal(planIndexMode(spawnedEnv).mayDelegate, false,
@@ -1133,12 +1133,12 @@ test('suspend: refuses a turn in flight, a live descendant and a one-shot', asyn
 test('suspend: refuses a one-shot task', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'agents');
-    mkdirSync(rolesDir, { recursive: true });
-    writeFileSync(join(rolesDir, 'sweeper.json'), JSON.stringify({
+    const agentsDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(agentsDir, { recursive: true });
+    writeFileSync(join(agentsDir, 'sweeper.json'), JSON.stringify({
       name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] },
     }));
-    const spawned = await runSubagent(env.pi, { description: 'sweep', prompt: PROMPT, role: 'sweeper' }, env.cwd);
+    const spawned = await runSubagent(env.pi, { description: 'sweep', prompt: PROMPT, agent: 'sweeper' }, env.cwd);
     const paneId = spawned.details?.paneId as string;
     const rejected = await runSubagentRejects(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
     assert.match(rejected, /one-shot/);
@@ -1191,27 +1191,27 @@ test('revive: a generation still inside its boot budget is not duplicated (B)', 
   }, { paneSeq: true });
 });
 
-test('revive: the second fact is re-derived from the role file, at the base the SPAWN used (S14)', async () => {
-  // No PIHER_ROLE_BASE here on purpose: the base is the one the spawn recorded on the row. This test
-  // therefore fails if the revive resolves anywhere else (the process cwd holds no such role).
+test('revive: the second fact is re-derived from the agent file, at the base the SPAWN used (S14)', async () => {
+  // No PIHER_AGENT_BASE here on purpose: the base is the one the spawn recorded on the row. This test
+  // therefore fails if the revive resolves anywhere else (the process cwd holds no such agent).
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'agents');
-    mkdirSync(rolesDir, { recursive: true });
-    const ownerFile = join(rolesDir, 'project-owner.json');
-    const ownerRole = (delegate: boolean) => JSON.stringify({
+    const agentsDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(agentsDir, { recursive: true });
+    const ownerFile = join(agentsDir, 'project-owner.json');
+    const ownerAgent = (delegate: boolean) => JSON.stringify({
       name: 'project-owner', version: '1.0.0',
       manifest: { tools: ['read', 'subagent'], rules: { subagent: 'allow' }, ...(delegate ? { delegate: {} } : {}) },
     });
-    writeFileSync(ownerFile, ownerRole(true));
+    writeFileSync(ownerFile, ownerAgent(true));
 
-    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, agent: 'project-owner' }, env.cwd);
     const paneId = spawned.details?.paneId as string;
     const taskId = spawned.details?.taskId as string;
     assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1');
     // The row records the base the spawn composed at, which is also what the child was handed.
-    assert.equal(readTaskRecord(env.cwd, taskId)?.roleBase, env.cwd, 'the spawn records its role base');
-    assert.equal(env.spawnEnvs[0]!.PIHER_ROLE_BASE, env.cwd, 'and hands the child the same one');
+    assert.equal(readTaskRecord(env.cwd, taskId)?.agentBase, env.cwd, 'the spawn records its agent base');
+    assert.equal(env.spawnEnvs[0]!.PIHER_AGENT_BASE, env.cwd, 'and hands the child the same one');
     // S15/S18: a delegating child's row starts with nothing verified below it, and only its own
     // settlement replaces that with numbers.
     assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'unaccounted' });
@@ -1221,17 +1221,17 @@ test('revive: the second fact is re-derived from the role file, at the base the 
     assert.deepEqual(readTaskRecord(env.cwd, taskId)?.subtree, { kind: 'counted', ...counts },
       'the child\'s own numbers land on the row its parent holds (S15)');
 
-    // A delegating role keeps its subtree across a revive: the fact comes back with the process.
+    // A delegating agent keeps its subtree across a revive: the fact comes back with the process.
     env.paneGone = true;
     const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
     assert.match(sent.content[0]!.text, /Message sent to subagent/);
     assert.equal(env.spawnEnvs.length, 2, 'a second terminal carries the revive');
     assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
     assert.equal(env.spawnEnvs[1]!.PIHER_DELEGATE, '1', 'and it still delegates: nobody re-declared it at the gate');
-    assert.equal(env.spawnEnvs[1]!.PIHER_ROLE_BASE, env.cwd, 'and it resolves the role at the spawn\'s base');
-    const revived = JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { taskId?: string; role?: string; chain?: string[] };
+    assert.equal(env.spawnEnvs[1]!.PIHER_AGENT_BASE, env.cwd, 'and it resolves the agent at the spawn\'s base');
+    const revived = JSON.parse(env.spawnEnvs[1]!.PIHER_DELEGATION!) as { taskId?: string; agent?: string; chain?: string[] };
     assert.equal(revived.taskId, taskId, 'the revived task keeps its id');
-    assert.equal(revived.role, 'project-owner');
+    assert.equal(revived.agent, 'project-owner');
     assert.equal(revived.chain?.at(-1), 'project-owner');
     // S15/S18: the numbers belonged to the generation that reported them, so the swap takes them with
     // it. A revived delegating level is `unaccounted` again — nothing below it is verified until this
@@ -1246,9 +1246,9 @@ test('revive: the second fact is re-derived from the role file, at the base the 
       { spawned: 1, settled: 0, failed: 0, unaccounted: 1 },
       'so the parent counts it as a level nobody can count, not as settled');
 
-    // The file is the authority, not the launch: a role that stops declaring `delegate` resumes as a
+    // The file is the authority, not the launch: an agent that stops declaring `delegate` resumes as a
     // worker, which is the same rule read the other way.
-    writeFileSync(ownerFile, ownerRole(false));
+    writeFileSync(ownerFile, ownerAgent(false));
     const revivedPane = sent.details?.paneId as string;
     await waitFor(() => env.frames.length === 2);
     await env.settle(revivedPane, taskId, 'REPORT: second round');
@@ -1260,7 +1260,7 @@ test('revive: the second fact is re-derived from the role file, at the base the 
   }, { paneSeq: true });
 });
 
-test('revive: the role model and thinking override the session\'s recorded model', async () => {
+test('revive: the agent model and thinking override the session\'s recorded model', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();
     const agentsDir = join(env.cwd, '.piher', 'agents');
@@ -1272,7 +1272,7 @@ test('revive: the role model and thinking override the session\'s recorded model
     }));
     const spawned = await runSubagent(
       env.pi,
-      { description: 'owner', prompt: PROMPT, role: 'project-owner' },
+      { description: 'owner', prompt: PROMPT, agent: 'project-owner' },
       env.cwd,
     );
     const paneId = spawned.details?.paneId as string;
@@ -1292,47 +1292,47 @@ test('revive: the role model and thinking override the session\'s recorded model
   }, { paneSeq: true });
 });
 
-test('revive: a role file nobody can read refuses the revive, naming the file and the way out', async () => {
-  // S14: the fact is the role's, so the file decides it — and a file that cannot be read is not a
+test('revive: an agent file nobody can read refuses the revive, naming the file and the way out', async () => {
+  // S14: the fact is the agent's, so the file decides it — and a file that cannot be read is not a
   // worker. Reviving as one would leave a live subtree behind a manifest that hides its tool.
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'agents');
-    mkdirSync(rolesDir, { recursive: true });
-    const ownerFile = join(rolesDir, 'project-owner.json');
+    const agentsDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(agentsDir, { recursive: true });
+    const ownerFile = join(agentsDir, 'project-owner.json');
     writeFileSync(ownerFile, JSON.stringify({
       name: 'project-owner', version: '1.0.0',
       manifest: { tools: ['read', 'subagent'], delegate: {} },
     }));
-    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, role: 'project-owner' }, env.cwd);
+    const spawned = await runSubagent(env.pi, { description: 'owner', prompt: PROMPT, agent: 'project-owner' }, env.cwd);
     const paneId = spawned.details?.paneId as string;
     const taskId = spawned.details?.taskId as string;
     await waitFor(() => env.frames.length === 1);
     await env.settle(paneId, taskId, 'REPORT: still here');
     env.paneGone = true;
 
-    // The role disappears between the spawn and the revive (a rename, a broken edit, a deletion).
+    // The agent disappears between the spawn and the revive (a rename, a broken edit, a deletion).
     rmSync(ownerFile);
     const refused = await runSubagentRejects(env.pi, { action: 'send', agentId: paneId, message: 'continue' }, env.cwd);
     assert.match(refused, /cannot revive this task/, 'the revive is refused, not downgraded');
-    assert.match(refused, /role "project-owner" could not be read/, 'naming the role it could not read');
-    // The recovery has to be one that works: re-spawning the same role name would fail identically, so
+    assert.match(refused, /agent "project-owner" could not be read/, 'naming the agent it could not read');
+    // The recovery has to be one that works: re-spawning the same agent name would fail identically, so
     // the message names the files the loader searched and the fix-and-resume that clears the cause.
-    assert.ok(refused.includes(join(rolesDir, 'project-owner.json')),
+    assert.ok(refused.includes(join(agentsDir, 'project-owner.json')),
       `the file that holds the mistake is named: ${refused}`);
     assert.match(refused, /then resume this task again/);
     assert.doesNotMatch(refused, /taskId:"<this task>"/, 'and it offers no recovery that fails the same way');
-    assert.equal(env.spawnEnvs.length, 1, 'no pane was made for a role nobody could read');
+    assert.equal(env.spawnEnvs.length, 1, 'no pane was made for an agent nobody could read');
     assert.equal(env.retired.length, 0, 'and nothing had to be retired');
     assert.equal(readTaskRecord(env.cwd, taskId)?.gen.paneId, paneId, 'the row still points at its last generation');
   });
 });
 
-test('spawn: the edge is the caller’s own declaration, and roles resolve at the process’s own base (S4, S8)', async () => {
+test('spawn: the edge is the caller’s own declaration, and agents resolve at the process’s own base (S4, S8)', async () => {
   // S4's authority lives in the caller's composed manifest, so the test holds the one the process
   // carries and changes it between calls, exactly as a mid-session switch would.
-  const held: { self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools?: 'allow' | 'deny'; delegate?: { spawn?: string[] } }; base: string } = {
-    self: { role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
+  const held: { self: { agent: string; tools: string[]; permissions: Record<string, string>; unknownTools?: 'allow' | 'deny'; delegate?: { spawn?: string[] } }; base: string } = {
+    self: { agent: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
     base: '',
   };
   const previousHome = process.env.HOME;
@@ -1342,42 +1342,42 @@ test('spawn: the edge is the caller’s own declaration, and roles resolve at th
       env.parkPollers();
       // S8: the catalog lives at the base this process was started with — not at the checkout a worker
       // is placed in, which is where the spawner used to look.
-      const base = mkdtempSync(join(tmpdir(), 'piher-role-base-'));
+      const base = mkdtempSync(join(tmpdir(), 'piher-agent-base-'));
       held.base = base;
-      const rolesDir = join(base, '.piher', 'agents');
-      mkdirSync(rolesDir, { recursive: true });
-      writeFileSync(join(rolesDir, 'project-owner.json'), JSON.stringify({
+      const agentsDir = join(base, '.piher', 'agents');
+      mkdirSync(agentsDir, { recursive: true });
+      writeFileSync(join(agentsDir, 'project-owner.json'), JSON.stringify({
         name: 'project-owner', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['tech-lead'] } },
       }));
-      writeFileSync(join(rolesDir, 'tech-lead.json'), JSON.stringify({
+      writeFileSync(join(agentsDir, 'tech-lead.json'), JSON.stringify({
         name: 'tech-lead', version: '1.0.0',
         manifest: { tools: ['read', 'subagent'], delegate: { spawn: ['worker-default'] } },
       }));
-      writeFileSync(join(rolesDir, 'reviewer.json'), JSON.stringify({
+      writeFileSync(join(agentsDir, 'reviewer.json'), JSON.stringify({
         name: 'reviewer', version: '1.0.0', manifest: { tools: ['read'] },
       }));
 
       // S4: a target the caller's file does not name is refused — before any pane exists — and the
       // refusal names the caller, the target and the entry that was read.
-      const refused = await runSubagentRejects(env.pi, { description: 'not mine', prompt: PROMPT, role: 'reviewer' }, env.cwd);
-      assert.match(refused, /role "project-owner" may not spawn "reviewer"/, 'caller and target');
+      const refused = await runSubagentRejects(env.pi, { description: 'not mine', prompt: PROMPT, agent: 'reviewer' }, env.cwd);
+      assert.match(refused, /agent "project-owner" may not spawn "reviewer"/, 'caller and target');
       assert.match(refused, /`delegate\.spawn` entry \(read from /, 'and the entry the decision came from');
-      assert.ok(refused.includes(join(rolesDir, 'project-owner.json')), `the caller's file is named: ${refused}`);
+      assert.ok(refused.includes(join(agentsDir, 'project-owner.json')), `the caller's file is named: ${refused}`);
       assert.match(refused, /names tech-lead/, 'what it does authorize');
       assert.equal(env.spawnEnvs.length, 0, 'no pane was made for a refused edge');
 
       // The listed target goes through, at the process's base, and the row records that base.
-      const spawned = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      const spawned = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, agent: 'tech-lead' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 1);
       const taskId = spawned.details?.taskId as string;
-      assert.equal(readTaskRecord(env.cwd, taskId)?.roleBase, base, 'the row records the base it composed at');
-      assert.equal(env.spawnEnvs[0]!.PIHER_ROLE_BASE, base, 'and hands the child the same one');
+      assert.equal(readTaskRecord(env.cwd, taskId)?.agentBase, base, 'the row records the base it composed at');
+      assert.equal(env.spawnEnvs[0]!.PIHER_AGENT_BASE, base, 'and hands the child the same one');
       assert.equal(env.spawnEnvs[0]!.PIHER_DELEGATE, '1', 'the child may delegate: its own file says so');
-      const carried = JSON.parse(env.spawnEnvs[0]!.PIHER_ROLE_MANIFEST!) as { role?: string; delegate?: unknown };
-      assert.equal(carried.role, 'tech-lead');
+      const carried = JSON.parse(env.spawnEnvs[0]!.PIHER_AGENT_MANIFEST!) as { agent?: string; delegate?: unknown };
+      assert.equal(carried.agent, 'tech-lead');
       assert.deepEqual(carried.delegate, { spawn: ['worker-default'] },
-        'the edge the child will be allowed to cross travels with its role (S1, S4)');
+        'the edge the child will be allowed to cross travels with its agent (S1, S4)');
 
       // One catalog: `help` lists the same profiles the spawn composes from, at that same base.
       const help = await runSubagent(env.pi, { action: 'help' }, env.cwd);
@@ -1386,39 +1386,39 @@ test('spawn: the edge is the caller’s own declaration, and roles resolve at th
       assert.match(listed, /- reviewer —/, 'including the target the edge did not name');
 
       // A caller that declares nothing spawns nothing, whatever its tools allow (S4, S2).
-      held.self = { role: 'reviewer', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny' };
-      const nothing = await runSubagentRejects(env.pi, { description: 'no right', prompt: PROMPT, role: 'reviewer' }, env.cwd);
-      assert.match(nothing, /role "reviewer" may not spawn "reviewer"/);
+      held.self = { agent: 'reviewer', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny' };
+      const nothing = await runSubagentRejects(env.pi, { description: 'no right', prompt: PROMPT, agent: 'reviewer' }, env.cwd);
+      assert.match(nothing, /agent "reviewer" may not spawn "reviewer"/);
       assert.match(nothing, /no `delegate` is declared in its manifest/, 'tools are not an edge');
       assert.equal(env.spawnEnvs.length, 1, 'and still no second pane');
-    }, { deps: { getRoleBase: () => held.base, getSelfManifest: () => held.self as never } });
+    }, { deps: { getAgentBase: () => held.base, getSelfManifest: () => held.self as never } });
   } finally {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
   }
 });
 
-test('spawn: a chain that reaches a role twice, and a level past the ceiling, are refused before a pane (S5b, S6)', async () => {
-  const held: { ceiling: number | null; self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
+test('spawn: a chain that reaches an agent twice, and a level past the ceiling, are refused before a pane (S5b, S6)', async () => {
+  const held: { ceiling: number | null; self: { agent: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
     ceiling: null,
-    self: { role: 'master', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: {} },
+    self: { agent: 'master', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: {} },
   };
   await withWorkerEnv(async (env) => {
     env.parkPollers();
-    const rolesDir = join(env.cwd, '.piher', 'agents');
-    mkdirSync(rolesDir, { recursive: true });
+    const agentsDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(agentsDir, { recursive: true });
     // An open declaration: nothing in the files forbids any of these names, which is what S5b covers.
     for (const name of ['coordinator', 'tech-lead']) {
-      writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
+      writeFileSync(join(agentsDir, `${name}.json`), JSON.stringify({
         name, version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
       }));
     }
-    /** This process at some depth: its own role (the caller) and the chain that produced it. */
+    /** This process at some depth: its own agent (the caller) and the chain that produced it. */
     const asLevel = (chain: string[]): void => {
-      held.self = { ...held.self, role: chain.at(-1)! };
+      held.self = { ...held.self, agent: chain.at(-1)! };
       process.env.PIHER_DELEGATION = JSON.stringify({
         parentPaneId: 't0', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
-        chain, taskId: 'task-mid', description: 'own a project', role: chain.at(-1), lifecycle: 'persistent',
+        chain, taskId: 'task-mid', description: 'own a project', agent: chain.at(-1), lifecycle: 'persistent',
       });
     };
     const ambient = process.env.PIHER_DELEGATION;
@@ -1426,8 +1426,8 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       // S5b: the target already appears in the chain this spawn would join — refused with the chain,
       // and with NO ceiling set at all, which is the case the rule exists for.
       asLevel(['master', 'coordinator']);
-      const cycle = await runSubagentRejects(env.pi, { description: 'loop', prompt: PROMPT, role: 'coordinator' }, env.cwd);
-      assert.match(cycle, /role "coordinator" may not spawn "coordinator"/, 'naming the caller and the target');
+      const cycle = await runSubagentRejects(env.pi, { description: 'loop', prompt: PROMPT, agent: 'coordinator' }, env.cwd);
+      assert.match(cycle, /agent "coordinator" may not spawn "coordinator"/, 'naming the caller and the target');
       assert.match(cycle, /already appears in the chain this spawn would join \(master → coordinator → coordinator\)/, 'naming the chain');
       assert.doesNotMatch(cycle, /ceiling/, 'a rule with no number in it');
       assert.equal(env.spawnEnvs.length, 0, 'no pane was made for a loop');
@@ -1435,7 +1435,7 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       // S6: one level deeper, with a ceiling of 3, refuses a child at level 4.
       asLevel(['master', 'coordinator', 'tech-lead']);
       held.ceiling = 3;
-      const over = await runSubagentRejects(env.pi, { description: 'too deep', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      const over = await runSubagentRejects(env.pi, { description: 'too deep', prompt: PROMPT, agent: 'worker-default' }, env.cwd);
       assert.match(over, /level 4/, 'the level it would create');
       assert.match(over, /level ceiling is 3/, 'the ceiling that refused it');
       assert.match(over, /coordinator → tech-lead → worker-default/, 'the chain so far, target included');
@@ -1444,11 +1444,11 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       // The number itself travels: the child carries the ceiling its parent resolved, and a tree with
       // none removes any value the host had exported.
       held.ceiling = 4;
-      await runSubagent(env.pi, { description: 'allowed', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      await runSubagent(env.pi, { description: 'allowed', prompt: PROMPT, agent: 'worker-default' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 1);
       assert.equal(env.spawnEnvs[0]!.PIHER_MAX_LEVEL, '4', 'exactly at the ceiling, and the number rides the spawn');
       held.ceiling = null;
-      await runSubagent(env.pi, { description: 'unbounded', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+      await runSubagent(env.pi, { description: 'unbounded', prompt: PROMPT, agent: 'worker-default' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 2);
       assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, '0', 'no ceiling travels as the explicit 0, never as silence');
 
@@ -1456,7 +1456,7 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
       const previous = process.env.PIHER_MAX_LEVEL;
       process.env.PIHER_MAX_LEVEL = '3x';
       try {
-        const invalid = await runSubagentRejects(env.pi, { description: 'typo', prompt: PROMPT, role: 'worker-default' }, env.cwd);
+        const invalid = await runSubagentRejects(env.pi, { description: 'typo', prompt: PROMPT, agent: 'worker-default' }, env.cwd);
         assert.match(invalid, /PIHER_MAX_LEVEL="3x" is not a level/);
         assert.match(invalid, /unset for the derived ceiling, 0 for no ceiling, or an integer >= 1/,
           'the grammar is spelled out where the typo is reported');
@@ -1473,28 +1473,28 @@ test('spawn: a chain that reaches a role twice, and a level past the ceiling, ar
 });
 
 test('spawn: the ceiling is measured at every spawn and at every revive, from the live declaration and the files (S6)', async () => {
-  const held: { self: { role: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
-    self: { role: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
+  const held: { self: { agent: string; tools: string[]; permissions: Record<string, string>; unknownTools: 'allow' | 'deny'; delegate?: { spawn?: string[] } } } = {
+    self: { agent: 'project-owner', tools: ['read', 'subagent'], permissions: { '*': 'allow' }, unknownTools: 'deny', delegate: { spawn: ['tech-lead'] } },
   };
   const ambient = process.env.PIHER_DELEGATION;
   delete process.env.PIHER_DELEGATION; // a root: no parent, no chain of its own
   try {
     await withWorkerEnv(async (env) => {
       env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'agents');
-      mkdirSync(rolesDir, { recursive: true });
-      const writeRole = (name: string, delegate?: { spawn: string[] }): void => {
-        writeFileSync(join(rolesDir, `${name}.json`), JSON.stringify({
+      const agentsDir = join(env.cwd, '.piher', 'agents');
+      mkdirSync(agentsDir, { recursive: true });
+      const writeAgent = (name: string, delegate?: { spawn: string[] }): void => {
+        writeFileSync(join(agentsDir, `${name}.json`), JSON.stringify({
           name, version: '1.0.0',
           manifest: { tools: ['read', 'subagent'], ...(delegate ? { delegate } : {}) },
         }));
       };
-      writeRole('project-owner', { spawn: ['tech-lead'] });
-      writeRole('tech-lead', { spawn: ['worker'] });
-      writeRole('worker');
+      writeAgent('project-owner', { spawn: ['tech-lead'] });
+      writeAgent('tech-lead', { spawn: ['worker'] });
+      writeAgent('worker');
 
       // The root's declaration names a three-level chain, measured on THIS call.
-      const first = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      const first = await runSubagent(env.pi, { description: 'lead', prompt: PROMPT, agent: 'tech-lead' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 1);
       assert.equal(env.spawnEnvs[0]!.PIHER_MAX_LEVEL, '3', 'the written graph, measured at the spawn');
       const paneId = first.details?.paneId as string;
@@ -1510,16 +1510,16 @@ test('spawn: the ceiling is measured at every spawn and at every revive, from th
       assert.equal(env.spawnEnvs[1]!.PIHER_SUBAGENT, '1', 'a revive is still a child');
       assert.equal(env.spawnEnvs[1]!.PIHER_MAX_LEVEL, '3', 'and it carries the level ceiling its generation obeyed');
 
-      // A role file edited mid-session moves the number: it is a read, not a snapshot.
-      writeRole('worker', { spawn: ['reviewer'] });
-      writeRole('reviewer');
-      await runSubagent(env.pi, { description: 'lead again', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      // An agent file edited mid-session moves the number: it is a read, not a snapshot.
+      writeAgent('worker', { spawn: ['reviewer'] });
+      writeAgent('reviewer');
+      await runSubagent(env.pi, { description: 'lead again', prompt: PROMPT, agent: 'tech-lead' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 3);
       assert.equal(env.spawnEnvs[2]!.PIHER_MAX_LEVEL, '4', 'the edit is measured, not a start-time copy');
 
       // …and so does the declaration this process holds NOW: a switch to `{}` removes the derived bound.
       held.self = { ...held.self, delegate: {} };
-      await runSubagent(env.pi, { description: 'lead once more', prompt: PROMPT, role: 'tech-lead' }, env.cwd);
+      await runSubagent(env.pi, { description: 'lead once more', prompt: PROMPT, agent: 'tech-lead' }, env.cwd);
       await waitFor(() => env.spawnEnvs.length === 4);
       assert.equal(env.spawnEnvs[3]!.PIHER_MAX_LEVEL, '0', 'the live declaration decides, and "none" is stated as 0');
     }, { deps: { getSelfManifest: () => held.self } });
@@ -1529,10 +1529,10 @@ test('spawn: the ceiling is measured at every spawn and at every revive, from th
   }
 });
 
-test('spawn: the root’s own role is in the chain, so a root cannot spawn a role equal to its own (S5b, S14)', async () => {
+test('spawn: the root’s own agent is in the chain, so a root cannot spawn an agent equal to its own (S5b, S14)', async () => {
   const held = {
     self: {
-      role: 'coordinator', tools: ['read', 'subagent'], permissions: { '*': 'allow' } as Record<string, string>,
+      agent: 'coordinator', tools: ['read', 'subagent'], permissions: { '*': 'allow' } as Record<string, string>,
       unknownTools: 'deny' as const, delegate: {},
     },
   };
@@ -1541,14 +1541,14 @@ test('spawn: the root’s own role is in the chain, so a root cannot spawn a rol
   try {
     await withWorkerEnv(async (env) => {
       env.parkPollers();
-      const rolesDir = join(env.cwd, '.piher', 'agents');
-      mkdirSync(rolesDir, { recursive: true });
+      const agentsDir = join(env.cwd, '.piher', 'agents');
+      mkdirSync(agentsDir, { recursive: true });
       // An open declaration: nothing in the files forbids the name, and no ceiling is set.
-      writeFileSync(join(rolesDir, 'coordinator.json'), JSON.stringify({
+      writeFileSync(join(agentsDir, 'coordinator.json'), JSON.stringify({
         name: 'coordinator', version: '1.0.0', manifest: { tools: ['read', 'subagent'], delegate: {} },
       }));
-      const refused = await runSubagentRejects(env.pi, { description: 'self', prompt: PROMPT, role: 'coordinator' }, env.cwd);
-      assert.match(refused, /role "coordinator" may not spawn "coordinator"/, 'the root cannot spawn itself');
+      const refused = await runSubagentRejects(env.pi, { description: 'self', prompt: PROMPT, agent: 'coordinator' }, env.cwd);
+      assert.match(refused, /agent "coordinator" may not spawn "coordinator"/, 'the root cannot spawn itself');
       assert.match(refused, /coordinator → coordinator/, 'and the chain says so, root first');
       assert.equal(env.spawnEnvs.length, 0, 'no pane was made for it');
     }, { deps: { getSelfManifest: () => held.self } });
@@ -2772,7 +2772,7 @@ test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async 
     // to open one, and the spawn is still a success.
     const quiet = await runSubagent(
       env.pi,
-      { description: 'sweep once', prompt: PROMPT, role: 'sweeper', cwd: env.cwd },
+      { description: 'sweep once', prompt: PROMPT, agent: 'sweeper', cwd: env.cwd },
       env.cwd,
     );
     assert.match(quiet.content[0]!.text, /one-shot/);
@@ -2783,7 +2783,7 @@ test('spawn cwd: a one-shot opens no pane unless it is given a tab (S4)', async 
     await runSubagent(
       env.pi,
       {
-        description: 'sweep in a tab', prompt: PROMPT, role: 'sweeper', cwd: env.cwd, tab: 'review',
+        description: 'sweep in a tab', prompt: PROMPT, agent: 'sweeper', cwd: env.cwd, tab: 'review',
       },
       env.cwd,
     );
@@ -2888,7 +2888,7 @@ test('spawn cwd in caller\'s space: leaf pane-less, lead paneled (S32)', async (
     // A lead in the same directory is the hierarchy being worked in, and keeps its pane.
     await runSubagent(
       env.pi,
-      { description: 'lead here', prompt: PROMPT, role: 'lead', cwd: env.cwd },
+      { description: 'lead here', prompt: PROMPT, agent: 'lead', cwd: env.cwd },
       env.cwd,
     );
     assert.equal(env.spawnLabels[1]!['herdr.space'], 'sp0', 'the lead names the space');

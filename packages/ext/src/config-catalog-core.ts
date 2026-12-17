@@ -1,7 +1,7 @@
 /**
  * D104 config catalog core (pure).
  *
- * Single source of truth for the two configuration planes this extension has: role profiles
+ * Single source of truth for the two configuration planes this extension has: agent manifests
  * (per-file, its schema is the reference) and the runtime policy env, derived from the
  * `OPTION_SPECS` registry so the catalog cannot disagree with the runtime readers.
  * No I/O here (config-command.ts does the reading) and test/config-catalog.test.ts guards the mirror.
@@ -9,7 +9,7 @@
 
 import { OPTION_SPECS } from './options.ts';
 
-export type ConfigPlaneId = 'roles' | 'env';
+export type ConfigPlaneId = 'agents' | 'env';
 
 export type ConfigKind = 'boolean' | 'number' | 'string';
 
@@ -36,10 +36,10 @@ export interface ConfigPlane {
 
 export const CONFIG_PLANES: readonly ConfigPlane[] = Object.freeze([
   {
-    id: 'roles',
-    title: 'Role profiles (D82/D11)',
+    id: 'agents',
+    title: 'Agent manifests (D82/D11)',
     files: ['<workspace>/.piher/agents/<name>.json', '~/.pi/agent/piher/agents/<name>.json', 'builtin src/agents/'],
-    editHint: 'Add or edit a role JSON; builtin names (master/worker-default) cannot be overridden',
+    editHint: 'Add or edit an agent JSON; builtin names (master/worker-default) cannot be overridden',
   },
   {
     id: 'env',
@@ -70,7 +70,7 @@ const KNOB_NAME_RE = /^PIHER_[A-Z0-9_]+$/;
 /** Contracts handed to a child at spawn (named in `options.ts`): the code reads them, but they are
  *  not knobs a person sets, so the catalog must not report them as removed. */
 const SPAWN_CONTRACT_KEYS: readonly string[] = [
-  'PIHER_SUBAGENT', 'PIHER_DELEGATE', 'PIHER_DELEGATION', 'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE',
+  'PIHER_SUBAGENT', 'PIHER_DELEGATE', 'PIHER_DELEGATION', 'PIHER_AGENT_MANIFEST', 'PIHER_AGENT_BASE',
 ];
 
 /** Knobs the code reads directly instead of through `OPTION_SPECS`: `PIHER_TUI` has no policy field,
@@ -87,7 +87,7 @@ export function knownEnvKeys(): readonly string[] {
   return [...ENV_KNOBS.map((knob) => knob.key), ...SPAWN_CONTRACT_KEYS, ...DIRECT_READ_KEYS];
 }
 
-/** Every knob the catalog can resolve (roles is a per-file plane: its schema is the reference). */
+/** Every knob the catalog can resolve (agents is a per-file plane: its schema is the reference). */
 export const CONFIG_KNOBS: readonly ConfigKnob[] = Object.freeze([...ENV_KNOBS]);
 
 /** Secret-shaped KEY names (not values). Deliberately narrower than a bare `token` match so that
@@ -176,13 +176,13 @@ export function summarizePlane(entries: readonly ResolvedKnob[]): string {
 
 export function renderIndex(lines: {
   env: readonly ResolvedKnob[];
-  roleSummary: string;
+  agentSummary: string;
 }): string[] {
   return [
-    'piher config — 2 planes, env > default (roles are per-file)',
-    `  roles       ${lines.roleSummary}`,
+    'piher config — 2 planes, env > default (agents are per-file)',
+    `  agents       ${lines.agentSummary}`,
     `  env         ${summarizePlane(lines.env)}`,
-    '  show: /piher-config show <roles|env|all>   check: /piher-config check   report: /piher-config doc',
+    '  show: /piher-config show <agents|env|all>   check: /piher-config check   report: /piher-config doc',
   ];
 }
 

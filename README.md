@@ -16,9 +16,9 @@ its own rules.
 
 ## What it is
 
-| Piece | Package | Role |
+| Piece | Package | Agent |
 |---|---|---|
-| **pi extension** | `packages/ext` (npm: [`piher`](https://www.npmjs.com/package/piher)) | Registers `subagent` and `bg_job`; starts, reads and reclaims their terminals through core; carries the role manifests and the task records |
+| **pi extension** | `packages/ext` (npm: [`piher`](https://www.npmjs.com/package/piher)) | Registers `subagent` and `bg_job`; starts, reads and reclaims their terminals through core; carries the agent manifests and the task records |
 | **herdr-core** | `hc` ≥ 0.1.16 | Terminal server: `terminal.run/read/wait/send/keys/interrupt/label/kill/rm`, `doc.get`/`doc.set` and `events.subscribe`, over its own socket (`HC_TERMINAL_SOCKET`) |
 | **Herdr app** | `herdr-app` (optional) | Displays core terminals as spaces, tabs and panes; its built-in sidebar shows agents and raises blocked notifications |
 
@@ -72,15 +72,15 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 
 | Action | What it does |
 |---|---|
-| `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `role`, `allowed_tools`, `tab`. Pass `taskId` instead of `prompt` to start a new task from the brief piher stored for it — the recovery when a spawn never got going, with no brief to retype. Several spawns in one message run in parallel (cap four) |
+| `spawn` (default) | Start a worker from `prompt` (the whole task), `description`, `cwd` **or** `worktree`, `agent`, `allowed_tools`, `tab`. Pass `taskId` instead of `prompt` to start a new task from the brief piher stored for it — the recovery when a spawn never got going, with no brief to retype. Several spawns in one message run in parallel (cap four) |
 | `send` | Follow-up steered between tool calls; a task with no pane revives first, a retired or spent one is refused |
 | `output` | What the worker printed since the previous `output` call, plus the final report once it has one — the one read for a single report |
-| `list` | Every actionable task this session holds, with state, handle, role and last activity — plus another session's live ones marked `[otra sesión]`. A grandchild is never here: the level that spawned it lists it, so a master reads only its own children |
+| `list` | Every actionable task this session holds, with state, handle, agent and last activity — plus another session's live ones marked `[otra sesión]`. A grandchild is never here: the level that spawned it lists it, so a master reads only its own children |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
 | `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists — it continues the session; `spawn` + `taskId` restarts from the brief |
 | `suspend` | Park an idle persistent worker: only its pane and process go, freeing its RAM; the task stays open and its session is kept. It needs the report consumed, no turn in flight and no live descendants; `resume` or `send` brings it back |
 | `retire` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
-| `help` | The full manual: placement, role profiles, the two documents, every parameter |
+| `help` | The full manual: placement, agent manifests, the two documents, every parameter |
 
 A task is addressed by `agentId`: the slug printed by `spawn`/`list`, the bare pane id, or the
 combined `slug@paneId`.
@@ -94,9 +94,9 @@ the checkout stays, because merging is the master's decision. Closing a space is
 needs `herdr-app`, and it is best effort: an unreachable window leaves an empty space, never lost work. `cwd` is the other way round: a checkout the caller already has stays the caller's
 to remove.
 
-A role's `lifecycle` decides how long its worker lives — `one-shot` reports once and exits,
+An agent's `lifecycle` decides how long its worker lives — `one-shot` reports once and exits,
 `persistent` (the default) stays until the master closes it — and the spawn acknowledgement says
-which one was launched. A role that declares `lifecycle: "one-shot"` is reclaimed once its verdict is consumed,
+which one was launched. An agent that declares `lifecycle: "one-shot"` is reclaimed once its verdict is consumed,
 and leaves `list` with it: a one-shot is spent when its result arrives. `retire` is the same decision
 for a persistent worker — after it, the worker, its pane and its process are gone, it leaves `list`
 and cannot be resumed. Persistent workers are the master's to retire when their work is done.
@@ -132,45 +132,44 @@ when to reach for them.
 
 | Command | Purpose |
 |---|---|
-| `/piher-role` | Without arguments: the current role, the names a switch can actually accept, and the depth the catalog declares — a role whose `delegate` disagrees with what this process mounts is not offered, and the line says how many it left out. `/piher-role <name>` switches mid-session (widening beyond the current toolset asks for confirmation; a switch that contradicts the mount is refused, in both directions: a process that mounts the tree cannot become a non-delegating role, and a process without one cannot become a delegating role) |
-| `/piher-config` | Read-only configuration guide: the plane index, `show [roles\|env\|all]` with effective value and source, `check`, `doc` |
+| `/piher-config` | Read-only configuration guide: the plane index, `show [agents\|env\|all]` with effective value and source, `check`, `doc` |
 | `/piher-locks` | Write locks held by this pane and by live panes — the human view of the `piher.lock.<hash>` labels |
 
-## Roles
+## Agents
 
-A role is a JSON manifest that decides what a worker is: `model`, `thinking`, `lifecycle`
+An agent is a JSON manifest that decides what a worker is: `model`, `thinking`, `lifecycle`
 (`persistent` or `one-shot`), `instructions`, `modelInvocable`, `guidelines`, and a `manifest` of
 tool rules (`tools`, `rules`, `unknownTools`) and one delegation key, `delegate`.
 
-A role whose `manifest` carries `delegate` is a **delegating role** — no name is reserved for it, so
+An agent whose `manifest` carries `delegate` is a **delegating agent** — no name is reserved for it, so
 `project-owner`, `tech-lead` or `coordinator` are all the same mechanism. It mounts the master tree
 (`subagent`, `bg_job`, its own task list) *and* stays a child of the process that spawned it: it
 owes its own settlement to its spawner, which is why depth is what the catalog declares and not a
-constant. `"delegate": {}` accepts any role the catalog resolves; `"delegate": { "spawn": ["reviewer"] }`
-narrows that to the roles it names. A role with no `delegate` key is a worker, unchanged: no
+constant. `"delegate": {}` accepts any agent the catalog resolves; `"delegate": { "spawn": ["reviewer"] }`
+narrows that to the agents it names. An agent with no `delegate` key is a worker, unchanged: no
 `subagent` tool at all, no tree, same brief, same settlement.
 
-The caller's own file authorizes the edge: a `spawn` whose `role` the caller's `delegate` does not
+The caller's own file authorizes the edge: a `spawn` whose `agent` the caller's `delegate` does not
 name is refused, and the refusal names the caller, the target and the file it read. `rules` grants
-tools, never an edge. A role name also has to be one the chain does not already carry: a spawn whose
+tools, never an edge. An agent name also has to be one the chain does not already carry: a spawn whose
 target already appears in the chain it would join is refused, naming the chain — that is the loop an
 open declaration permits and the files cannot forbid.
 
 The **level ceiling** is the second belt: `PIHER_MAX_LEVEL` bounds how deep a spawn may create a level
 (the root is level 1), and it takes three values. Unset means the ceiling is derived at each spawn: the
-height of the chain the caller's own declaration names, plus the level it starts from — and when a role
+height of the chain the caller's own declaration names, plus the level it starts from — and when an agent
 on that chain declares `delegate: {}` there is no derived bound, so the value is none (the open key's
 reported height of 1 is never read as a ceiling). `0` means no ceiling, said out loud. `n ≥ 1` is that
 level. Anything else is refused at the spawn, naming the grammar, rather than being read as one of the
 three. The number is resolved at every spawn and every revive from the declaration the process holds
-then, so a role file edited mid-session moves it, and the resolved value — a level, or `0` — travels to
+then, so an agent file edited between spawns moves it, and the resolved value — a level, or `0` — travels to
 the child instead of an absent key a child could derive differently. A spawn past the ceiling is refused
 naming the ceiling, the chain so far and the target.
 
-A role that cannot be used is refused when it **loads**, but the two kinds of refusal say different
+An agent that cannot be used is refused when it **loads**, but the two kinds of refusal say different
 things. A **graph fault** names the file and the entry that caused it: a `delegate.spawn` entry naming a
-role no layer resolves, and a cycle across role files (its path, and the files it read, are printed). A
-**contradiction inside one file** names both keys instead, inside the loader's own `role "X" (<layer>)
+agent no layer resolves, and a cycle across agent files (its path, and the files it read, are printed). A
+**contradiction inside one file** names both keys instead, inside the loader's own `agent "X" (<layer>)
 failed validation`: `delegate` with a rule that denies `subagent` (naming `rules.subagent`, or
 `rules["*"]` when the wildcard is the one denying it), `delegate` while `subagent` is absent from
 `tools`, and `delegate` on a `one-shot` lifetime. Only the branch being resolved is walked, so a broken
@@ -178,26 +177,26 @@ file nobody names still stops nothing, and the shipped root declares `"delegate"
 nothing, so it never walks into a user catalog at boot.
 
 Layers, in order, below one base: `<base>/.piher/agents/<name>.json` → `~/.pi/agent/piher/agents/<name>.json`
-→ the bundled `src/agents/`. `<base>` is the directory the process was started with (`PIHER_ROLE_BASE`,
-else its cwd) and a spawned child inherits its spawner's base, so a role name resolves to the same file
+→ the bundled `src/agents/`. `<base>` is the directory the process was started with (`PIHER_AGENT_BASE`,
+else its cwd) and a spawned child inherits its spawner's base, so an agent name resolves to the same file
 at every depth — including a worker placed with `cwd:` or `worktree:`, whose own directory is not where
-its roles are read. `master` and `worker-default` are reserved and read only from the bundle. Names are
+its agents are read. `master` and `worker-default` are reserved and read only from the bundle. Names are
 `[a-z0-9-]+`; a malformed manifest is an error at the layer that holds it instead of silently falling
 through.
 
-The caller's model learns which roles exist from a derived `piher-roles` prompt section, not from a
-skill file, so a role added to a directory appears without editing any text. Deny rules are not
+The caller's model learns which agents exist from a derived `piher-agents` prompt section, not from a
+skill file, so an agent added to a directory appears without editing any text. Deny rules are not
 bypassable: a denied tool call returns `terminate`, so a batch whose results are all terminating ends
 without another model round trip.
 
 ### `hc` templates come from the manifests
 
-A role is declared once, in its manifest. `hc run <role> "task"` needs the same role as a Markdown
-template in `~/.config/herdr-core/templates/<role>.md`, so those files are **generated**: the
+An agent is declared once, in its manifest. `hc run <agent> "task"` needs the same agent as a Markdown
+template in `~/.config/herdr-core/templates/<agent>.md`, so those files are **generated**: the
 frontmatter (`name`, `description`, `command`) is the manifest's model, thinking level and tool set,
 and the body is the standing brief. Regenerating rewrites only the frontmatter and keeps a
 hand-written body, and an integration test fails when the two disagree — the drift that once had
-`subagent spawn {role:"reviewer"}` and `hc run reviewer` launching different models.
+`subagent spawn {agent:"reviewer"}` and `hc run reviewer` launching different models.
 
 ## The task documents
 
@@ -274,7 +273,7 @@ After install, piher is live in every pi session, not only inside a core termina
 |---|---|---|
 | `subagent`, `bg_job` | **not registered** | live |
 | Worker-terminal rules, write locks, core documents | off | live |
-| Role manifest and its visible-tool layer (`setActiveTools`) | off | on |
+| Agent manifest and its visible-tool layer (`setActiveTools`) | off | on |
 | Session entries of the extension's own types | replayed from the transcript | live |
 
 Outside core, a session still replays what it recorded before, so a resumed transcript keeps its
@@ -295,18 +294,18 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
 | `PIHER_HMR` | – | Dev only: enable the cordis HMR boundary (needs `--expose-internals`) |
-| `PIHER_MAX_LEVEL` | unset | Deepest level a spawn may create (the root is level 1): `0` for no ceiling, `n ≥ 1` for that level, unset to derive it from the chain the caller's declaration names plus the level it starts from (none when a role on it declares `delegate: {}`). Anything else refuses the spawn |
+| `PIHER_MAX_LEVEL` | unset | Deepest level a spawn may create (the root is level 1): `0` for no ceiling, `n ≥ 1` for that level, unset to derive it from the chain the caller's declaration names plus the level it starts from (none when an agent on it declares `delegate: {}`). Anything else refuses the spawn |
 
-`PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
+`PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_AGENT_MANIFEST` and `PIHER_AGENT_BASE`
 are contracts handed to a child at spawn, not knobs to set by hand: *I am a child*, *I may
-delegate*, who delegated me, my role's manifest, and the role base. Core's own `HC_*` variables are
+delegate*, who delegated me, my agent's manifest, and the agent base. Core's own `HC_*` variables are
 core's.
 
 The same values are inspectable in-session, read-only:
 
 ```text
 /piher-config            # plane index; hands a guided change to the agent
-/piher-config show all   # effective value + source per key (env > default; roles are per-file)
+/piher-config show all   # effective value + source per key (env > default; agents are per-file)
 /piher-config check      # validation across planes   ·   /piher-config doc → written report
 ```
 
@@ -322,8 +321,9 @@ extension that owns `subagent` (for example `@tintinweb/pi-subagents`, `@minhduy
 
 ## Design principles
 
-- **The session transcript is the source of truth**: delegations and role switches replay
-  from session branches, so a restart or a branch switch stays correct.
+- **The session transcript is the source of truth**: delegation identity and task records replay
+  from session branches, so a restart or a branch switch stays correct. A process's agent manifest is
+  fixed at startup; there is no mid-session manifest switch.
 - **Event-driven, never poll**: core's `events.subscribe` drives state. The one timer that remains,
   the silence budget, produces a notice, never a verdict about whether a worker finished. A task's
   pane lives until its master closes or suspends it (a one-shot reclaims itself at settlement);
@@ -337,7 +337,7 @@ extension that owns `subagent` (for example `@tintinweb/pi-subagents`, `@minhduy
 
 ```
 packages/
-  ext/             # the pi package (npm: piher): tools, core client, roles, skill
+  ext/             # the pi package (npm: piher): tools, core client, agents, skill
 docs/              # install guide, configuration overview, decision index, release process
 ```
 

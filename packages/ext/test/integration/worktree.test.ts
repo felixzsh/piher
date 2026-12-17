@@ -303,8 +303,8 @@ async function withHarness(fn: (h: WtHarness) => Promise<void>): Promise<void> {
       // A spawn whose readiness never arrives must fail fast here; the production default is 90 s and
       // this suite used to wait it out, which is why the run needed --test-force-exit to end.
       policy: { readinessTimeoutMs: 3000 },
-      // S8: role names resolve where the harness writes them, the base a spawn records for its child.
-      getRoleBase: () => repo,
+      // S8: agent names resolve where the harness writes them, the base a spawn records for its child.
+      getAgentBase: () => repo,
       checkoutIo: new NodeCheckoutIo(),
       checkoutSpace: {
         close: async (id) => {
@@ -506,7 +506,7 @@ test('one-shot: its settlement closes the space and keeps the checkout for the m
       join(h.repo, '.piher', 'agents', 'sweeper.json'),
       JSON.stringify({ name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] } }),
     );
-    const spawn = await runSubagent(h.pi, { description: 'sweep run', prompt: PROMPT, role: 'sweeper', worktree: 'shot' }, h.repo);
+    const spawn = await runSubagent(h.pi, { description: 'sweep run', prompt: PROMPT, agent: 'sweeper', worktree: 'shot' }, h.repo);
     const paneId = spawn.details?.paneId as string;
     const path = checkoutPath(h, 'shot');
     assert.ok(existsSync(path), 'the one-shot got its checkout');
@@ -538,7 +538,7 @@ test('one-shot: a checkout still used by another worker keeps its space', async 
     const worker = await runSubagent(h.pi, { description: 'sweep run', prompt: PROMPT, worktree: 'shot' }, h.repo);
     const reviewer = await runSubagent(
       h.pi,
-      { description: 'sweep review', prompt: PROMPT, role: 'sweeper', worktree: 'shot' },
+      { description: 'sweep review', prompt: PROMPT, agent: 'sweeper', worktree: 'shot' },
       h.repo,
     );
     const path = checkoutPath(h, 'shot');

@@ -2,7 +2,7 @@
  * Environment options. `PIHER_*` is the one namespace for *piher options* (timeouts,
  * windows, toggles), and this file is their single registry.
  *
- * `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_ROLE_MANIFEST` and `PIHER_ROLE_BASE`
+ * `PIHER_SUBAGENT`, `PIHER_DELEGATE`, `PIHER_DELEGATION`, `PIHER_AGENT_MANIFEST` and `PIHER_AGENT_BASE`
  * are not listed here: they are *contracts* handed to the child process at spawn, not knobs a user sets.
  * The first two are the two delegation facts (S10): *I am a child* and *I may delegate*.
  * `PIHER_MAX_LEVEL` is both: the one env knob below whose value a root also hands to its children (S6),
@@ -57,7 +57,7 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
       + '(never inside the repository), set = that directory (relative resolves against cwd)',
   },
   { name: 'PIHER_HMR', fallback: '', description: 'dev: enable the cordis HMR boundary (requires --expose-internals)' },
-  { name: 'PIHER_MAX_LEVEL', fallback: '', min: 0, strict: true, derived: true, description: 'deepest level a spawn may create (the root is level 1): unset for the ceiling the role graph implies (none when a role on the chain declares `delegate: {}`), `0` for no ceiling, or an integer >= 1. Anything else refuses the spawn' },
+  { name: 'PIHER_MAX_LEVEL', fallback: '', min: 0, strict: true, derived: true, description: 'deepest level a spawn may create (the root is level 1): unset for the ceiling the agent graph implies (none when an agent on the chain declares `delegate: {}`), `0` for no ceiling, or an integer >= 1. Anything else refuses the spawn' },
 ];
 
 /** A knob's effective value, or undefined when it is unset (an empty string counts as unset). */

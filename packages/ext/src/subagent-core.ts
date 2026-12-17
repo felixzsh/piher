@@ -62,7 +62,7 @@ export const SUBAGENT_OUTPUT_SCHEMA = Type.Object({
   ]),
   paneId: Type.Optional(Type.String()),
   taskId: Type.Optional(Type.String()),
-  role: Type.Optional(Type.String()),
+  agent: Type.Optional(Type.String()),
   alreadyRunning: Type.Optional(Type.Boolean()),
   alreadyRetired: Type.Optional(Type.Boolean()),
 }, { additionalProperties: true });
@@ -221,10 +221,10 @@ export function newestPerTaskId<T extends { taskId: string; createdAt: number }>
 }
 
 /** Split `provider/model` on the first '/' only: model ids such as `moonshotai/kimi-k2` carry their own. */
-export function splitRoleModel(roleModel: string): { provider: string | null; model: string } {
-  const slash = roleModel.indexOf('/');
-  if (slash <= 0 || slash === roleModel.length - 1) return { provider: null, model: roleModel };
-  return { provider: roleModel.slice(0, slash), model: roleModel.slice(slash + 1) };
+export function splitAgentModel(agentModel: string): { provider: string | null; model: string } {
+  const slash = agentModel.indexOf('/');
+  if (slash <= 0 || slash === agentModel.length - 1) return { provider: null, model: agentModel };
+  return { provider: agentModel.slice(0, slash), model: agentModel.slice(slash + 1) };
 }
 
 /**
@@ -354,7 +354,7 @@ export function entryScript(argv1: string | undefined, exists: (path: string) =>
 
 export function buildLaunchParts(
   runtime: { nodePath: string; cliPath: string; extPath: string },
-  opts: { resumeFile?: string | null; roleModel?: string | null; roleThinking?: string | null; approve?: boolean } = {},
+  opts: { resumeFile?: string | null; agentModel?: string | null; agentThinking?: string | null; approve?: boolean } = {},
   env: { PIHER_TUI?: string | undefined } = process.env,
 ): string[] {
   // A compiled binary is its own entrypoint: `execPath` and `argv[1]` are the same file, and passing
@@ -366,23 +366,23 @@ export function buildLaunchParts(
   if (opts.approve) parts.push('-a');
   parts.push('-e', runtime.extPath);
   if (env.PIHER_TUI !== 'regular') parts.push('--tui-mode', 'fullscreen');
-  if (opts.roleModel) {
-    const { provider, model } = splitRoleModel(opts.roleModel);
+  if (opts.agentModel) {
+    const { provider, model } = splitAgentModel(opts.agentModel);
     if (provider) parts.push('--provider', provider);
     parts.push('--model', model);
   }
-  if (opts.roleThinking) parts.push('--thinking', opts.roleThinking);
+  if (opts.agentThinking) parts.push('--thinking', opts.agentThinking);
   if (opts.resumeFile) parts.push('--session', opts.resumeFile);
   return parts;
 }
 
 /**
- * The role profiles a master can actually launch here, as `help` prints them. Discovery belongs to the
+ * The agent manifests a master can actually launch here, as `help` prints them. Discovery belongs to the
  * tool: without this a master hunts the filesystem (workspace, user dir, find, then the whole manifest)
  * to answer "which agents do I have", which is what it did before every review spawn.
  */
-export function formatRoleCatalog(
-  profiles: readonly {
+export function formatAgentCatalog(
+  manifests: readonly {
     name: string;
     description?: string | null;
     tools?: readonly string[];
@@ -390,23 +390,23 @@ export function formatRoleCatalog(
     invalid?: string | null;
   }[],
 ): string {
-  if (profiles.length === 0) {
-    return 'role profiles — none in this workspace or user directory; pass no `role` for the builtin worker-default.';
+  if (manifests.length === 0) {
+    return 'agent manifests — none in this workspace or user directory; pass no `agent` for the builtin worker-default.';
   }
-  const lines = profiles.map((profile) => {
-    if (profile.invalid) return `  - ${profile.name} — INVALID: ${profile.invalid}`;
+  const lines = manifests.map((manifest) => {
+    if (manifest.invalid) return `  - ${manifest.name} — INVALID: ${manifest.invalid}`;
     const facts = [
-      profile.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
-      profile.tools?.length ? `tools: ${profile.tools.join(', ')}` : 'tools: none declared',
+      manifest.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
+      manifest.tools?.length ? `tools: ${manifest.tools.join(', ')}` : 'tools: none declared',
     ].join(' · ');
-    const described = profile.description?.trim() ?? '';
+    const described = manifest.description?.trim() ?? '';
     // One line each: a long description must not push `help` over the inline budget (4096 B on a
     // context-mode host, which replaces larger outputs with a pointer — silently losing the catalog).
     const what = described === '' ? 'no description' : described.length > 120 ? `${described.slice(0, 117)}…` : described;
-    return `  - ${profile.name} — ${what} (${facts})`;
+    return `  - ${manifest.name} — ${what} (${facts})`;
   });
   return [
-    'role profiles available here (`role` accepts these; omit it for the builtin worker-default):',
+    'agent manifests available here (`agent` accepts these; omit it for the builtin worker-default):',
     ...lines,
   ].join('\n');
 }
@@ -420,13 +420,13 @@ type LaunchValidation =
     spec: SubagentSpec;
     cwdParam: string | null;
     worktreeParam: string | null;
-    roleKind: string;
+    agentKind: string;
     suggested: string[];
-    manifestRole: string | null;
+    manifestAgent: string | null;
     tab: string | null;
   };
 
-/** Validate spawn parameters. `role` doubles as the pane label and (when it names a profile) the
+/** Validate spawn parameters. `agent` doubles as the pane label and (when it names a manifest) the
  *  manifest to compose; unknown names stay labels. */
 export function planLaunchValidation(
   params: {
@@ -434,7 +434,7 @@ export function planLaunchValidation(
     prompt?: unknown;
     cwd?: unknown;
     worktree?: unknown;
-    role?: unknown;
+    agent?: unknown;
     allowed_tools?: unknown;
     tab?: unknown;
     blocking?: unknown;
@@ -468,17 +468,17 @@ export function planLaunchValidation(
       text: 'Error: `cwd` and `worktree` are mutually exclusive — `cwd` runs the worker in a checkout you already have, `worktree` asks piher to create one. Drop one of them: pass `worktree: "<name>"` and no `cwd`, or `cwd` and no `worktree`.',
     };
   }
-  const role = typeof params?.role === 'string' ? params.role.trim() : undefined;
+  const agent = typeof params?.agent === 'string' ? params.agent.trim() : undefined;
   return {
     kind: 'ok',
     spec,
     cwdParam,
     worktreeParam,
-    roleKind: normalizeEntryKind(role),
+    agentKind: normalizeEntryKind(agent),
     suggested: Array.isArray(params?.allowed_tools)
       ? params.allowed_tools.filter((t): t is string => typeof t === 'string' && t.trim() !== '')
       : [],
-    manifestRole: role || 'worker-default',
+    manifestAgent: agent || 'worker-default',
     tab: typeof params?.tab === 'string' ? params.tab : null,
   };
 }

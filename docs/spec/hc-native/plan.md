@@ -73,7 +73,7 @@ document instance (`address`, `at`). No third review: the phase's budget is two.
 hidden: a settle whose document write fails on an already-consumed row reaches the master only on the
 next request; the consumed-row reader does not survive a master restart (P4's event-driven re-arm owns
 it); a `522810b`-era document with `text: null` still renders "Reason: stop"; a document-write failure is
-logged worker-side only. The suite failure the P1 worker called pre-existing was mine: the role switch to
+logged worker-side only. The suite failure the P1 worker called pre-existing was mine: the agent switch to
 deepseek left `~/.config/herdr-core/templates/*.md` stale, regenerated outside the repo.
 L4. **P2 done**: `c54328c` (two correction commits over `d0f5735`; `0e0d22d` is the docs-only S25
 commit), Risk: item 3 (`CoreClientLike.send` changed its return contract), `tsc` clean + `npm test`
@@ -236,7 +236,7 @@ E5 — delivery stays a notice, the guarantee becomes a durable cursor a restart
 (b) a **load simulator** as the closing harness — thirty stub workers that die, lag, duplicate and
 block, asserting one `reported` event per task, no `send` without a terminal state, and a snapshot that
 never contradicts the journal. Folded into decisions already taken: structured results with `verdict`
-and `artifacts`/`details_path` belong to the role-output contract, and its "groups per phase" is E1's
+and `artifacts`/`details_path` belong to the agent-output contract, and its "groups per phase" is E1's
 aggregate delivery under another name. Recorded as a scale gap: **provider rate limits (429)** are
 handled nowhere, which matters at 30 and not at 10. Rejected with reasons, so nobody re-litigates them:
 a scheduler with a queue (the premise is false — `SUBAGENT_CONCURRENCY` admits pane creation through a

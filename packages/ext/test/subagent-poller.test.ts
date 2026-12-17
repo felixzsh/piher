@@ -306,7 +306,7 @@ test('pollLoop: a delegating child\'s subtree reaches its parent\'s row and its 
 });
 
 test('pollLoop: a level killed mid-flight leaves its subtree unaccounted, never zero (S18)', async () => {
-  // The child was spawned as a delegating role and never settled: the parent cannot know whether it
+  // The child was spawned as a delegating agent and never settled: the parent cannot know whether it
   // started anything below itself, so it says exactly that. A count of zero here would be a number
   // nobody verified — `spawned: 1, failed: 1` is the child, `unaccounted: 1` is what is missing.
   const f = fixture(makeEntry('p-dead', { subtree: { kind: 'unaccounted' }, createdAt: 10_000 }));
@@ -779,7 +779,7 @@ test('E11: a refused pane-gone notice is retried as the same fact, not a second 
     'the retry repeats the same (taskId, at): one fact, never two ledger lines');
 });
 
-test('pollLoop: a failure card carries the role and elapsed a settle card does', async () => {
+test('pollLoop: a failure card carries the agent and elapsed a settle card does', async () => {
   const gone = fixture(makeEntry('p-gone-card', { kind: 'reviewer', createdAt: 1_000 }));
   gone.setInSnapshot(false);
   gone.panes.length = 0;
@@ -787,7 +787,7 @@ test('pollLoop: a failure card carries the role and elapsed a settle card does',
   await start(gone);
   assert.deepEqual(gone.cards[0], {
     name: 'p-gone-card (desc)',
-    role: 'reviewer',
+    agent: 'reviewer',
     outcome: 'failed',
     elapsedMs: gone.virtual.now - 1_000,
   });
@@ -802,7 +802,7 @@ test('pollLoop: a failure card carries the role and elapsed a settle card does',
   await start(timedOut);
   const card = timedOut.cards[0]!;
   assert.equal(card.name, 'p-timeout-card (desc)');
-  assert.equal(card.role, 'worker');
+  assert.equal(card.agent, 'worker');
   assert.equal(card.outcome, 'failed');
   assert.ok((card.elapsedMs ?? 0) > 0, 'the failure card carries the elapsed time, as a settle card does');
 });
@@ -1081,7 +1081,7 @@ test('pollLoop: a document written after the row was consumed still reaches the 
 test('pollLoop: a document with no text states the reason, never the stop word', async () => {
   const f = docFixture();
   const events = [
-    () => { f.seed(2, { text: null, stopReason: 'the survey tool call was refused by the role' }); return true; },
+    () => { f.seed(2, { text: null, stopReason: 'the survey tool call was refused by the agent' }); return true; },
     () => { f.entry!.retiredAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
@@ -1089,7 +1089,7 @@ test('pollLoop: a document with no text states the reason, never the stop word',
   assert.equal(f.notices.length, 1);
   const notice = f.notices[0]!;
   assert.match(notice, /FAILED/);
-  assert.ok(notice.includes('the survey tool call was refused by the role'), 'the diagnosis is the stated reason (S8)');
+  assert.ok(notice.includes('the survey tool call was refused by the agent'), 'the diagnosis is the stated reason (S8)');
   assert.ok(!/Reason: stop/.test(notice), 'the stop word is not a diagnosis');
 });
 

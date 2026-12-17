@@ -7,14 +7,14 @@ import {
 
 const NOW = 1_700_000_000_000;
 const worker = (over: Partial<WorkerWidgetRow> = {}): WorkerWidgetRow =>
-  ({ paneId: 'p2', slug: 'fix-auth', role: 'worker', state: 'running', startedAt: NOW - 120_000, ...over });
+  ({ paneId: 'p2', slug: 'fix-auth', agent: 'worker', state: 'running', startedAt: NOW - 120_000, ...over });
 
-test('workerLine: slug, pane id, role, state, elapsed', () => {
+test('workerLine: slug, pane id, agent, state, elapsed', () => {
   assert.equal(workerLine(worker(), NOW), '↳ fix-auth (p2) · worker · running · 2m');
-  // A worker spawned without a role carries `task`, the default kind label.
-  assert.equal(workerLine(worker({ role: 'task', startedAt: NOW - 5_000 }), NOW), '↳ fix-auth (p2) · task · running · 5s');
+  // A worker spawned without an agent carries `task`, the default kind label.
+  assert.equal(workerLine(worker({ agent: 'task', startedAt: NOW - 5_000 }), NOW), '↳ fix-auth (p2) · task · running · 5s');
   // No slug: the pane id is the handle, so the row never falls back to prose (and never repeats it).
-  assert.equal(workerLine({ paneId: 'p9', role: 'reviewer', state: 'running' }, NOW), '↳ p9 · reviewer · running');
+  assert.equal(workerLine({ paneId: 'p9', agent: 'reviewer', state: 'running' }, NOW), '↳ p9 · reviewer · running');
   // A label or a description is not a widget field, whatever the row carries.
   assert.equal(workerLine(worker({ description: 'fix the auth bug' }), NOW), '↳ fix-auth (p2) · worker · running · 2m');
 });
@@ -26,7 +26,7 @@ test('workerLine: elapsed never renders as a negative age', () => {
 test('widgetLines: one line per running worker, and the fold tail stays inside the budget', () => {
   assert.deepEqual(widgetLines([], NOW), [], 'nothing running renders no widget at all');
   assert.deepEqual(
-    widgetLines([worker(), worker({ paneId: 'p3', slug: 'migrate', role: 'reviewer' })], NOW),
+    widgetLines([worker(), worker({ paneId: 'p3', slug: 'migrate', agent: 'reviewer' })], NOW),
     ['↳ fix-auth (p2) · worker · running · 2m', '↳ migrate (p3) · reviewer · running · 2m'],
   );
 

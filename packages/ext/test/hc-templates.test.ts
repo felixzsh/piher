@@ -1,13 +1,13 @@
-/** hc-templates: the role manifest is the source of truth, the template is the derived artifact. */
+/** hc-templates: the agent manifest is the source of truth, the template is the derived artifact. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hcTemplatesDir, mergeHcTemplate, planHcTemplate, planHcTemplates, templateCommand } from '../src/hc-templates.ts';
-import type { RoleManifest } from '../src/role-manifest.ts';
+import type { AgentManifest } from '../src/agent-manifest.ts';
 
-function manifest(overrides: Partial<RoleManifest> = {}): RoleManifest {
+function manifest(overrides: Partial<AgentManifest> = {}): AgentManifest {
   return {
     name: 'reviewer',
     version: '1.0.0',
@@ -58,13 +58,13 @@ test('a one-line description survives a multi-line one', () => {
   assert.match(plan.markdown, /^description: Two lines here$/m);
 });
 
-test('the harness roles and hidden roles are not launched by name', () => {
+test('the harness agents and hidden agents are not launched by name', () => {
   assert.equal(planHcTemplate(manifest({ name: 'master' })), null);
   assert.equal(planHcTemplate(manifest({ name: 'worker-default' })), null);
   assert.equal(planHcTemplate(manifest({ modelInvocable: false })), null);
 });
 
-test('every launchable role of the catalog yields exactly one plan, in name order', () => {
+test('every launchable agent of the catalog yields exactly one plan, in name order', () => {
   // The catalog is the layers under the caller's `baseDir`/`userDir`, never this machine's
   // `~/.pi/agent/piher/agents/`: a test that reads the home directory is green only where agents were
   // installed by hand and red on a fresh checkout (CI).
@@ -73,7 +73,7 @@ test('every launchable role of the catalog yields exactly one plan, in name orde
   const userDir = join(root, 'user');
   mkdirSync(join(workspace, '.piher', 'agents'), { recursive: true });
   mkdirSync(userDir, { recursive: true });
-  const write = (dir: string, name: string, overrides: Partial<RoleManifest> = {}): void => {
+  const write = (dir: string, name: string, overrides: Partial<AgentManifest> = {}): void => {
     writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...manifest(), name, ...overrides }));
   };
   write(join(workspace, '.piher', 'agents'), 'reviewer');
@@ -96,7 +96,7 @@ test('every launchable role of the catalog yields exactly one plan, in name orde
 test('an empty catalog yields no plans instead of throwing', () => {
   const root = mkdtempSync(join(tmpdir(), 'piher-hc-empty-'));
   try {
-    // What a machine with no workspace and no user roles has: only the bundled `master` and
+    // What a machine with no workspace and no user agents has: only the bundled `master` and
     // `worker-default`, which are the harness's own and are not launched by name.
     assert.deepEqual(planHcTemplates({ baseDir: root, userDir: root }), []);
   } finally {
@@ -123,7 +123,7 @@ test('syncing an existing template rewrites what the manifest owns and keeps the
   assert.match(merged, /^---\nname: reviewer\ndescription: Static reviewer of a bounded change\ncommand: pi --model acme\/fast-model/);
   // The hand-written body survives, and it is not duplicated with the generated one.
   assert.match(merged, /# Reviewer brief\n\nRead these skills first: \/a\/SKILL\.md/);
-  assert.ok(!merged.includes('# reviewer\n\nRules for this role'), 'the generated body never replaces a brief');
+  assert.ok(!merged.includes('# reviewer\n\nRules for this agent'), 'the generated body never replaces a brief');
   assert.equal(merged.match(/^command:/gm)?.length, 1, 'exactly one command line');
 });
 

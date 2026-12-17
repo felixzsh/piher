@@ -1,34 +1,34 @@
 /**
- * Worker execution enforcement (C7, D76/D77/D82) — pure. RuntimeRoleManifest is THE runtime manifest
- * shape; the file format lives in role-manifest.ts and the composed/persisted shapes derive from it
- * (manifest-compose.ts, role-state.ts).
+ * Worker execution enforcement (C7, D76/D77/D82) — pure. RuntimeAgentManifest is THE runtime manifest
+ * shape; the file format lives in agent-manifest.ts and the composed shape derives from it
+ * (manifest-compose.ts).
  */
-import type { DelegateDeclaration, PermissionAction, UnknownToolStance } from './role-manifest.ts';
-import { sanitizeDelegateDeclaration } from './role-manifest.ts';
+import type { DelegateDeclaration, PermissionAction, UnknownToolStance } from './agent-manifest.ts';
+import { sanitizeDelegateDeclaration } from './agent-manifest.ts';
 
-export interface RuntimeRoleManifest {
-  role: string;
+export interface RuntimeAgentManifest {
+  agent: string;
   version?: string;
   tools: string[];
   permissions: Record<string, PermissionAction>;
   /** Stance for tools outside `tools`; 'allow' keeps user-installed extensions visible (D82). */
   unknownTools?: UnknownToolStance;
-  /** P0 per-role guidelines (RFC §4.6): injected as a `piher-role` prompt section each turn. */
+  /** P0 per-agent guidelines (RFC §4.6): injected as a `piher-agent` prompt section each turn. */
   guidelines?: string[];
-  /** Prose injected after the guidelines, in the same `piher-role` section. */
+  /** Prose injected after the guidelines, in the same `piher-agent` section. */
   instructions?: string;
-  /** S1/S4: this role may spawn (present) and which roles it may name (`spawn`). It travels WITH the
-   *  manifest — the spawn env, the session record — so the authority is the role as it was composed
-   *  when this process took it, never a role file re-read mid-session. */
+  /** S1/S4: this agent may spawn (present) and which agents it may name (`spawn`). It travels WITH the
+   *  manifest — the spawn env, the session record — so the authority is the agent as it was composed
+   *  when this process took it, never an agent file re-read mid-session. */
   delegate?: DelegateDeclaration;
 }
 
 /** Parse the env-carried manifest; malformed input is null (fail-open: no gate) rather than a crash. */
-export function parseRuntimeManifest(envValue: string | undefined): RuntimeRoleManifest | null {
+export function parseRuntimeManifest(envValue: string | undefined): RuntimeAgentManifest | null {
   if (!envValue) return null;
   try {
-    const m = JSON.parse(envValue) as RuntimeRoleManifest;
-    if (!m || typeof m.role !== 'string' || !Array.isArray(m.tools)) return null;
+    const m = JSON.parse(envValue) as RuntimeAgentManifest;
+    if (!m || typeof m.agent !== 'string' || !Array.isArray(m.tools)) return null;
     if (m.unknownTools !== undefined && m.unknownTools !== 'allow' && m.unknownTools !== 'deny') {
       m.unknownTools = 'deny';
     }
@@ -53,7 +53,7 @@ export type ToolGatePlan =
   | { kind: 'allow' }
   | { kind: 'deny'; reason: string };
 
-export function planToolGate(toolName: string, manifest: RuntimeRoleManifest | null): ToolGatePlan {
+export function planToolGate(toolName: string, manifest: RuntimeAgentManifest | null): ToolGatePlan {
   if (!manifest) return { kind: 'open' };
   const ruleKey = manifest.permissions[toolName] !== undefined ? toolName : '*';
   const perm = manifest.permissions[ruleKey] ?? 'allow';
@@ -63,9 +63,9 @@ export function planToolGate(toolName: string, manifest: RuntimeRoleManifest | n
     return {
       kind: 'deny',
       reason:
-        `role "${manifest.role}" does not permit tool "${toolName}" ` +
+        `agent "${manifest.agent}" does not permit tool "${toolName}" ` +
         `(manifest tools: ${manifest.tools.join(', ')}). ` +
-        `If the task needs it, ask the master to delegate differently or adjust the role profile.`,
+        `If the task needs it, ask the master to delegate differently or adjust the agent manifest.`,
     };
   }
   return { kind: 'allow' };
@@ -73,7 +73,7 @@ export function planToolGate(toolName: string, manifest: RuntimeRoleManifest | n
 
 /**
  * 'allow' keeps every tool but the explicit deny rules (D82 user-installed-extension axis); 'deny'
- * intersects with the manifest. Shared by planActiveTools (visibility) and role-state's switch
+ * intersects with the manifest. Used by planActiveTools (visibility)'s switch
  * planning (all-tools universe).
  */
 export function filterToolsByStance(

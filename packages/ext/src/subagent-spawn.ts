@@ -25,11 +25,11 @@ import {
 } from './space-placement.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
-import { composeForRole, spawnRoleEnv } from './manifest-compose.ts';
-import type { Lifecycle } from './role-manifest.ts';
-import { roleBaseFromEnv, roleFile, roleLayers } from './role-loader.ts';
-import { planSpawnEdge, planSpawnLevel } from './role-graph.ts';
-import { parseRuntimeManifest, type RuntimeRoleManifest } from './tool-gate.ts';
+import { composeForAgent, spawnAgentEnv } from './manifest-compose.ts';
+import type { Lifecycle } from './agent-manifest.ts';
+import { agentBaseFromEnv, agentFile, agentLayers } from './agent-loader.ts';
+import { planSpawnEdge, planSpawnLevel } from './agent-graph.ts';
+import { parseRuntimeManifest, type RuntimeAgentManifest } from './tool-gate.ts';
 import { runtimePolicy } from './runtime-policy.ts';
 import { toolError } from './tool-error.ts';
 import {
@@ -58,14 +58,14 @@ const statAsync = promisify(statCb);
 
 /**
  * Where the caller's declaration was READ — the entry S4's refusal must name, so a user knows which
- * file to edit. A role resolved from a layer names its file; one that resolves nowhere names the
+ * file to edit. An agent resolved from a layer names its file; one that resolves nowhere names the
  * layers that were searched.
  */
-function callerSource(role: string, roleBase: string): string {
-  const file = roleFile(role, { baseDir: roleBase });
+function callerSource(agent: string, agentBase: string): string {
+  const file = agentFile(agent, { baseDir: agentBase });
   if (file) return `read from ${file}`;
-  const searched = roleLayers({ baseDir: roleBase }).map((layer) => `${layer.dir}/${role}.json`);
-  return `no file for role "${role}" was found; searched ${searched.join(', ')}`;
+  const searched = agentLayers({ baseDir: agentBase }).map((layer) => `${layer.dir}/${agent}.json`);
+  return `no file for agent "${agent}" was found; searched ${searched.join(', ')}`;
 }
 
 /* ── git adapter ────────────────────────────────────────────────── */
@@ -465,7 +465,7 @@ export interface Spawner {
    *  the caller speaks from (the comparison S32 decides on); null when the app does not answer
    *  or owns no such directory (S5), and null when this host has no app at all. */
   spaceOfCwd(cwd: string): Promise<(AppPlacement & { ownSpaceId: string | null }) | null>;
-  launchParts(resumeFile?: string | null, roleModel?: string | null, roleThinking?: string | null, approve?: boolean): string[];
+  launchParts(resumeFile?: string | null, agentModel?: string | null, agentThinking?: string | null, approve?: boolean): string[];
   approveFor(cwd: string, masterCwd: string): Promise<boolean>;
   /** Wait for the core to say the worker's agent is up and idle (never a ping on a private socket),
    *  spending at most `budgetMs` of the caller's budget. `keepPane: false` is for a caller that cannot
@@ -839,7 +839,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
   return {
     spawnPaneInTaskTab,
     spaceOfCwd,
-    launchParts: (resumeFile, roleModel, roleThinking, approve) => buildLaunchParts(h.runtime, { resumeFile, roleModel, roleThinking, approve: approve ?? false }),
+    launchParts: (resumeFile, agentModel, agentThinking, approve) => buildLaunchParts(h.runtime, { resumeFile, agentModel, agentThinking, approve: approve ?? false }),
     approveFor,
     waitReady,
     deliverFirstTask,
@@ -874,10 +874,10 @@ interface SpawnActionHost {
   poller: Poller;
   /** Master session id for the delegation identity handed to the worker. */
   getSessionId: () => string;
-  /** S8: the base role names resolve against at this process; absent means `PIHER_ROLE_BASE`, then cwd. */
-  getRoleBase?: () => string;
+  /** S8: the base agent names resolve against at this process; absent means `PIHER_AGENT_BASE`, then cwd. */
+  getAgentBase?: () => string;
   /** S4: this process's own composed manifest — the only thing that authorizes an edge. */
-  getSelfManifest?: () => RuntimeRoleManifest | null;
+  getSelfManifest?: () => RuntimeAgentManifest | null;
   /** S6: the ceiling for a spawn from `level` down — the operator's number, the derived one, or the
    *  refusal an invalid knob owes. Absent means this mount enforces no ceiling. */
   getLevelCeiling?: (level: number) => { ceiling: number | null } | { refusal: string };
@@ -944,29 +944,29 @@ export function createSpawnAction(h: SpawnActionHost) {
   ): Promise<unknown> {
     const launch = planLaunchValidation(params, client.available);
     if (launch.kind === 'error') return toolError(launch.text);
-    const { spec, cwdParam, worktreeParam, roleKind: kind, suggested, manifestRole, tab } = launch;
+    const { spec, cwdParam, worktreeParam, agentKind: kind, suggested, manifestAgent, tab } = launch;
     const masterCwd = (toolCtx as { cwd?: string })?.cwd ?? process.cwd();
-    // S8: roles resolve at THIS process's base and nowhere else — the same base `/piher-role` reads,
+    // S8: agents resolve at THIS process's base and nowhere else — the base the process started with,
     // the same one the row records and the child is handed. A spawn placed in another checkout still
     // speaks one catalog, and a revive reads that catalog back rather than the reviver's.
-    const roleBase = h.getRoleBase?.() ?? roleBaseFromEnv();
+    const agentBase = h.getAgentBase?.() ?? agentBaseFromEnv();
     // S4: the edge comes first and costs nothing: the caller's own declaration decides it, before a
-    // role file is read or a pane is made. `rules` never authorizes a spawn, whatever it allows.
-    const self = h.getSelfManifest?.() ?? parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
-    const caller = self?.role ?? '(no role)';
+    // agent file is read or a pane is made. `rules` never authorizes a spawn, whatever it allows.
+    const self = h.getSelfManifest?.() ?? parseRuntimeManifest(process.env.PIHER_AGENT_MANIFEST);
+    const caller = self?.agent ?? '(no agent)';
     const edge = planSpawnEdge({
       caller,
       delegate: self?.delegate,
-      target: manifestRole ?? 'worker-default',
-      source: callerSource(caller, roleBase),
+      target: manifestAgent ?? 'worker-default',
+      source: callerSource(caller, agentBase),
     });
     if (edge.ok === false) return toolError(edge.reason);
-    // S5b/S6: the chain this spawn would join decides two more things, before any pane exists — a role
-    // the chain already carries, the ROOT's role included (the chain starts there), and the level
+    // S5b/S6: the chain this spawn would join decides two more things, before any pane exists — an agent
+    // the chain already carries, the ROOT's agent included (the chain starts there), and the level
     // ceiling. `parent` is this process's own delegation record: null at the root.
     const parent = parseDelegationContext(process.env[DELEGATION_ENV]);
     const ownLevel = levelOf(parent);
-    const childChain = childChainOf(parent, caller, manifestRole ?? 'worker-default');
+    const childChain = childChainOf(parent, caller, manifestAgent ?? 'worker-default');
     const plannedCeiling = h.getLevelCeiling ? h.getLevelCeiling(ownLevel) : { ceiling: null };
     // A knob nobody can parse is refused here rather than read as "no ceiling": the operator asked
     // for a bound, and the tree must not be the place the typo goes unnoticed.
@@ -975,31 +975,31 @@ export function createSpawnAction(h: SpawnActionHost) {
     const level = planSpawnLevel({ caller, chain: childChain, ceiling });
     if (level.ok === false) return toolError(level.reason);
     const taskId = randomUUID();
-    // Validate the role before any pane exists: this early return has no cleanup path.
-    let roleManifestEnv: Record<string, string> = {};
-    let roleModel: string | null = null;
-    let roleThinking: string | null = null;
+    // Validate the agent before any pane exists: this early return has no cleanup path.
+    let agentManifestEnv: Record<string, string> = {};
+    let agentModel: string | null = null;
+    let agentThinking: string | null = null;
     /** S9: the sessions that delegate this task, root first (see `childDelegation`). */
     let chainSessions: string[] | null = null;
     /** S54: one-shot lifetimes get their pane reclaimed at settlement; persistent ones live until retire. */
-    let roleLifecycle: Lifecycle = 'persistent';
-    /** S15/S18: whether the child's role may delegate. Nothing below it is verified yet, so its row
+    let agentLifecycle: Lifecycle = 'persistent';
+    /** S15/S18: whether the child's agent may delegate. Nothing below it is verified yet, so its row
      *  starts `unaccounted` and only its own settlement replaces that with numbers — a child killed
      *  mid-flight leaves the parent saying exactly what it knows. */
     let childDelegates = false;
     // Delegation identity (RFC rfc-delegation-identity §2.1): the worker learns who delegated it.
     let delegationEnvPatch: Record<string, string> = {};
-    /** S10/S14: the second fact rides the same spawn — the child may delegate because its role says so,
+    /** S10/S14: the second fact rides the same spawn — the child may delegate because its agent says so,
      *  and a worker's spawn REMOVES the fact rather than leaving the spawner's behind (S2, S13). */
     let delegatePatch: Record<string, string | undefined> = {};
     try {
-      const composed = composeForRole(manifestRole ?? 'worker-default', suggested, { loadRoleOpts: { baseDir: roleBase } });
-      const { role } = composed;
-      roleManifestEnv = spawnRoleEnv(composed, roleBase);
-      // S9/S54: the lifetime is the role's, and the worker learns it from its own delegation record.
-      roleLifecycle = role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
-      delegatePatch = delegateEnv(role.manifest.delegate !== undefined);
-      childDelegates = role.manifest.delegate !== undefined;
+      const composed = composeForAgent(manifestAgent ?? 'worker-default', suggested, { loadAgentOpts: { baseDir: agentBase } });
+      const { agent } = composed;
+      agentManifestEnv = spawnAgentEnv(composed, agentBase);
+      // S9/S54: the lifetime is the agent's, and the worker learns it from its own delegation record.
+      agentLifecycle = agent.lifecycle === 'one-shot' ? 'one-shot' : 'persistent';
+      delegatePatch = delegateEnv(agent.manifest.delegate !== undefined);
+      childDelegates = agent.manifest.delegate !== undefined;
       const child = childDelegation({
         parent,
         caller,
@@ -1007,18 +1007,18 @@ export function createSpawnAction(h: SpawnActionHost) {
         parentSessionId: bareSessionId(h.getSessionId()),
         taskId,
         description: spec.description,
-        role: role.name,
-        lifecycle: roleLifecycle,
+        agent: agent.name,
+        lifecycle: agentLifecycle,
       });
       delegationEnvPatch = delegationEnv(child);
       // S9: the row carries the same chain the child does, so a listing can tell its own children
       // from its subtree and from another session's work.
       if (child.chainSessions && child.chainSessions.length > 0) chainSessions = [...child.chainSessions];
-      if (typeof role.model === 'string' && role.model.trim()) roleModel = role.model.trim();
-      if (typeof role.thinking === 'string' && role.thinking.trim()) roleThinking = role.thinking.trim();
+      if (typeof agent.model === 'string' && agent.model.trim()) agentModel = agent.model.trim();
+      if (typeof agent.thinking === 'string' && agent.thinking.trim()) agentThinking = agent.thinking.trim();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return toolError(`Error: role "${manifestRole}" manifest invalid — ${msg}`);
+      return toolError(`Error: agent "${manifestAgent}" manifest invalid — ${msg}`);
     }
     let cwd = masterCwd;
     let worktreeRecord: WorktreeRecord | null = null;
@@ -1060,7 +1060,7 @@ export function createSpawnAction(h: SpawnActionHost) {
     // lives would own the same files under a second context. The board covers this process;
     // the spawn index covers a restored session whose board a cross-repo record missed.
     // A worktree spawn names a checkout made for this task, so it cannot duplicate an owner.
-    if (manifestRole === 'lead' && !worktreeRecord) {
+    if (manifestAgent === 'lead' && !worktreeRecord) {
       const owned = existingLeadOwner(tasks, masterCwd, cwd);
       if (owned) {
         return toolError(`Error: a lead already owns ${cwd}: ${taskRef(owned.gen)} (task ${owned.taskId}). `
@@ -1075,12 +1075,12 @@ export function createSpawnAction(h: SpawnActionHost) {
     // A checkout piher just made gets its own app space, named by the label the app adopts.
     const spaceId = worktreeRecord ? checkoutSpaceId(worktreeRecord.path) : null;
     // An explicit `tab` asks for a pane; S32 decides whether one may open. The directory's space
-    // is resolved under the old gate (a tab, or a persistent role — a one-shot without a tab
+    // is resolved under the old gate (a tab, or a persistent agent — a one-shot without a tab
     // opens none anywhere, S4); S32 then suppresses the pane when it would land in the caller's
     // own space for a leaf. A checkout piher just made keeps its own space (S1).
     const visible = tab != null && String(tab).trim() !== '';
     const cwdNamed = cwdParam !== null;
-    const resolvedSpace = !worktreeRecord && cwdNamed && (visible || roleLifecycle !== 'one-shot')
+    const resolvedSpace = !worktreeRecord && cwdNamed && (visible || agentLifecycle !== 'one-shot')
       ? await spaceOfCwd(cwd)
       : null;
     const paneAllowed = planChildPaneVisibility({
@@ -1097,7 +1097,7 @@ export function createSpawnAction(h: SpawnActionHost) {
     let paneId = '';
     try {
       const spawnedAt = Date.now();
-      const argv = launchParts(null, roleModel, roleThinking, approve);
+      const argv = launchParts(null, agentModel, agentThinking, approve);
       // The slot covers pane creation only: the readiness wait and the prompt injection run off this
       // call's turn (S50), so they must never hold a slot a spawn would have to queue behind.
       const spawned = await withAdmission(h.subSemaphore, () => spawnPaneInTaskTab(
@@ -1120,7 +1120,7 @@ export function createSpawnAction(h: SpawnActionHost) {
         // life (a lead lives for hours, a worker for minutes, which is why the mute ones look like
         // leads), so the worker is told to report without being asked. Readiness gating already depends
         // on this word (READY_UNREPORTED_GRACE_MS is the fallback for a pane that never speaks).
-        { PIHER_SUBAGENT: '1', PI_PROGRAM_STATUS: '1', ...delegatePatch, ...levelCeilingEnv(ceiling), ...roleManifestEnv, ...delegationEnvPatch },
+        { PIHER_SUBAGENT: '1', PI_PROGRAM_STATUS: '1', ...delegatePatch, ...levelCeilingEnv(ceiling), ...agentManifestEnv, ...delegationEnvPatch },
         argv,
       ));
       paneId = spawned.paneId;
@@ -1133,7 +1133,7 @@ export function createSpawnAction(h: SpawnActionHost) {
       const entry: TaskEntry = {
         taskId,
         kind,
-        lifecycle: roleLifecycle,
+        lifecycle: agentLifecycle,
         // Only the background declaration is written: absent reads as blocking, so the common
         // row stays exactly what it was before the field existed.
         ...(spec.blocking === false ? { blocking: false } : {}),
@@ -1141,9 +1141,9 @@ export function createSpawnAction(h: SpawnActionHost) {
         description: spec.description,
         ...(chainSessions ? { chainSessions } : {}),
         ...(childDelegates ? { subtree: { kind: 'unaccounted' as const } } : {}),
-        // S14: the base this spawn composed the role at. The revive reads exactly this, so a task
-        // placed with `cwd:`/`worktree:` resumes the role it was spawned with, not the reviver's.
-        roleBase,
+        // S14: the base this spawn composed the agent at. The revive reads exactly this, so a task
+        // placed with `cwd:`/`worktree:` resumes the agent it was spawned with, not the reviver's.
+        agentBase,
         ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         createdAt: Date.now(),
         retiredAt: null,
@@ -1263,12 +1263,12 @@ export function createSpawnAction(h: SpawnActionHost) {
       return {
         content: [{
           type: 'text',
-          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${roleLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you retire it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}.${durable ? '' : ' Its record could not be written, so after a restart it cannot be listed or retired.'} Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
+          text: `started subagent ${taskRef(entry.gen)} (task ${taskId}, ${agentLifecycle === 'one-shot' ? 'one-shot — reports once and exits' : 'persistent — stays until you retire it'})${worktreeRecord && worktreeOutcome ? ` ${checkoutAckLine(worktreeRecord, worktreeOutcome)}` : ''}.${durable ? '' : ' Its record could not be written, so after a restart it cannot be listed or retired.'} Your prompt is already its first message — do not resend it. Its result arrives as a settlement notice at your next turn boundary — do not sleep or poll for it.`,
         }],
         details: {
           paneId,
           taskId,
-          role: kind,
+          agent: kind,
           ...(slug ? { slug } : {}),
           ...(worktreeRecord ? { worktree: worktreeRecord } : {}),
         },

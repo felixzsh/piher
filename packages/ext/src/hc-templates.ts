@@ -1,9 +1,9 @@
 /**
- * hc templates generated from role manifests (S75): one contract, two doors.
+ * hc templates generated from agent manifests (S75): one contract, two doors.
  *
- * A role manifest is the source of truth — it carries the model, the thinking level, the tool set and
- * the rules a template cannot express. `hc run <role> "task"` needs the same role as a Markdown
- * template, and generating it removes the drift that let `subagent spawn {role:"reviewer"}` and
+ * An agent manifest is the source of truth — it carries the model, the thinking level, the tool set and
+ * the rules a template cannot express. `hc run <agent> "task"` needs the same agent as a Markdown
+ * template, and generating it removes the drift that let `subagent spawn {agent:"reviewer"}` and
  * `hc run reviewer` launch different models from the same name.
  *
  * Placement is hc's, not ours: frontmatter carries `name`, `description` and `command`, and the body
@@ -12,8 +12,8 @@
  * `lifecycle`) stay in the manifest, where a tool gate applies them.
  */
 import { join } from 'node:path';
-import { listRoleNames, loadRoleConfig, RESERVED_ROLE_NAMES } from './role-loader.ts';
-import type { RoleManifest } from './role-manifest.ts';
+import { listAgentNames, loadAgentConfig, RESERVED_AGENT_NAMES } from './agent-loader.ts';
+import type { AgentManifest } from './agent-manifest.ts';
 
 /** `~/.config/herdr-core/templates`, where core looks for templates. */
 export function hcTemplatesDir(homeDir: string): string {
@@ -21,7 +21,7 @@ export function hcTemplatesDir(homeDir: string): string {
 }
 
 export interface HcTemplatePlan {
-  /** Role name, which is also the template name `hc run <name>` resolves. */
+  /** Agent name, which is also the template name `hc run <name>` resolves. */
   name: string;
   /** File name inside the templates directory. */
   fileName: string;
@@ -39,7 +39,7 @@ function oneLine(text: string): string {
 }
 
 /** `pi --model … --thinking … --tools …`: the argv a template launches. */
-export function templateCommand(manifest: RoleManifest): string {
+export function templateCommand(manifest: AgentManifest): string {
   const parts = ['pi'];
   if (manifest.model) parts.push('--model', manifest.model);
   if (manifest.thinking) parts.push('--thinking', manifest.thinking);
@@ -50,18 +50,18 @@ export function templateCommand(manifest: RoleManifest): string {
 }
 
 /**
- * One template from one manifest, or null when the role is not meant to be launched by name:
- * `master` and `worker-default` are the harness's own roles, and `modelInvocable: false` marks a
- * role that exists but must not appear as a launchable profile.
+ * One template from one manifest, or null when the agent is not meant to be launched by name:
+ * `master` and `worker-default` are the harness's own agents, and `modelInvocable: false` marks a
+ * agent that exists but must not appear as a launchable template.
  */
-export function planHcTemplate(manifest: RoleManifest): HcTemplatePlan | null {
+export function planHcTemplate(manifest: AgentManifest): HcTemplatePlan | null {
   if (manifest.modelInvocable === false) return null;
-  if (RESERVED_ROLE_NAMES.includes(manifest.name)) return null;
+  if (RESERVED_AGENT_NAMES.includes(manifest.name)) return null;
   const command = templateCommand(manifest);
-  const description = oneLine(manifest.description ?? `Role ${manifest.name}`);
+  const description = oneLine(manifest.description ?? `Agent ${manifest.name}`);
   const body: string[] = [`# ${manifest.name}`, ''];
   if (manifest.guidelines && manifest.guidelines.length > 0) {
-    body.push('Rules for this role:', '');
+    body.push('Rules for this agent:', '');
     for (const line of manifest.guidelines) body.push(`- ${oneLine(line)}`);
     body.push('');
   }
@@ -116,15 +116,15 @@ export function mergeHcTemplate(existing: string, plan: HcTemplatePlan): string 
   return `${front}${existing.slice(match[0].length).replace(/^\n+/, '')}`;
 }
 
-/** Every launchable role of the loaded catalog, in name order, as a template plan. */
+/** Every launchable agent of the loaded catalog, in name order, as a template plan. */
 export function planHcTemplates(opts: { baseDir?: string; userDir?: string } = {}): HcTemplatePlan[] {
   const plans: HcTemplatePlan[] = [];
-  for (const name of listRoleNames(opts.baseDir, opts.userDir)) {
-    let manifest: RoleManifest;
+  for (const name of listAgentNames(opts.baseDir, opts.userDir)) {
+    let manifest: AgentManifest;
     try {
-      manifest = loadRoleConfig(name, opts);
+      manifest = loadAgentConfig(name, opts);
     } catch {
-      // A role that does not validate is reported by the catalog, not by this generator.
+      // An agent that does not validate is reported by the catalog, not by this generator.
       continue;
     }
     const plan = planHcTemplate(manifest);

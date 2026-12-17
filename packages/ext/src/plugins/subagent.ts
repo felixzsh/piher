@@ -16,7 +16,7 @@ import {
   buildAliveNotice,
   buildLaunchLine,
   entryScript,
-  formatRoleCatalog,
+  formatAgentCatalog,
   idParam,
   flattenToolParams,
   isAlive,
@@ -56,15 +56,15 @@ import {
   writeTaskView,
 } from '../task-store.ts';
 import { platformPaths } from '../platform-paths.ts';
-import { listRoleNames, roleLayers } from '../role-loader.ts';
-import { composeForRole, deriveLevelCeiling, spawnRoleEnv } from '../manifest-compose.ts';
+import { listAgentNames, agentLayers } from '../agent-loader.ts';
+import { composeForAgent, deriveLevelCeiling, spawnAgentEnv } from '../manifest-compose.ts';
 import type { RuntimePolicy } from '../runtime-policy.ts';
 import { runtimePolicy } from '../runtime-policy.ts';
 import { createSpawnSerializer } from '../spawn-queue.ts';
-import type { Lifecycle } from '../role-manifest.ts';
-import { roleBaseFromEnv } from '../role-loader.ts';
+import type { Lifecycle } from '../agent-manifest.ts';
+import { agentBaseFromEnv } from '../agent-loader.ts';
 import { LEVEL_CEILING_ENV, levelCeilingEnv, planLevelCeilingSetting } from '../index-runtime.ts';
-import { parseRuntimeManifest, type RuntimeRoleManifest } from '../tool-gate.ts';
+import { parseRuntimeManifest, type RuntimeAgentManifest } from '../tool-gate.ts';
 import { toolError, ToolError } from '../tool-error.ts';
 import { readTaskPrompt } from '../prompt-store.ts';
 import { bareSessionId, resolveSessionFileValue } from '../session-tail.ts';
@@ -121,12 +121,11 @@ export interface SubagentDeps {
   getSessionId: () => string;
   /** This session's transcript path, for piher's per-session state root; null when it has none. */
   getSessionFile?: () => string | null;
-  /** S8: the base role names resolve against at this process (what `/piher-role` reads and what a
-   *  spawn hands its child). Absent means the process's own `PIHER_ROLE_BASE`, then its cwd. */
-  getRoleBase?: () => string;
+  /** S8: the base agent names resolve against at this process (what a spawn hands its child). Absent means the process's own `PIHER_AGENT_BASE`, then its cwd. */
+  getAgentBase?: () => string;
   /** S4: this process's own composed manifest — where a spawn reads the right to delegate. Live, so a
-   *  mid-session switch is answered by the role it switched into. Absent means the env-carried one. */
-  getSelfManifest?: () => RuntimeRoleManifest | null;
+   *  mid-session switch is answered by the agent it switched into. Absent means the env-carried one. */
+  getSelfManifest?: () => RuntimeAgentManifest | null;
   /** S6: the level ceiling this process enforces, resolved per spawn from `level` (mine) — absent means
    *  the one its environment carries, else the one its own declaration measures. */
   getLevelCeiling?: (level: number) => number | null;
@@ -171,7 +170,7 @@ const SUBAGENT_MANUAL = [
   '',
   'spawn — an independent worker on this workspace; its result arrives as a settlement notice, so return at once. `prompt` is the whole task (the worker does not see this conversation): paths, acceptance criteria, what to report. Every spawn mints a `taskId`. `description` labels the pane. No pane by default; `tab` joins or creates one. `cwd` or `worktree` (a name piher creates, with its branch) places it, never both. `blocking:false` = background, stored silently.',
   '',
-  'role + allowed_tools — the list below: workspace `.piher/agents/`, then the user directory, then builtin. `allowed_tools` adds on top; role denies win. Unknown names stay labels; a profile is fixed.',
+  'agent + allowed_tools — the list below: workspace `.piher/agents/`, then the user directory, then builtin. `allowed_tools` adds on top; agent denies win. Unknown names stay labels; the agent manifest is fixed.',
   '',
   'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and retire write it.',
   '',
@@ -185,7 +184,7 @@ const SUBAGENT_MANUAL = [
   '',
   'suspend — `agentId`; closes only the pane and process of an idle persistent worker (report consumed, no turn in flight, no live descendants), freeing RAM while keeping the task and session; `resume` or `send` brings it back.',
   '',
-  'spawn — `prompt` + `description`, `cwd` or `worktree`, `role`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, role and checkout as that task, as a new task — what a spawn that failed to get going needs.',
+  'spawn — `prompt` + `description`, `cwd` or `worktree`, `agent`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, agent and checkout as that task, as a new task — what a spawn that failed to get going needs.',
   '',
   'resume — `taskId`; the inverse of suspend: revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Retired tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
 ].join('\n');
@@ -211,53 +210,53 @@ function stateSpanFor(
 }
 
 /**
- * S14: what a revive must know about the task's role, re-derived from the stored role at the base
+ * S14: what a revive must know about the task's agent, re-derived from the stored agent at the base
  * the SPAWN used — never from the launch, and never from this process's own cwd or environment (the
- * child inherits them). `roleBase` comes from the task row for exactly this reason: a task placed
+ * child inherits them). `agentBase` comes from the task row for exactly this reason: a task placed
  * with `cwd:`/`worktree:` was composed at the spawner's base, and re-resolving anywhere else could
  * hand the revived pane a different manifest, lifetime and `delegate` than the worker was spawned
  * with.
  *
- * A role nobody can read is REFUSED here rather than degraded: reviving a delegating pane as a
+ * An agent nobody can read is REFUSED here rather than degraded: reviving a delegating pane as a
  * worker would leave a live subtree behind a manifest that hides the tool that reaches it (S2,
  * S13).
  */
 function reviveIdentity(kind: string, recordedBase: string | undefined): {
-  role: string;
+  agent: string;
   lifecycle: Lifecycle;
   delegate: boolean;
   model: string | null;
   thinking: string | null;
   env: Record<string, string>;
 } {
-  // A "task" pane was spawned with no role of its own: the same substitution the spawn made.
-  const role = kind === 'task' ? 'worker-default' : kind;
+  // A "task" pane was spawned with no agent of its own: the same substitution the spawn made.
+  const agent = kind === 'task' ? 'worker-default' : kind;
   // A row written before the base was recorded has only the process's own: name it, do not pretend
   // it.
-  const baseDir = recordedBase ?? roleBaseFromEnv();
+  const baseDir = recordedBase ?? agentBaseFromEnv();
   try {
-    const composed = composeForRole(role, [], { loadRoleOpts: { baseDir } });
-    const model = typeof composed.role.model === 'string' && composed.role.model.trim()
-      ? composed.role.model.trim() : null;
-    const thinking = typeof composed.role.thinking === 'string' && composed.role.thinking.trim()
-      ? composed.role.thinking.trim() : null;
+    const composed = composeForAgent(agent, [], { loadAgentOpts: { baseDir } });
+    const model = typeof composed.agent.model === 'string' && composed.agent.model.trim()
+      ? composed.agent.model.trim() : null;
+    const thinking = typeof composed.agent.thinking === 'string' && composed.agent.thinking.trim()
+      ? composed.agent.thinking.trim() : null;
     return {
-      role,
-      lifecycle: composed.role.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
-      delegate: composed.role.manifest.delegate !== undefined,
+      agent,
+      lifecycle: composed.agent.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
+      delegate: composed.agent.manifest.delegate !== undefined,
       model,
       thinking,
-      env: spawnRoleEnv(composed, baseDir),
+      env: spawnAgentEnv(composed, baseDir),
     };
   } catch (err) {
     // The files it searched, exactly as the loader searched them: the recovery is to fix the one
-    // that holds the mistake and resume again. Re-spawning the same role name would fail for the
+    // that holds the mistake and resume again. Re-spawning the same agent name would fail for the
     // same cause.
-    const files = roleLayers({ baseDir }).map((layer) => `${layer.dir}/${role}.json`);
+    const files = agentLayers({ baseDir }).map((layer) => `${layer.dir}/${agent}.json`);
     throw new ToolError(
-      `cannot revive this task: its role "${role}" could not be read — ${(err as Error).message}. `
+      `cannot revive this task: its agent "${agent}" could not be read — ${(err as Error).message}. `
       + `Fix ${files.join(' or ')}, then resume this task again. A reviving pane never quietly `
-      + 'becomes a different role than the worker was spawned with.',
+      + 'becomes a different agent than the worker was spawned with.',
     );
   }
 }
@@ -400,20 +399,20 @@ export default function subagentPlugin(ctx: Context): void {
   };
   const scoped = surface.forModule(import.meta.url);
 
-  /** S8/S4: what a spawn reads from THIS process — the base every role name resolves against, and the
+  /** S8/S4: what a spawn reads from THIS process — the base every agent name resolves against, and the
    *  composed manifest that carries the right to delegate. Both are read per call, so a mid-session
-   *  switch is answered by the role the process switched into. */
-  const selfRoleBase = (): string => d.getRoleBase?.() ?? roleBaseFromEnv();
-  const selfManifest = (): RuntimeRoleManifest | null => d.getSelfManifest
+   *  switch is answered by the agent the process switched into. */
+  const selfAgentBase = (): string => d.getAgentBase?.() ?? agentBaseFromEnv();
+  const selfManifest = (): RuntimeAgentManifest | null => d.getSelfManifest
     ? d.getSelfManifest()
-    : parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST);
+    : parseRuntimeManifest(process.env.PIHER_AGENT_MANIFEST);
   /**
    * S6: what the declaration this process holds measures from `level` down, over the files a spawn
-   * would read at this base. Resolved per call, never at boot: a role file edited mid-session, or a
+   * would read at this base. Resolved per call, never at boot: an agent file edited mid-session, or a
    * switch that moved the manifest, moves the bound with it (S4/S8).
    */
   const deriveOwnCeiling = (level: number): number | null =>
-    deriveLevelCeiling({ role: selfManifest(), level, baseDir: selfRoleBase() });
+    deriveLevelCeiling({ agent: selfManifest(), level, baseDir: selfAgentBase() });
 
   /** The ceiling for a spawn made from `level` down, or the refusal an invalid knob owes. */
   const spawnCeiling = (level: number): { ceiling: number | null } | { refusal: string } => planLevelCeilingSetting({
@@ -421,25 +420,25 @@ export default function subagentPlugin(ctx: Context): void {
     derived: () => (d.getLevelCeiling ? d.getLevelCeiling(level) : deriveOwnCeiling(level)),
   });
 
-  /** Every launchable profile, read at call time: workspace roles change without restarting pi.
+  /** Every launchable agent manifest, read at call time: workspace agents change without restarting pi.
    *  S8: at the process's own base, so `help` lists the same catalog a spawn composes from. S5: through
-   *  the same composition a spawn uses, so a role whose graph is refused is listed as invalid here
+   *  the same composition a spawn uses, so an agent whose graph is refused is listed as invalid here
    *  instead of being advertised until the spawn that names it fails. */
-  function roleCatalog(roleBase: string): string {
-    const profiles = listRoleNames(roleBase, undefined).map((name) => {
+  function agentCatalog(agentBase: string): string {
+    const manifests = listAgentNames(agentBase, undefined).map((name) => {
       try {
-        const { role } = composeForRole(name, [], { loadRoleOpts: { baseDir: roleBase } });
+        const { agent } = composeForAgent(name, [], { loadAgentOpts: { baseDir: agentBase } });
         return {
           name,
-          description: role.description ?? null,
-          tools: role.manifest.tools,
-          lifecycle: role.lifecycle === 'one-shot' ? ('one-shot' as const) : ('persistent' as const),
+          description: agent.description ?? null,
+          tools: agent.manifest.tools,
+          lifecycle: agent.lifecycle === 'one-shot' ? ('one-shot' as const) : ('persistent' as const),
         };
       } catch (err) {
         return { name, invalid: (err as Error).message.split('\n')[0] ?? 'invalid manifest' };
       }
     });
-    return formatRoleCatalog(profiles);
+    return formatAgentCatalog(manifests);
   }
 
   const runtime = { nodePath: process.execPath, cliPath: entryScript(process.argv[1], existsSync), extPath: d.extPath };
@@ -644,7 +643,7 @@ export default function subagentPlugin(ctx: Context): void {
     return false;
   }
 
-  /** S54/S71: a role-declared one-shot reclaims its pane and the checkout its spawn created. */
+  /** S54/S71: an agent-declared one-shot reclaims its pane and the checkout its spawn created. */
   function reclaim(entry: TaskEntry): void {
     void (async () => {
       if (entry.worktree) {
@@ -698,7 +697,7 @@ export default function subagentPlugin(ctx: Context): void {
         .map((s): WorkerWidgetRow => ({
           paneId: s.gen.paneId,
           slug: s.gen.slug,
-          role: s.kind,
+          agent: s.kind,
           state: describeTaskState(s, observations.get(s.taskId)),
           startedAt: s.createdAt,
           description: s.description,
@@ -1005,12 +1004,12 @@ export default function subagentPlugin(ctx: Context): void {
       ? latest.gen.sessionFile : null;
     // D86 trust matches spawn; revive has no tool context, so use the process cwd.
     const approve = await approveFor(entry.cwd, process.cwd());
-    // S14: the role's facts come from its file at the base the SPAWN used (recorded on the row),
+    // S14: the agent's facts come from its file at the base the SPAWN used (recorded on the row),
     // and a file nobody can read refuses the revive here — before a pane exists to carry the wrong
-    // role. The role's model and thinking are passed just as the spawn does: resuming a session
+    // agent. The agent's model and thinking are passed just as the spawn does: resuming a session
     // otherwise inherits the model that session last recorded, which may be a retired or different
     // provider/model.
-    const identity = reviveIdentity(entry.kind, latest.roleBase ?? entry.roleBase);
+    const identity = reviveIdentity(entry.kind, latest.agentBase ?? entry.agentBase);
     const lifecycle = identity.lifecycle;
     const argv = launchParts(resumeFile, identity.model, identity.thinking, approve);
     // S6: a revive continues the SAME level, so the ceiling a fresh spawn of this child would have
@@ -1055,12 +1054,12 @@ export default function subagentPlugin(ctx: Context): void {
         ...identity.env,
         [DELEGATION_ENV]: JSON.stringify(childDelegation({
           parent: parentDelegation,
-          caller: selfManifest()?.role ?? 'worker-default',
+          caller: selfManifest()?.agent ?? 'worker-default',
           parentPaneId: env?.terminalId ?? '',
           parentSessionId: bareSessionId(d.getSessionId()),
           taskId: entry.taskId,
           description: entry.description,
-          role: identity.role,
+          agent: identity.agent,
           lifecycle,
         })),
       },
@@ -1096,7 +1095,7 @@ export default function subagentPlugin(ctx: Context): void {
     else delete entry.subtree;
     // S3: only the generation is replaced — `createdAt` is the task's durable fact, and the new
     // generation's start rides `gen.startedAt` above.
-    // A revived row is reclaimed at settlement too when its role still declares one-shot (S54).
+    // A revived row is reclaimed at settlement too when its agent still declares one-shot (S54).
     entry.lifecycle = lifecycle;
     // A task outlives its pane: the pane index moves to the new generation, and the dead id must
     // go, or a later zombie sweep retires the live row.
@@ -1542,7 +1541,7 @@ export default function subagentPlugin(ctx: Context): void {
   /** Spawn from a stored brief: the recovery for a spawn that never got going. The master wrote the
    *  prompt once; an upstream failure (a provider outage that left the worker silent) says nothing about
    *  the task, so re-typing the brief would cost real tokens for no new information. Everything the new
-   *  task needs is on the record: brief, role, checkout. */
+   *  task needs is on the record: brief, agent, checkout. */
   function reuseBrief(params: ToolParams | undefined, toolCtx: unknown): Record<string, unknown> {
     const { entry, foreign } = targetOf(params, toolCtx);
     if (typeof params?.prompt === 'string' && params.prompt.trim() !== '') {
@@ -1582,7 +1581,7 @@ export default function subagentPlugin(ctx: Context): void {
         ? params.description
         : entry.description,
       cwd: entry.cwd,
-      ...(entry.kind !== 'task' ? { role: entry.kind } : {}),
+      ...(entry.kind !== 'task' ? { agent: entry.kind } : {}),
       ...(entry.worktree ? { worktree: entry.worktree.branch } : {}),
       ...(params?.tab === undefined ? {} : { tab: params.tab }),
       ...(params?.allowed_tools === undefined ? {} : { allowed_tools: params.allowed_tools }),
@@ -1982,7 +1981,7 @@ export default function subagentPlugin(ctx: Context): void {
     spawn,
     poller,
     getSessionId: d.getSessionId,
-    getRoleBase: selfRoleBase,
+    getAgentBase: selfAgentBase,
     getSelfManifest: selfManifest,
     getLevelCeiling: spawnCeiling,
   });
@@ -2033,7 +2032,7 @@ export default function subagentPlugin(ctx: Context): void {
     help: async (_params, toolCtx) => {
       void toolCtx;
       return {
-        content: [{ type: 'text' as const, text: `${SUBAGENT_MANUAL}\n\n${roleCatalog(selfRoleBase())}` }],
+        content: [{ type: 'text' as const, text: `${SUBAGENT_MANUAL}\n\n${agentCatalog(selfAgentBase())}` }],
         details: {},
       };
     },
@@ -2067,11 +2066,11 @@ export default function subagentPlugin(ctx: Context): void {
       prompt: Type.Optional(Type.String({ description: '[spawn] The complete self-contained task; omit it and pass taskId to reuse that task stored brief' })),
       cwd: Type.Optional(Type.String({ description: '[spawn] Existing directory or worktree to run in (absolute or workspace-relative)' })),
       worktree: Type.Optional(Type.String({ description: '[spawn] Name of a checkout piher creates for the worker (branch of the same name); mutually exclusive with cwd' })),
-      role: Type.Optional(Type.String({ description: '[spawn] Role profile name; action help lists the profiles available here (description, tools, lifecycle). Unknown names are display labels only' })),
+      agent: Type.Optional(Type.String({ description: '[spawn] Agent manifest name; action help lists the manifests available here (description, tools, lifecycle). Unknown names are display labels only' })),
       tab: Type.Optional(Type.String({ description: '[spawn] Task tab to join or create (default: grouped by worktree)' })),
       blocking: Type.Optional(Type.Boolean({ description: '[spawn] Whether you need this reply to advance (default true). false = background work: its settlement is stored silently without waking you, and joins your next turn; you are woken only if it blocks or fails, or when it is the last thing still running' })),
-      allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the role baseline' })),
-      taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, role and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
+      allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the agent baseline' })),
+      taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, agent and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
       agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|suspend|retire] Slug, pane id, or slug@paneId as printed by spawn/list' })),
       message: Type.Optional(Type.String({ description: '[send] Follow-up message' })),
       max_chars: Type.Optional(Type.Integer({ description: '[output] Output cap (default 6000, 100-16000)' })),

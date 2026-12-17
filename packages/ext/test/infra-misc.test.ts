@@ -262,9 +262,9 @@ test('registry self-consistency: PIHER_* names, integer fallbacks', () => {
 test('swallow: records tag/cause/time instead of throwing (cleanup must continue)', () => {
   resetSwallowedErrors();
   const broken = new ReferenceError('persistEdit is not defined');
-  assert.doesNotThrow(() => swallow('role.persist-switch', broken));
+  assert.doesNotThrow(() => swallow('agent.persist-switch', broken));
   const [entry] = swallowedErrors();
-  assert.equal(entry!.tag, 'role.persist-switch'); assert.match(entry!.message, /ReferenceError: persistEdit is not defined/); assert.ok(entry!.at > 0);
+  assert.equal(entry!.tag, 'agent.persist-switch'); assert.match(entry!.message, /ReferenceError: persistEdit is not defined/); assert.ok(entry!.at > 0);
 });
 
 test('swallow: the ring buffer is bounded (no unbounded growth per session)', () => {

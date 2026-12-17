@@ -76,7 +76,7 @@ test('a lone settlement keeps the text it has always had, byte for byte', async 
   assert.equal(plan.text, content, 'one settlement is not a batch: no row, no header');
   // And through the buffer, a lone notice is still delivered with its own card.
   const sent: Array<{ content: string; card?: unknown }> = [];
-  const card = { name: 'w1', role: null, outcome: 'settled' as const, elapsedMs: 5 };
+  const card = { name: 'w1', agent: null, outcome: 'settled' as const, elapsedMs: 5 };
   const buf = createNoticeBuffer({ isBusy: () => false, send: async (text, _mode, c) => { sent.push({ content: text, ...(c ? { card: c } : {}) }); } });
   await buf.deliverNotice(content, 'w1', card, undefined, rowFor(1, BODY_MEDIAN));
   assert.deepEqual(sent, [{ content, card }], 'the direct send is unchanged');

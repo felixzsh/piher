@@ -35,7 +35,7 @@ async function withMaster(
   let booted = false;
   try {
     const env = cleanup.env();
-    for (const key of ['PIHER_SUBAGENT', 'PIHER_ROLE_MANIFEST', 'PI_SESSION_FILE', 'PI_SESSION_ID']) env.delete(key);
+    for (const key of ['PIHER_SUBAGENT', 'PIHER_AGENT_MANIFEST', 'PI_SESSION_FILE', 'PI_SESSION_ID']) env.delete(key);
     env.set('HC_TERMINAL_SOCKET', '/tmp/piher-tool-scope.sock');
     env.set('HC_TERMINAL_ID', paneId);
     await extension(pi as never);

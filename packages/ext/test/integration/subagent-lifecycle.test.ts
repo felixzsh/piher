@@ -320,7 +320,7 @@ test('tasks: a worker whose pane is gone is listed as actionable, not dropped', 
   }
 });
 
-test('retire: a delegating role\'s retire leaves no descendant pane running (S17)', async () => {
+test('retire: a delegating agent\'s retire leaves no descendant pane running (S17)', async () => {
   // One root, its delegating child, and two workers below that child — the smallest chain where a
   // retire has to travel two levels and cannot rely on the core's cascade reporting itself.
   const cwd = mkdtempSync(join(tmpdir(), 'close-subtree-'));
@@ -388,7 +388,7 @@ test('retire: a descendant the core will not retire is reported, never assumed g
   }
 });
 
-test('interrupt: a delegating role\'s interrupt reaches every turn below it (S17)', async () => {
+test('interrupt: a delegating agent\'s interrupt reaches every turn below it (S17)', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'interrupt-subtree-'));
   const interrupted: string[] = [];
   const live = new Map([

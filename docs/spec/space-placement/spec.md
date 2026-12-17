@@ -58,10 +58,10 @@ already has, which is what a checkout does today.
 the tab the space already has, and a later spawn joins the tab a sibling sits in, read back from
 the core. Minting one id per (space, name) is P4's, proven live with two repos.)*
 
-## S4 — lifecycle gates the pane, not the role name
+## S4 — lifecycle gates the pane, not the agent name
 
-A **persistent** role (`lead`, `worker`, and anything whose manifest does not say `one-shot`)
-opens a pane in its resolved space. A **one-shot** role (`reviewer`, `explorer`, `researcher`)
+A **persistent** agent (`lead`, `worker`, and anything whose manifest does not say `one-shot`)
+opens a pane in its resolved space. A **one-shot** agent (`reviewer`, `explorer`, `researcher`)
 opens none unless the caller passes `tab` explicitly: a process that exits right after its report
 leaves a pane that blinked for nothing.
 
@@ -101,7 +101,7 @@ space it is in; `tab` alone no longer pulls a child into the caller's space.
 - Arranging spaces: moving, nesting, renaming or closing what the person made. The app's workspace
   mod keeps doing that, and this spec only feeds it a space id.
 - Closing a tab piher created once its last pane dies. It stays until the person closes it.
-- A pane for every role, or a pane configuration knob. The lifecycle rule is the whole policy.
+- A pane for every agent, or a pane configuration knob. The lifecycle rule is the whole policy.
 - Spaces on a remote machine: the lookup is local, and a remote repo keeps today's behaviour.
 
 ## Assumptions
@@ -126,7 +126,7 @@ Fewer is better; these are the highest available.
 1. **Placement resolution** (pure, new): S1, S2, S5 — a `cwd` plus a fixture of spaces and terminals
    answers a space id or nothing, including the tiebreak of S2.
 2. **Lifecycle gate** (pure, beside the existing placement planner): S4 — a persistent and a
-   one-shot role, with and without `tab`.
+   one-shot agent, with and without `tab`.
 3. **Record round-trip** (fake core, exists): S7 — `resume` after a restart lands in the recorded
    space and tab; a missing space means no placement.
 4. **App boundary** (fake app, exists): S3, S5, S6 — the second spawn joins the first's tab, and an

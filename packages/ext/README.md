@@ -24,9 +24,9 @@ loads and both tools answer with that install command instead of running anythin
 | Surface | Names |
 |---|---|
 | Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `bg_job` (`start`, `status`, `log`, `stop`, `list`) |
-| Commands | `/piher-role`, `/piher-config`, `/piher-locks` |
+| Commands | `/piher-config`, `/piher-locks` |
 | Skill | `piher-tools` — when to delegate, what a prompt must contain, the answer-or-`BLOCKED:` report contract |
-| Session entries | `piher.delegation`, `piher.settlement`, `piher.role-manifest`, `piher.job-exit`, `piher.config-guide` |
+| Session entries | `piher.delegation`, `piher.settlement`, `piher.job-exit`, `piher.config-guide` |
 | Terminal labels | `piher.lock.<hash>` (piher's own); `hresume` is the worker's, written by its Herdr extension |
 
 ## Package contents
@@ -34,7 +34,7 @@ loads and both tools answer with that install command instead of running anythin
 ```
 src/          # the extension
 src/agents/   # bundled agent manifests (master, worker-default)
-schemas/      # role-manifest JSON schema
+schemas/      # agent-manifest JSON schema
 skills/       # the shipped skill
 test/         # node --test suites
 ```
@@ -53,7 +53,7 @@ npm install --ignore-scripts      # from the repository root
 npm test                          # typecheck + node --test
 ```
 
-The repository README covers the architecture, roles, the task documents, configuration and the
+The repository README covers the architecture, agents, the task documents, configuration and the
 plugin-conflict rules.
 
 ## License

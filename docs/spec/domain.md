@@ -20,7 +20,7 @@ shows is derived.
 type TaskRow = {
   taskId: string;
   description: string;
-  kind: string;                       // role profile the worker was launched with
+  kind: string;                       // agent manifest name the worker was launched with
   lifecycle: 'one-shot' | 'persistent';
   cwd: string;
   worktree?: WorktreeRecord;          // the checkout the spawn created, if any

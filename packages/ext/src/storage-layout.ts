@@ -1,6 +1,6 @@
 /**
- * Storage path layout (session dirs, role dirs) — the single owner of the
- * session-dir encoding, so session-tail / role-loader cannot drift apart.
+ * Storage path layout (session dirs, agent dirs) — the single owner of the
+ * session-dir encoding, so session-tail / agent-loader cannot drift apart.
  *
  * Reads try pi core's own directory name first, then piher's collision-resistant encoding
  * (`a/b` ≠ `a-b`), because both spellings can exist on disk.
@@ -132,14 +132,14 @@ export function workspaceStateDir(cwd: string): string {
   return root === null ? join(base, `loose-${dirHash(cwd)}`) : join(base, repoKey(root));
 }
 
-export function userRolesDir(): string {
+export function userAgentsDir(): string {
   return join(agentDir(), 'piher', 'agents');
 }
 
 /**
  * Workspace agents: the ONE `.piher/` a repository may carry, and only when its owner creates
- * it on purpose to commit agent profiles with the clone. Piher never creates it.
+ * it on purpose to commit agent manifests with the clone. Piher never creates it.
  */
-export function workspaceRolesDir(baseDir: string): string {
+export function workspaceAgentsDir(baseDir: string): string {
   return join(baseDir, '.piher', 'agents');
 }

@@ -6,8 +6,8 @@
 export interface WorkerWidgetRow {
   paneId: string;
   slug?: string;
-  /** Role name the worker was launched with; `task` when it was spawned without one. */
-  role?: string;
+  /** Agent name the worker was launched with; `task` when it was spawned without one. */
+  agent?: string;
   /** Observed state text. The widget is handed workers still awaiting a report only. */
   state?: string;
   /** Spawn time, for the elapsed field on a widget row. */
@@ -26,7 +26,7 @@ export function formatAge(ms: number): string {
 }
 
 /**
- * One widget row: `↳ <slug> (<paneId>) · <role> · <state> · <elapsed>`. The pane id rides beside the
+ * One widget row: `↳ <slug> (<paneId>) · <agent> · <state> · <elapsed>`. The pane id rides beside the
  * name because it is the address the app and `send`/`output` take; a row without a slug is the pane
  * id alone, since `↳ p9 (p9)` would spend the width on a duplicate. A label or a description is still
  * not a field — those would cost the line the fold budget pays for.
@@ -34,7 +34,7 @@ export function formatAge(ms: number): string {
 export function workerLine(row: WorkerWidgetRow, now = Date.now()): string {
   const elapsed = row.startedAt != null ? formatAge(Math.max(now - row.startedAt, 0)) : undefined;
   const handle = row.slug ? `${row.slug} (${row.paneId})` : row.paneId;
-  const fields = [handle, row.role, row.state, elapsed]
+  const fields = [handle, row.agent, row.state, elapsed]
     .filter((field): field is string => typeof field === 'string' && field.length > 0);
   return `↳ ${fields.join(' · ')}`;
 }

@@ -66,7 +66,7 @@ test('createNoticeBuffer: a refused send is re-queued, not lost', async () => {
   // instead of splicing it away — the loss the buffering exists to prevent.
   let refuse = true;
   const sent: Array<{ content: string; mode: string; card?: unknown }> = [];
-  const card = { name: 'wA:p5', role: 'worker', outcome: 'settled' as const, elapsedMs: 5 };
+  const card = { name: 'wA:p5', agent: 'worker', outcome: 'settled' as const, elapsedMs: 5 };
   const buf = createNoticeBuffer({
     isBusy: () => false,
     send: async (content, mode, c) => {
@@ -234,7 +234,7 @@ test('planIndexMode: the two facts are independent; a delegating child mounts th
     ['core terminal without the worker flag', coreEnv, { isSubagent: false, mayDelegate: false, hasCore: true, composeMaster: true }],
     ['terminal id without a socket', { HC_TERMINAL_ID: 't1' }, { isSubagent: false, mayDelegate: false, hasCore: false, composeMaster: false }],
     ['core unavailable', {}, { isSubagent: false, mayDelegate: false, hasCore: false, composeMaster: false }],
-    // S10/S11: a child whose role declares `delegate` keeps the child fact AND gains the master tree.
+    // S10/S11: a child whose agent declares `delegate` keeps the child fact AND gains the master tree.
     ['delegating child inside core', { ...coreEnv, PIHER_SUBAGENT: '1', PIHER_DELEGATE: '1' }, { isSubagent: true, mayDelegate: true, hasCore: true, composeMaster: true }],
     ['delegating flag without the child fact', { ...coreEnv, PIHER_DELEGATE: '1' }, { isSubagent: false, mayDelegate: true, hasCore: true, composeMaster: true }],
     // No core, no tree: the second fact never invents a mount the machine cannot serve.

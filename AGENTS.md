@@ -70,5 +70,5 @@ rehearse: run it before every commit and push, and let the result speak.
   defect to fix, not a cost to absorb.
 - Do not add real sleeps to a test to satisfy a timer. Set the budget the code reads
   (`PIHER_SUBAGENT_TIMEOUT_MS`, `PIHER_READY_TIMEOUT_MS`, …) to something small in the harness instead.
-- Anything long goes to `bg_job` (or an `hc` terminal when the role forbids it), never to a blocking
+- Anything long goes to `bg_job` (or an `hc` terminal when the agent forbids it), never to a blocking
   shell call.

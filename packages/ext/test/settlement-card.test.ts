@@ -6,7 +6,7 @@ import {
   formatElapsed,
   sendSettlementNotice,
   settlementCard,
-  settlementRole,
+  settlementAgent,
   type SettlementMessageApi,
 } from '../src/settlement-card.ts';
 
@@ -45,14 +45,14 @@ test('formatElapsed: seconds, minutes and hours stay short', () => {
   assert.equal(formatElapsed(-5), '0s');
 });
 
-test('settlementRole: a plain task is not a role', () => {
-  assert.equal(settlementRole('worker'), 'worker');
-  assert.equal(settlementRole('task'), null);
-  assert.equal(settlementRole(''), null);
-  assert.equal(settlementRole(undefined), null);
+test('settlementAgent: a plain task is not an agent', () => {
+  assert.equal(settlementAgent('worker'), 'worker');
+  assert.equal(settlementAgent('task'), null);
+  assert.equal(settlementAgent(''), null);
+  assert.equal(settlementAgent(undefined), null);
 });
 
-test('settlementCard: name, role, outcome and elapsed', () => {
+test('settlementCard: name, agent, outcome and elapsed', () => {
   assert.deepEqual(
     settlementCard({
       name: 'wD:p2 (poll-loop tests)',
@@ -61,12 +61,12 @@ test('settlementCard: name, role, outcome and elapsed', () => {
       startedAt: 1_000,
       now: 185_000,
     }),
-    { name: 'wD:p2 (poll-loop tests)', role: 'worker', outcome: 'settled', elapsedMs: 184_000 },
+    { name: 'wD:p2 (poll-loop tests)', agent: 'worker', outcome: 'settled', elapsedMs: 184_000 },
   );
   // A missing spawn time means no elapsed, not a misleading zero.
   assert.deepEqual(
     settlementCard({ name: 'wD:p2', outcome: 'failed', now: 5 }),
-    { name: 'wD:p2', role: null, outcome: 'failed', elapsedMs: null },
+    { name: 'wD:p2', agent: null, outcome: 'failed', elapsedMs: null },
   );
 });
 
@@ -74,7 +74,7 @@ test('settlementCard: name, role, outcome and elapsed', () => {
 
 test('sendSettlementNotice: the notice is the message content, the card only its details', async () => {
   const { api: a, sent } = api();
-  const card = { name: 'wD:p2', role: 'worker', outcome: 'settled' as const, elapsedMs: 1_000 };
+  const card = { name: 'wD:p2', agent: 'worker', outcome: 'settled' as const, elapsedMs: 1_000 };
   await sendSettlementNotice(a, { content: NOTICE, mode: 'followUp', card, cardsRendered: true });
 
   assert.equal(sent.messages.length, 1);
@@ -149,7 +149,7 @@ test('sendSettlementNotice: a host with neither API resolves without throwing', 
 
 test('sendSettlementNotice: triggerTurn false stores the card without waking', async () => {
   const { api: a, sent } = api();
-  const card = { name: 'wD:p2', role: null, outcome: 'settled' as const, elapsedMs: 5 };
+  const card = { name: 'wD:p2', agent: null, outcome: 'settled' as const, elapsedMs: 5 };
   await sendSettlementNotice(a, {
     content: NOTICE, mode: 'followUp', card, cardsRendered: true, triggerTurn: false,
   });

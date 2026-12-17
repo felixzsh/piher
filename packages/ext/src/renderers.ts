@@ -11,9 +11,6 @@ import { JOB_NOTICE_CUSTOM_TYPE, formatDuration } from './bg-job-core.ts';
 // Width handling lives in ansi-text.ts so the transcript cards need no pi-tui import.
 import { truncateStyled } from './ansi-text.ts';
 
-/** Role manifest entry is written by index-roles.ts; keep the literal here to avoid an import cycle. */
-export const ROLE_MANIFEST_CUSTOM_TYPE = 'piher.role-manifest';
-
 /** Structural subset of pi's Theme actually used here. */
 export interface RenderTheme {
   fg(color: string, text: string): string;
@@ -51,44 +48,21 @@ function delegationLines(data: unknown, theme: RenderTheme, expanded: boolean): 
     parentSessionId?: unknown;
     taskId?: unknown;
     description?: unknown;
-    role?: unknown;
+    agent?: unknown;
   };
   const parent = typeof rec.parentPaneId === 'string' && rec.parentPaneId ? rec.parentPaneId : '?';
   const head = `${theme.fg('accent', '⟵ delegated')} ${theme.fg('dim', `by master ${parent} · ${clip(String(rec.description ?? ''), 60)}`)}`;
   if (!expanded) return [head];
   const session = typeof rec.parentSessionId === 'string' && rec.parentSessionId ? rec.parentSessionId : '?';
-  const role = typeof rec.role === 'string' && rec.role ? rec.role : '?';
+  const agent = typeof rec.agent === 'string' && rec.agent ? rec.agent : '?';
   return [
     head,
-    theme.fg('dim', `  task ${typeof rec.taskId === 'string' ? rec.taskId : '?'} · role ${role} · parent session ${session}`),
+    theme.fg('dim', `  task ${typeof rec.taskId === 'string' ? rec.taskId : '?'} · agent ${agent} · parent session ${session}`),
   ];
 }
 
-function roleManifestLines(data: unknown, theme: RenderTheme): string[] {
-  const rec = (data ?? {}) as {
-    role?: unknown;
-    manifestVersion?: unknown;
-    tools?: unknown;
-    permissions?: unknown;
-    origin?: unknown;
-    switchedBy?: unknown;
-  };
-  const role = typeof rec.role === 'string' ? rec.role : '?';
-  const version = typeof rec.manifestVersion === 'string' || typeof rec.manifestVersion === 'number' ? String(rec.manifestVersion) : '?';
-  const tools = Array.isArray(rec.tools) ? rec.tools.length : 0;
-  const gates = Object.values((rec.permissions ?? {}) as Record<string, unknown>)
-    .filter((v) => v === 'deny').length;
-  const tail = gates > 0 ? theme.fg('warning', ` · ${gates} gated`) : '';
-  // P0: switch provenance — origin 'switch' marks a mid-session swap (vs the session_start anchor).
-  const switched =
-    rec.origin === 'switch'
-      ? theme.fg('accent', ` ⇄ ${typeof rec.switchedBy === 'string' && rec.switchedBy ? rec.switchedBy : '?'}`)
-      : '';
-  return [`${theme.fg('accent', theme.bold('role'))} ${role} ${theme.fg('dim', `v${version} · ${tools} tools`)}${tail}${switched}`];
-}
-
 /**
- * Settlement card (S57): the header is what the transcript shows — name, role, outcome, elapsed —
+ * Settlement card (S57): the header is what the transcript shows — name, agent, outcome, elapsed —
  * and the notice text it carries is never rewritten. Missing fields degrade to the plain content.
  */
 function settlementLines(message: unknown, theme: RenderTheme, expanded: boolean): string[] {
@@ -101,7 +75,7 @@ function settlementLines(message: unknown, theme: RenderTheme, expanded: boolean
   const outcome = details.outcome === 'failed' || details.outcome === 'closed' ? details.outcome : 'settled';
   const tone = outcome === 'failed' ? 'error' : outcome === 'closed' ? 'warning' : 'success';
   const fields = [
-    details.role ?? 'task',
+    details.agent ?? 'task',
     outcome,
     typeof details.elapsedMs === 'number' ? formatElapsed(details.elapsedMs) : null,
   ].filter((field): field is string => typeof field === 'string');
@@ -188,7 +162,6 @@ export function installRenderers(pi: unknown): string[] {
   };
 
   entry(DELEGATION_CUSTOM_TYPE, delegationLines);
-  entry(ROLE_MANIFEST_CUSTOM_TYPE, (data, theme) => roleManifestLines(data, theme));
   message(SETTLEMENT_CUSTOM_TYPE, (msg, theme, expanded) => settlementLines(msg, theme, expanded));
   message(JOB_NOTICE_CUSTOM_TYPE, (msg, theme, expanded) => jobNoticeLines(msg, theme, expanded));
   return registered;

@@ -114,9 +114,9 @@ const NO_WORKSPACE: ReadonlySet<string> = new Set();
 
 /**
  * S32: whether a child opens a visible pane at all. A pane beside the person who is working
- * is contamination: a leaf (a role that may not delegate) whose directory lands in the
+ * is contamination: a leaf (an agent that may not delegate) whose directory lands in the
  * caller's own space opens none — it lives pane-less in core and appears in the app's agents
- * view nested under its parent, `peek` on demand. Three cases do open one: a lead (its role
+ * view nested under its parent, `peek` on demand. Three cases do open one: a lead (its agent
  * may delegate), a child of either kind whose directory belongs to a different space than
  * the caller's, and — for a lead only — an explicit `tab` with no `cwd` to resolve. An
  * explicit tab never overrides the leaf rule: it is model-supplied habit far more often than
@@ -128,7 +128,7 @@ export interface ChildPaneVisibilityInput {
   childSpaceId: string | null;
   /** The space the caller speaks from; null when it cannot be proven. */
   callerSpaceId: string | null;
-  /** The child's role declares `delegate`: it is a lead, with a subtree of its own. */
+  /** The child's agent declares `delegate`: it is a lead, with a subtree of its own. */
   mayDelegate: boolean;
   /** The caller named a `tab` on the spawn. */
   explicitTab: boolean;

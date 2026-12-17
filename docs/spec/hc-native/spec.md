@@ -107,7 +107,7 @@ task's state comes from.
   `terminal.read` takes only `caller`, `lines`, `terminal` (no cursor), so its deltas remain — but they
   never feed a decision (S5).
 - **S30.** `retry` is withdrawn: a relaunch is `spawn` with `taskId` instead of `prompt` — the stored
-  brief, the role and the checkout of that task, as a new task. The master writes a brief once; an
+  brief, the agent and the checkout of that task, as a new task. The master writes a brief once; an
   upstream failure that left the worker silent says nothing about the task, so re-typing it would cost
   tokens for no new information. `resume` keeps meaning *continue this session*, so the pair is
   restart (`spawn` + `taskId`) against continue (`resume` + `taskId`). Refusals: `prompt` and `taskId`
@@ -155,14 +155,14 @@ task's state comes from.
   costs a turn and never becomes a silence the master waits on forever. At-least-once, deduplicated by
   `(taskId, at)`.
 
-- **S31.** Every piher-spawned child — any role, or no role — carries a standing report-economy
+- **S31.** Every piher-spawned child — any agent, or no agent — carries a standing report-economy
   section (`piher-report-economy`, built into piher, injected per turn for `PIHER_SUBAGENT=1`
   processes only): its closing message is a report to the parent, answer or `BLOCKED:` first,
   evidence only, cite don't paste, routine target under 2,000 characters unless the brief asked
   for a full report. It governs parent-facing messages only — persisted artifacts stay in
   normal language — and the delivery budgets (S28) remain the backstop, not the mechanism.
 - **S32.** A child opens a visible pane only where it does not contaminate the caller's work:
-  a lead (its role may delegate) always may, and so may any child whose directory belongs to a
+  a lead (its agent may delegate) always may, and so may any child whose directory belongs to a
   different space than the caller's (their own checkout included). A leaf whose directory lands
   in the caller's own space opens **no pane at all** — no placement labels, tab parameter or
   not — and lives in the app's agents view under its parent, `peek` on demand. An explicit

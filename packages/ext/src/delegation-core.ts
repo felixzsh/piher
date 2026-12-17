@@ -5,7 +5,7 @@
  * Pure builders only; the composition root owns the side effects.
  */
 
-import type { Lifecycle } from './role-manifest.ts';
+import type { Lifecycle } from './agent-manifest.ts';
 
 /** Contract env handed to the worker process by the master (PIHER_ prefix per naming rule). */
 export const DELEGATION_ENV = 'PIHER_DELEGATION';
@@ -20,10 +20,10 @@ export interface DelegationContext {
   /** The session that began the chain (S14): every level below hands the same one down, so a deep
    *  settlement can still name the root it will never reach (S9/N2). '' on records written before it. */
   readonly rootSessionId?: string;
-  /** S14: the roles from the root down to this process, the root's own first and this process's last
-   *  (the Domain's chain) — so this process's level is `chain.length`. The root's role is in it, which
-   *  is what lets a spawn below refuse a target that repeats ANY role, the root's included (S5b).
-   *  Optional because a record written before the chain existed only knows its own role. */
+  /** S14: the agents from the root down to this process, the root's own first and this process's last
+   *  (the Domain's chain) — so this process's level is `chain.length`. The root's agent is in it, which
+   *  is what lets a spawn below refuse a target that repeats ANY agent, the root's included (S5b).
+   *  Optional because a record written before the chain existed only knows its own agent. */
   readonly chain?: readonly string[];
   /** S9: the sessions that delegate this process, the root's first — the chain's identity
    *  counterpart, ending with the session that spawned it. Every record lives in one directory per
@@ -35,9 +35,9 @@ export interface DelegationContext {
   readonly taskId: string;
   /** Task short label (TaskRow.description). */
   readonly description: string;
-  /** Role manifest name active at spawn. */
-  readonly role: string;
-  /** Role-declared lifetime (S9/S54): `one-shot` settles, reports and then exits; default `persistent`. */
+  /** Agent manifest name active at spawn. */
+  readonly agent: string;
+  /** Agent-declared lifetime (S9/S54): `one-shot` settles, reports and then exits; default `persistent`. */
   readonly lifecycle: Lifecycle;
 }
 
@@ -71,7 +71,7 @@ export function delegationFromRecord(parsed: unknown): DelegationContext | null 
     ...(chainSessions && chainSessions.length > 0 ? { chainSessions } : {}),
     taskId,
     description,
-    role: str(rec.role) ?? 'worker-default',
+    agent: str(rec.agent) ?? 'worker-default',
     lifecycle: rec.lifecycle === 'one-shot' ? 'one-shot' : 'persistent',
   };
 }
@@ -86,25 +86,25 @@ export function parseDelegationContext(raw: string | undefined | null): Delegati
   }
 }
 
-/** env map for spawnPaneInTaskTab/createTab; JSON like the role manifest next to it. */
+/** env map for spawnPaneInTaskTab/createTab; JSON like the agent manifest next to it. */
 export function delegationEnv(ctx: DelegationContext): Record<string, string> {
   return { [DELEGATION_ENV]: JSON.stringify(ctx) };
 }
 
 /**
- * S14/S5b/S6: the chain a spawn would create — the roles from the root down, the child last. The
- * root's own role is the first element (a child's record already starts with it), so the chain a spawn
- * is judged by is exactly the chain it hands down, and a repeat of any role — the root's included — is
- * visible to the repeated-role rule.
+ * S14/S5b/S6: the chain a spawn would create — the agents from the root down, the child last. The
+ * root's own agent is the first element (a child's record already starts with it), so the chain a spawn
+ * is judged by is exactly the chain it hands down, and a repeat of any agent — the root's included — is
+ * visible to the repeated-agent rule.
  */
-export function childChainOf(parent: DelegationContext | null, caller: string, role: string): string[] {
-  // A record written before the chain existed knows only its own role: the chain restarts from it.
-  return [...(parent ? parent.chain ?? [parent.role] : [caller]), role];
+export function childChainOf(parent: DelegationContext | null, caller: string, agent: string): string[] {
+  // A record written before the chain existed knows only its own agent: the chain restarts from it.
+  return [...(parent ? parent.chain ?? [parent.agent] : [caller]), agent];
 }
 
 /**
  * S6: this process's level — how far it sits from the beginning, the root being 1. The chain carries
- * the root's role and this process's, so its length IS the level.
+ * the root's agent and this process's, so its length IS the level.
  */
 export function levelOf(parent: DelegationContext | null): number {
   return parent?.chain && parent.chain.length > 0 ? parent.chain.length : 1;
@@ -114,18 +114,18 @@ export function levelOf(parent: DelegationContext | null): number {
  * The child's delegation record, built the same way at every spawn (a fresh spawn and a revive): the
  * identity of the delegating pane, plus the chain that produced the child (S14). `parent` is the
  * spawning process's own record — null at the root — so the chain grows by one per level, the root's
- * session is handed down unchanged, and a revive re-derives both from the role and the reviving
+ * session is handed down unchanged, and a revive re-derives both from the agent and the reviving
  * process instead of trusting a launch.
  */
 export function childDelegation(input: {
   parent: DelegationContext | null;
-  /** The spawning process's own role: at a root it is the chain's first element (S14). */
+  /** The spawning process's own agent: at a root it is the chain's first element (S14). */
   caller: string;
   parentPaneId: string;
   parentSessionId: string;
   taskId: string;
   description: string;
-  role: string;
+  agent: string;
   lifecycle: Lifecycle;
 }): DelegationContext {
   // S9: the sessions that delegate the child — the chain's identity, root first, ending with the
@@ -136,13 +136,13 @@ export function childDelegation(input: {
     parentPaneId: input.parentPaneId,
     parentSessionId: input.parentSessionId,
     ...(root ? { rootSessionId: root } : {}),
-    chain: childChainOf(input.parent, input.caller, input.role),
+    chain: childChainOf(input.parent, input.caller, input.agent),
     ...(input.parentSessionId
       ? { chainSessions: [...inheritedSessions, input.parentSessionId] }
       : inheritedSessions.length > 0 ? { chainSessions: [...inheritedSessions] } : {}),
     taskId: input.taskId,
     description: input.description,
-    role: input.role,
+    agent: input.agent,
     lifecycle: input.lifecycle,
   };
 }
@@ -176,7 +176,7 @@ export function buildDelegationSection(ctx: DelegationContext, ownPaneId: string
     : [];
   return [
     `You are a delegated subagent of the master pane ${parent} (session ${session}); you were not started by a human.`,
-    `Task: ${ctx.description}. Role: ${ctx.role}.${self}`,
+    `Task: ${ctx.description}. Agent: ${ctx.agent}.${self}`,
     ...depth,
     'Contract: the master collects your answer from this pane\'s settlement, so end the turn in one of two ways — state the answer plainly, or, if you cannot finish, stop and make the first line `BLOCKED: <the decision or resource you need>`. Do not ask who requested the work and do not guess silently.',
   ].join('\n');

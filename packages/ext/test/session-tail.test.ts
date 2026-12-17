@@ -10,8 +10,8 @@ import {
 import { planSettleWake, reportsSettlement } from '../src/settle-wake-core.ts';
 import { jsonl, transcriptMessage, withCleanup } from './test-utils.ts';
 
-const msg = (role: string, text: string, ts: number, stopReason = 'stop') =>
-  transcriptMessage(role, text, ts, stopReason) as SessionEntryLike;
+const msg = (agent: string, text: string, ts: number, stopReason = 'stop') =>
+  transcriptMessage(agent, text, ts, stopReason) as SessionEntryLike;
 const idle: TurnClosing = { text: null, why: null };
 /** Writes a session transcript at `dir/name` (creating `dir`) and returns its path. */
 const writeTranscript = (dir: string, name: string): string => {
@@ -37,14 +37,14 @@ test('readTurnClosing: the words a turn left behind, with no settlement verdict 
     { name: 'a turn that ended without a clean stop still has words (token cap, abort)',
       entries: [msg('user', 'task', 1), msg('assistant', 'capped answer', 9, 'length')], sinceTs: 0,
       closing: tail({ text: 'capped answer' }) },
-    { name: 'a run that stopped on a refused tool says which role refused which tool',
+    { name: 'a run that stopped on a refused tool says which agent refused which tool',
       entries: [
         msg('user', 'task', 1),
         msg('assistant', '', 5, 'toolUse'),
-        { type: 'message', message: { role: 'toolResult', timestamp: 6, content: [{ type: 'text', text: 'role "reviewer" does not permit tool "ctx_execute" (manifest tools: bash, read).' }] } } as SessionEntryLike,
+        { type: 'message', message: { role: 'toolResult', timestamp: 6, content: [{ type: 'text', text: 'agent "reviewer" does not permit tool "ctx_execute" (manifest tools: bash, read).' }] } } as SessionEntryLike,
       ],
       sinceTs: 0,
-      closing: tail({ why: 'It stopped after a refused tool call: the `reviewer` manifest does not permit `ctx_execute`. Fix the role profile or the task, then continue it.' }) },
+      closing: tail({ why: 'It stopped after a refused tool call: the `reviewer` manifest does not permit `ctx_execute`. Fix the agent manifest or the task, then continue it.' }) },
     { name: 'an ended turn with no words at all says nothing', entries: [msg('user', 'task', 1), msg('assistant', '   ', 9, 'aborted')], sinceTs: 0, closing: idle },
     { name: 'assistant timestamp at the boundary counts', entries: [msg('assistant', 'a', 100)], sinceTs: 100, closing: tail({ text: 'a' }) },
     { name: 'a timestamp older than the boundary is invisible', entries: [msg('assistant', 'a', 100)], sinceTs: 101, closing: idle },

@@ -23,7 +23,7 @@ import {
   type ConfigPlaneId,
   type ResolvedKnob,
 } from './config-catalog-core.ts';
-import { RESERVED_ROLE_NAMES, listRoleNames, loadRoleConfig, roleLayers } from './role-loader.ts';
+import { RESERVED_AGENT_NAMES, listAgentNames, loadAgentConfig, agentLayers } from './agent-loader.ts';
 import { formatOptionRows } from './options.ts';
 import { workspaceStateDir } from './storage-layout.ts';
 import { formatSwallowedErrors } from './swallow.ts';
@@ -35,7 +35,7 @@ export const CONFIG_GUIDANCE_PROMPT = [
   '1. Ground yourself first: run `/piher-config show all` (or read the files) and use the reported EFFECTIVE VALUE and SOURCE',
   '   (env > default). Only entries whose source is `default` are worth changing.',
   '2. Route by plane:',
-  '   - roles: read `docs/sidebar-role-config.md` and `schemas/role-manifest.schema.json`; builtin role names cannot be overridden.',
+  '   - agents: read `docs/configuration.md` and `schemas/agent-manifest.schema.json`; builtin agent names cannot be overridden.',
   '   - env (PIHER_* / PIHER_*): affects new processes only; state that explicitly.',
   '   - pi model, thinking and compaction settings belong to pi itself: send the user to `/settings`, not to a piher file.',
   '3. Explain before changing: 2-3 sentences on what the knob controls, its cost/benefit (tokens, latency, safety, blast radius),',
@@ -61,7 +61,7 @@ export interface ConfigGuideDeps {
   env?: Record<string, string | undefined>;
   isProjectTrusted?: boolean;
   /** User-level agents dir override (defaults to ~/.pi/agent/piher/agents). */
-  rolesUserDir?: string;
+  agentsUserDir?: string;
 }
 
 export interface ConfigGuideSnapshot {
@@ -69,7 +69,7 @@ export interface ConfigGuideSnapshot {
   readonly reports: readonly CheckReport[];
   readonly files: Readonly<Record<ConfigPlaneId, readonly ConfigPlaneFile[]>>;
   readonly workspaceTrusted: boolean;
-  readonly roleSummary: string;
+  readonly agentSummary: string;
 }
 
 
@@ -87,44 +87,44 @@ export function collectConfigSnapshot(deps: ConfigGuideDeps = {}): ConfigGuideSn
   const workspaceTrusted = deps.isProjectTrusted ?? false;
 
   const reports: CheckReport[] = [];
-  const files: Record<ConfigPlaneId, ConfigPlaneFile[]> = { roles: [], env: [] };
+  const files: Record<ConfigPlaneId, ConfigPlaneFile[]> = { agents: [], env: [] };
 
   const envIssues = checkEnvKnobs(env);
   files.env.push({ path: '(process environment)', label: 'env', exists: true });
 
-  /* roles: every layer's JSON must load; builtin names are intentionally shadow-proof */
-  const roleIssues: string[] = [];
-  const roleNames = new Set<string>();
+  /* agents: every layer's JSON must load; builtin names are intentionally shadow-proof */
+  const agentIssues: string[] = [];
+  const agentNames = new Set<string>();
   const layerCounts: string[] = [];
-  for (const layer of roleLayers({ baseDir: cwd, userDir: deps.rolesUserDir })) {
+  for (const layer of agentLayers({ baseDir: cwd, userDir: deps.agentsUserDir })) {
     const names = listJsonFiles(layer.dir);
     const label: ConfigPlaneFile['label'] = layer.label.startsWith('workspace')
       ? 'workspace'
       : layer.label.startsWith('user') ? 'user' : 'builtin';
-    files.roles.push({ path: layer.dir, label, exists: names.length > 0 });
+    files.agents.push({ path: layer.dir, label, exists: names.length > 0 });
     layerCounts.push(`${label} ${names.length}`);
-    for (const file of names) roleNames.add(file.replace(/\.json$/, ''));
+    for (const file of names) agentNames.add(file.replace(/\.json$/, ''));
   }
-  for (const name of [...roleNames].sort()) {
+  for (const name of [...agentNames].sort()) {
     try {
-      loadRoleConfig(name, { baseDir: cwd });
+      loadAgentConfig(name, { baseDir: cwd });
     } catch (err) {
       const issues = (err as { issues?: readonly string[] }).issues ?? [];
-      roleIssues.push(`role "${name}": ${err instanceof Error ? err.message : String(err)}${issues.length ? ` — ${issues.join('; ')}` : ''}`);
+      agentIssues.push(`agent "${name}": ${err instanceof Error ? err.message : String(err)}${issues.length ? ` — ${issues.join('; ')}` : ''}`);
     }
   }
-  const shadowed = listRoleNames(cwd, deps.rolesUserDir).filter((name) => RESERVED_ROLE_NAMES.includes(name));
+  const shadowed = listAgentNames(cwd, deps.agentsUserDir).filter((name) => RESERVED_AGENT_NAMES.includes(name));
   if (shadowed.length > 0) {
-    roleIssues.push(`reserved role name(s) shadowed in a custom layer (ignored for built-ins): ${shadowed.join(', ')}`);
+    agentIssues.push(`reserved agent name(s) shadowed in a custom layer (ignored for built-ins): ${shadowed.join(', ')}`);
   }
-  const roleSummary = `${roleNames.size} role(s): ${layerCounts.join(' / ')}`;
+  const agentSummary = `${agentNames.size} agent(s): ${layerCounts.join(' / ')}`;
 
 
   reports.push(
-    { plane: 'roles', ok: roleIssues.length === 0, issues: roleIssues },
+    { plane: 'agents', ok: agentIssues.length === 0, issues: agentIssues },
     { plane: 'env', ok: envIssues.length === 0, issues: envIssues },
   );
-  return { entries: resolveEnvKnobs(env), reports, files, workspaceTrusted, roleSummary };
+  return { entries: resolveEnvKnobs(env), reports, files, workspaceTrusted, agentSummary };
 }
 
 
@@ -136,7 +136,7 @@ export function renderGuide(snapshot: ConfigGuideSnapshot, view: GuideView): str
     const plane = (id: ConfigPlaneId): readonly ResolvedKnob[] => snapshot.entries.filter((e) => e.knob.plane === id);
     return renderIndex({
       env: plane('env'),
-      roleSummary: snapshot.roleSummary,
+      agentSummary: snapshot.agentSummary,
     });
   }
   if (view === 'check') {
@@ -221,7 +221,7 @@ export function installConfigCommand(deps: ConfigCommandDeps): void {
 
   pi.registerCommand('piher-config', {
     description:
-      'Show piher configuration (2 planes: roles, env) with effective values and sources; `check` validates them; `doctor` lists option values and swallowed errors; no argument hands a guided change to the agent',
+      'Show piher configuration (2 planes: agents, env) with effective values and sources; `check` validates them; `doctor` lists option values and swallowed errors; no argument hands a guided change to the agent',
     getArgumentCompletions: (prefix: string) => {
       const tokens = (prefix ?? '').split(/\s+/);
       const head = tokens[0] ?? '';

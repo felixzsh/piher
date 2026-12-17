@@ -8,7 +8,7 @@
  */
 import { foldWorktree, type WorktreeRecord } from './worktree.ts';
 import type { DeliveredReport } from './report-documents.ts';
-import type { Lifecycle } from './role-manifest.ts';
+import type { Lifecycle } from './agent-manifest.ts';
 
 /** One observation of a task's liveness, read from core when a surface needs it (S11). It feeds
  *  only the state text a surface prints; an action never reads it to decide (S26). A stale
@@ -36,7 +36,7 @@ export function describeTaskState(
   return row.gen.consumedAt !== null ? 'idle' : obs ? 'no report' : 'running';
 }
 
-/** What one level verified about the subtree below it (spec S15): the numbers a delegating role
+/** What one level verified about the subtree below it (spec S15): the numbers a delegating agent
  *  states in its own settlement, rolled up one level at a time. Every count is something the level
  *  itself established — a child's numbers ride in that child's settlement, and a level that never
  *  settled contributes no number at all, only `unaccounted` (S18). */
@@ -56,7 +56,7 @@ export interface SubtreeCounts {
 /** What a parent's row states about the subtree below one child (S15, S18).
  *
  *  `unaccounted` is a row written for a delegating child that has not settled yet — the spawner
- *  knows the role may have descendants and has verified none of them. It survives a child that is
+ *  knows the agent may have descendants and has verified none of them. It survives a child that is
  *  killed mid-flight, which is exactly how S18's "its subtree as failed or unknown" reaches the
  *  parent without the parent reading below its child (N2). */
 export type SubtreeAccount = ({ kind: 'counted' } & SubtreeCounts) | { kind: 'unaccounted' };
@@ -89,7 +89,7 @@ export interface TaskRow {
   /** Minted at spawn; the task's identity across revives (S1). */
   taskId: string;
   description: string;
-  /** Role profile the worker was launched with. */
+  /** Agent manifest name the worker was launched with. */
   kind: string;
   lifecycle: 'one-shot' | 'persistent';
   /** The spawner's declaration at spawn: `false` marks this task background — its settlement is
@@ -105,13 +105,13 @@ export interface TaskRow {
    *  children, its subtree (shown by its own parent) and another session's live work apart. Absent on
    *  a row written before the chain existed: such a row cannot be attributed, so it stays visible. */
   chainSessions?: string[];
-  /** S14: the base the spawn composed the role at, and handed the child as `PIHER_ROLE_BASE`. A
+  /** S14: the base the spawn composed the agent at, and handed the child as `PIHER_AGENT_BASE`. A
    *  revive reads exactly this, so a task whose checkout is not the spawning process's cwd still
-   *  resumes the role it was spawned with. Absent on a row written before it was recorded; the revive
-   *  then falls back to the process's role base and says nothing it cannot prove. */
-  roleBase?: string;
+   *  resumes the agent it was spawned with. Absent on a row written before it was recorded; the revive
+   *  then falls back to the process's agent base and says nothing it cannot prove. */
+  agentBase?: string;
   /** S15/S18: what this row states about the subtree below the child it names. Two shapes, and the
-   *  difference is load-bearing: `unaccounted` means "this role may have descendants and none of
+   *  difference is load-bearing: `unaccounted` means "this agent may have descendants and none of
    *  them is verified", and is what a delegating child's row holds from spawn until its own
    *  settlement, through a revive, and forever if it is killed mid-flight. Absent means the child
    *  states no subtree at all — a worker's row (a worker cannot have one, S2/S13) or a row written
@@ -199,7 +199,7 @@ export function classifyForeignRow(
  *
  * The child's own account is read the same way everywhere. `{kind: 'counted'}` adds its numbers;
  * `{kind: 'unaccounted'}` adds one level nobody can count; and **no account at all** adds nothing,
- * because that is what a worker's row is — a role without `delegate` cannot have a subtree (S2,
+ * because that is what a worker's row is — an agent without `delegate` cannot have a subtree (S2,
  * S13). The two are not the same fact, and a row never flips between them on its own: an
  * unreadable field parses to `unaccounted` (see `foldSubtree`), never to absent.
  */
@@ -245,7 +245,7 @@ export function isActionable(row: Pick<TaskRow, 'retiredAt' | 'lifecycle' | 'gen
 
 /* ── tolerant parsing ─────────────────────────────────────────── */
 
-/** Legacy short/resident/missing kinds normalize to task; role names pass through. */
+/** Legacy short/resident/missing kinds normalize to task; agent names pass through. */
 export function normalizeEntryKind(kind: string | null | undefined): string {
   if (!kind || kind === 'short' || kind === 'resident') return 'task';
   return kind;
@@ -323,8 +323,8 @@ export function parseTaskRow(value: unknown): TaskRow | null {
   const chainSessions = Array.isArray(rec.chainSessions)
     ? rec.chainSessions.filter((s): s is string => typeof s === 'string' && s !== '')
     : [];
-  const roleBase = typeof rec.roleBase === 'string' && rec.roleBase.trim() !== ''
-    ? rec.roleBase
+  const agentBase = typeof rec.agentBase === 'string' && rec.agentBase.trim() !== ''
+    ? rec.agentBase
     : null;
   const subtree = foldSubtree(rec.subtree);
   const outcome = gen.outcome === 'settled' || gen.outcome === 'failed' ? gen.outcome : null;
@@ -335,7 +335,7 @@ export function parseTaskRow(value: unknown): TaskRow | null {
     lifecycle,
     cwd: asString(rec.cwd),
     ...(chainSessions.length > 0 ? { chainSessions } : {}),
-    ...(roleBase ? { roleBase } : {}),
+    ...(agentBase ? { agentBase } : {}),
     ...(subtree ? { subtree } : {}),
     ...(worktree ? { worktree } : {}),
     createdAt: asTime(rec.createdAt) ?? 0,

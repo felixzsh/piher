@@ -437,7 +437,7 @@ export function createPoller(h: PollerHost): Poller {
   const watch = h.client.watchChildren();
 
   /**
-   * The card a poller decision draws: a failure carries the same role and elapsed fields a settle
+   * The card a poller decision draws: a failure carries the same agent and elapsed fields a settle
    * does, so the two never read as different kinds of event.
    */
   const cardFor = (

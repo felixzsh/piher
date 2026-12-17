@@ -138,7 +138,7 @@ export interface FakePi {
   sendUserMessage(content: unknown, opts?: unknown): void;
   getActiveTools(): string[];
   setActiveTools(names: string[]): void;
-  /** Registration surface consumed by the role runtime's switch path (`planSwitchActiveTools`). */
+  /** Registration surface consumed by the agent runtime and its tool gate. */
   getAllTools(): Array<{ name: string }>;
   /** Current session thinking level (default `high`); `thinkingSets` records each `setThinkingLevel`. */
   thinkingLevel: string;
@@ -432,13 +432,13 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
     sessionRoot: root,
     port,
     getSessionId: () => '',
-    // S4/S8: the mounted process holds a delegating role (the shipped root declares `delegate: {}`)
-    // and resolves role names at its own base, exactly as index.ts provides them. A test that wants a
+    // S4/S8: the mounted process holds a delegating agent (the shipped root declares `delegate: {}`)
+    // and resolves agent names at its own base, exactly as index.ts provides them. A test that wants a
     // narrower caller or a different base says so through `deps`.
     getSelfManifest: () => ({
-      role: 'master', tools: ['subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
+      agent: 'master', tools: ['subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
     }),
-    getRoleBase: () => process.cwd(),
+    getAgentBase: () => process.cwd(),
     ...(opts.tasks?.length ? { initialTasks: opts.tasks } : {}),
     ...opts.deps,
     // A suite spawns workers back to back; the production spacing (2 s per start) would only make it

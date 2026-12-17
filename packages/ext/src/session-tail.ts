@@ -10,6 +10,7 @@ import { piSessionDirCandidates, sessionDirName, isValidSessionId } from './stor
 export { sessionDirName };
 
 export interface SessionMessageLike {
+  /** pi's transcript message kind ('assistant', 'toolResult', …); an external format field. */
   role?: string;
   content?: Array<{ type?: string; text?: string } | unknown> | unknown;
   timestamp?: number;
@@ -111,13 +112,13 @@ function explainSilentEnd(
     const ts = typeof m.timestamp === 'number' ? m.timestamp : 0;
     if (ts < sinceTs) continue;
     if (m.role === 'toolResult') {
-      const hit = /role "([^"]+)" does not permit tool "([^"]+)"/.exec(textOf(m));
+      const hit = /agent "([^"]+)" does not permit tool "([^"]+)"/.exec(textOf(m));
       if (hit) refusal = `the \`${hit[1]}\` manifest does not permit \`${hit[2]}\``;
     }
     if (m.role === 'assistant' && m.stopReason === 'error') failed = true;
   }
   if (refusal) {
-    return `It stopped after a refused tool call: ${refusal}. Fix the role profile or the task, then continue it.`;
+    return `It stopped after a refused tool call: ${refusal}. Fix the agent manifest or the task, then continue it.`;
   }
   return failed ? 'Its turn ended with an error and no message.' : null;
 }

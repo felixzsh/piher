@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://piher.local/schemas/agent-manifest.schema.json",
+  "title": "piher agent manifest (D76 v2)",
+  "description": "Tier-2 agent manifest contract: version (P2 semantic version) + agentType (P3 planner/executor/hybrid) + rules (P1 allow/deny). Runtime validation is the hand-written zero-dependency implementation in src/agent-manifest.ts; this file is the contract document.",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "Agent purpose name; must match the file name" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$", "description": "Semantic version x.y.z" },
+    "model": { "type": "string", "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", "description": "Per-agent model routing, provider/model (WS-D10; optional = process default)" },
+    "thinking": {
+      "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      "description": "Thinking level for the child launch; the spawn emits --thinking. Consumed only when the master builds argv, never carried in the worker's runtime env. Optional = process default"
+    },
+    "lifecycle": {
+      "enum": ["persistent", "one-shot"],
+      "description": "Added by P7. Lifetime of a worker of this agent: persistent (default) settles and stays available for send until the master closes it; one-shot pushes its settlement notice and exits, and its pane is reclaimed at settlement. Per agent, never per spawn"
+    },
+    "instructions": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Prose too long for a bullet: injected after guidelines in the same piher-agent prompt section. There is no second prompt channel"
+    },
+    "modelInvocable": {
+      "type": "boolean",
+      "description": "false keeps the agent launchable by name but out of the master's agent catalog (internal or experimental agents). Absent = true"
+    },
+    "guidelines": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": { "type": "string", "minLength": 1 },
+      "description": "P0 per-agent behavior constraints (RFC §4.6): constraints on \"how to use\" tools that the tool set cannot express, injected each turn as the piher-agent prompt section; omit instead of passing an empty array"
+    },
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "pattern": "^[a-z0-9_-]+$" },
+          "uniqueItems": true,
+          "description": "Baseline tools; the agent declares exactly what it wants (no coordination floor)"
+        },
+        "rules": {
+          "type": "object",
+          "propertyNames": { "pattern": "^[a-z0-9_*-]+$" },
+          "additionalProperties": { "enum": ["allow", "deny"] },
+          "description": "Permissions; * is the wildcard default; optional = {\"*\":\"allow\"}"
+        },
+        "unknownTools": {
+          "enum": ["allow", "deny"],
+          "description": "D82 unknown-tool stance (default deny): allow = user-installed extensions are visible and usable by default (master/worker); deny = anything outside the list is invisible. Orthogonal to the rules * wildcard (visibility vs enforcement)"
+        },
+        "delegate": {
+          "type": "object",
+          "properties": {
+            "spawn": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+              "description": "Agent names this agent may spawn. Omit it (\"delegate\": {}) and every agent the catalog resolves is a legal target; a list narrows that set. An agent with no delegate key is a worker: it may spawn nothing. Names resolve at the base the process was started with (`<base>/.piher/agents/`, then the user directory, then the bundle) and a spawned child keeps its spawner's base, so one name means one file at every depth. At spawn a target is refused when this list does not name it, when it already appears in the chain the spawn would join (the chain starts at the root, so no agent can repeat), or when the child's level would pass `PIHER_MAX_LEVEL` (`0` for no ceiling, `n >= 1` for that level with the root at level 1, unset to derive it from the height of the chain this agent's own declaration names plus the level it starts from, and none when an agent on it declares `delegate: {}`)"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Present = this agent delegates (it mounts the master tree) and may be a child at the same time; absent = a worker. Separate from `rules`, which grants tools, never the right to spawn. A declaration contradicting the file is refused at load, naming both keys: a rule denying `subagent`, `subagent` absent from `tools`, or a `one-shot` lifetime. A `spawn` entry no catalog layer resolves, or a cycle across agent files, is refused when the agent loads, naming the file and the entry."
+        }
+      },
+      "required": ["tools"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["name", "version", "manifest"],
+  "additionalProperties": false
+}

@@ -1,4 +1,4 @@
-# Plan — delegation is a graph the roles declare
+# Plan — delegation is a graph the agents declare
 
 spec: `docs/spec/delegation-depth/spec.md` · contracts it amends: the `list` rows of
 `docs/spec/contracts.md` and S13/S23 of `docs/spec/spec.md` (a chain's descendant is listed by its
@@ -18,7 +18,7 @@ checks (once, run at every phase boundary):
 cd packages/ext && npm test     # tsc --noEmit + the whole suite (240 s timeout inside the script)
 ```
 
-P4 adds one manual run, cited by name: **live 3 × 2 × 2** — one root, two roles that delegate, each
+P4 adds one manual run, cited by name: **live 3 × 2 × 2** — one root, two agents that delegate, each
 with two workers — plus the 5 × 3 batch the accounting was sized on. Numbers recorded in this log.
 
 ## Non-goals
@@ -39,16 +39,16 @@ no breadth budget until P4 measures, no sandbox inheritance design.
 
 | Phase | Outcome (one line) | Acceptance (can fail) | blocked_by |
 | --- | --- | --- | --- |
-| P1 | A delegating role runs, is also a child, and its child answers it | the role is named `project-owner` (nothing called `lead`): the root spawns it, it spawns one worker and receives that worker's settlement in its own turn; the root's `list` never shows the worker; the root's ledger has no row for it; a test shows the ledger resolves to the main checkout from a worktree; the two facts are independent flags, so the process keeps every worker behaviour it had; the shipped root role declares `delegate` and an untouched catalog still spawns workers; both spawn-contract keys are declared in the environment catalog | none |
-| P2 | The graph is exactly what the catalogs declare | an edge to a role no catalog resolves is refused at load, with file and entry **for a fault in any role of the branch, not only the one being resolved**, scoped to the closure reachable from it (a builtin file naming a user role must not stop a boot); a cycle over written edges is refused at load with its path, and a spawn whose target role already appears in the chain it would join is refused naming the chain (S5b); `delegate` with a denied `subagent`, with `subagent` absent from `tools`, and with a one-shot lifetime are each refused naming both keys; `"delegate": {}` accepts any role the catalog resolves while `spawn` narrows it, an unnamed target refused at spawn naming caller, target and entry; the level ceiling of S6 refuses a spawn past it, naming ceiling, chain and target, and a chain with an open declaration has no derived default; the `/piher-role` menu offers exactly what the guard accepts, graph faults included; a worker at any level has the tool **absent**, not refused; the derived height of a catalog is reported by the role surface before anything spawns | P1 |
-| P3 | The subtree is counted, reaped and survives a resume | a delegating role with 2 children reports "2 spawned, 2 settled" in the row its parent holds; `retire` on it leaves no descendant pane running; one child killed mid-flight yields a row stating its subtree as failed/unknown; a resumed delegating role still mounts the tree and a resumed worker still cannot | P1, U1 |
+| P1 | A delegating agent runs, is also a child, and its child answers it | the agent is named `project-owner` (nothing called `lead`): the root spawns it, it spawns one worker and receives that worker's settlement in its own turn; the root's `list` never shows the worker; the root's ledger has no row for it; a test shows the ledger resolves to the main checkout from a worktree; the two facts are independent flags, so the process keeps every worker behaviour it had; the shipped root agent declares `delegate` and an untouched catalog still spawns workers; both spawn-contract keys are declared in the environment catalog | none |
+| P2 | The graph is exactly what the catalogs declare | an edge to an agent no catalog resolves is refused at load, with file and entry **for a fault in any agent of the branch, not only the one being resolved**, scoped to the closure reachable from it (a builtin file naming a user agent must not stop a boot); a cycle over written edges is refused at load with its path, and a spawn whose target agent already appears in the chain it would join is refused naming the chain (S5b); `delegate` with a denied `subagent`, with `subagent` absent from `tools`, and with a one-shot lifetime are each refused naming both keys; `"delegate": {}` accepts any agent the catalog resolves while `spawn` narrows it, an unnamed target refused at spawn naming caller, target and entry; the level ceiling of S6 refuses a spawn past it, naming ceiling, chain and target, and a chain with an open declaration has no derived default; the `piher-agents` prompt catalog offers exactly what spawn accepts, graph faults included; a worker at any level has the tool **absent**, not refused; the derived height of a catalog is reported by the agent surface before anything spawns | P1 |
+| P3 | The subtree is counted, reaped and survives a resume | a delegating agent with 2 children reports "2 spawned, 2 settled" in the row its parent holds; `retire` on it leaves no descendant pane running; one child killed mid-flight yields a row stating its subtree as failed/unknown; a resumed delegating agent still mounts the tree and a resumed worker still cannot | P1, U1 |
 | P4 | Three levels and a batch, measured | live 3 × 2 × 2 with 0 false failures; every delegating level's row carries its own subtree count and the root's carries its two levels rolled up; RSS and delivery numbers and the root's attention recorded in this log; the breadth decision (U3) stated with the measurement that decided it | P2, P3 |
 
 P1 is the seed and is the only phase that must reach reality early: it is the smallest slice where
 a second level exists at all — a process that is a child and a master at once — and everything
 after it either constrains that (P2), governs it (P3) or measures it (P4). The spike that preceded
 this plan measured its size: one decision line plus the places that read it, with the rest of the
-suite green, because settlements are named per pane and ledgers are per session. The role P1
+suite green, because settlements are named per pane and ledgers are per session. The agent P1
 spawns is deliberately **not** called `lead`: the mechanism is the manifest, and a phase that
 needed a privileged name would have failed to prove it.
 
@@ -76,13 +76,13 @@ the target's terminal, so the completion of a cascade is **not observable from t
   fresh snapshot, never trusting the cascade. Whether it is transitive across three levels is
   unverified and stops mattering once P3 enumerates.
 - 2026-11-14 · decisions taken while acting alone, recorded rather than asked: `delegate: {}`
-  accepts any role the catalog resolves (`3fa3596`), because the root's file is builtin and reserved
+  accepts any agent the catalog resolves (`3fa3596`), because the root's file is builtin and reserved
   and could otherwise never start a chain past two levels; the load walk is scoped to the closure
-  reachable from the role being resolved, so a builtin file naming a user role cannot stop a boot;
-  S9 carries the chain's **sessions** as well as its roles (`f6e8cb3`, `0677653`), because a role
+  reachable from the agent being resolved, so a builtin file naming a user agent cannot stop a boot;
+  S9 carries the chain's **sessions** as well as its agents (`f6e8cb3`, `0677653`), because an agent
   name cannot tell my child from another session's child; S12 states that the mount is a property of
   the process, fixed when it starts (`0677653`).
-- 2026-11-14 · P1 done: `5a20d53`, Risk: item 3 (role manifest format and the spawn contract child
+- 2026-11-14 · P1 done: `5a20d53`, Risk: item 3 (agent manifest format and the spawn contract child
   processes read), `tsc --noEmit` + whole suite green (644 tests, 643 pass, 0 fail, 31 s, exclusive
   slot), Route: delegated. Two reviews, both REJECT, ten findings in total, all ten corrected and
   none discarded; the budget ran out at the second round, so acceptance rests on the checks above
@@ -94,7 +94,7 @@ the target's terminal, so the completion of a cascade is **not observable from t
   the queued notice and the ledger's body cursor describe the same fact, so the report prints as a
   row and again as `p2 · report sent earlier`. One ledger event, two blocks; it needs only a repo
   ledger and a busy master, so it is not depth's.
-- 2026-11-15 · P2 done: `84896c4`, Risk: item 2 (which role may spawn which) plus item 3 (role
+- 2026-11-15 · P2 done: `84896c4`, Risk: item 2 (which agent may spawn which) plus item 3 (agent
   manifest format, the spawn contract and a new knob), `tsc --noEmit` + suite green (679 tests, 678
   pass, 0 fail, 28 s, exclusive slot), Route: delegated. Two reviews, both REJECT, twelve findings
   (five and seven), all twelve corrected and none discarded; the budget ran out at the second round,
@@ -125,7 +125,7 @@ the target's terminal, so the completion of a cascade is **not observable from t
 - 2026-11-15 · P4 done — live 3 × 2 × 2, measured on this machine with the candidate checkout loaded
   (the settings point the extension at `packages/ext`, and the root was started fresh in an `hc`
   terminal so it loaded the current code rather than this session's stale module):
-  - **shape**: root → 2 × `project-owner` (a 12-line workspace role,
+  - **shape**: root → 2 × `project-owner` (a 12-line workspace agent,
     `delegate: {spawn: ["worker-default"]}`, tools `read bash edit write subagent bg_job`) →
     2 × `worker-default` each = 7 panes, three levels.
   - **accounting**: each owner reported `spawned: 2, settled: 2`, and the master's own row for each

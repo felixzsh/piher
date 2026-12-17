@@ -13,7 +13,7 @@ import {
 import { forgetTaskPrompt, readTaskPrompt, saveTaskPrompt } from '../src/prompt-store.ts';
 import {
   MAIN_TAB_NAME, TAB_NAME_MAX, Semaphore, agoText, buildAliveNotice, buildBlockedGateNotice,
-  attachSubagentStructuredContent, buildLaunchLine, buildLaunchParts, entryScript, formatRoleCatalog, classifyWorktreeZone, formatSpawnFailure, isAlive,
+  attachSubagentStructuredContent, buildLaunchLine, buildLaunchParts, entryScript, formatAgentCatalog, classifyWorktreeZone, formatSpawnFailure, isAlive,
   planLaunchValidation, planTabPlacement, resolveTaskIdPrefix,
   flattenToolParams, idParam, sleepWhileSubsRunningNote, tabNameForTask, type AliveProbe,
 } from '../src/subagent-core.ts';
@@ -111,25 +111,25 @@ test('buildLaunchParts: fullscreen TUI by default (static frames); PIHER_TUI=reg
   const base = ['/usr/local/bin/node', '/opt/pi/dist/cli.js', '-e', '/ext/index.ts'];
   assert.deepEqual(buildLaunchParts(RT, {}, {}), [...base, '--tui-mode', 'fullscreen']);
   assert.deepEqual(buildLaunchParts(RT, {}, { PIHER_TUI: 'regular' }), base);
-  assert.deepEqual(buildLaunchParts(RT, { approve: true, roleModel: 'zai/glm-4.7', resumeFile: '/s.jsonl' }, {}), [
+  assert.deepEqual(buildLaunchParts(RT, { approve: true, agentModel: 'zai/glm-4.7', resumeFile: '/s.jsonl' }, {}), [
     '/usr/local/bin/node', '/opt/pi/dist/cli.js', '-a', '-e', '/ext/index.ts',
     '--tui-mode', 'fullscreen', '--provider', 'zai', '--model', 'glm-4.7', '--session', '/s.jsonl',
   ]);
 });
 
-test('buildLaunchParts: the role thinking level rides the argv, right after its model', () => {
-  assert.deepEqual(buildLaunchParts(RT, { roleModel: 'opencode-go/deepseek-v4.1-flash', roleThinking: 'high' }, {}), [
+test('buildLaunchParts: the agent thinking level rides the argv, right after its model', () => {
+  assert.deepEqual(buildLaunchParts(RT, { agentModel: 'opencode-go/deepseek-v4.1-flash', agentThinking: 'high' }, {}), [
     '/usr/local/bin/node', '/opt/pi/dist/cli.js', '-e', '/ext/index.ts',
     '--tui-mode', 'fullscreen', '--provider', 'opencode-go', '--model', 'deepseek-v4.1-flash', '--thinking', 'high',
   ]);
-  // A role without a thinking level inherits the process default: no flag at all.
-  assert.deepEqual(buildLaunchParts(RT, { roleModel: 'zai/glm-4.7' }, {}).includes('--thinking'), false);
-  assert.deepEqual(buildLaunchParts(RT, { roleThinking: 'low' }, {}).includes('--thinking'), true);
+  // An agent without a thinking level inherits the process default: no flag at all.
+  assert.deepEqual(buildLaunchParts(RT, { agentModel: 'zai/glm-4.7' }, {}).includes('--thinking'), false);
+  assert.deepEqual(buildLaunchParts(RT, { agentThinking: 'low' }, {}).includes('--thinking'), true);
 });
 
 test('buildLaunchParts: the provider is split off at the first "/" only', () => {
-  const modelArgs = (roleModel: string) => {
-    const parts = buildLaunchParts(RT, { roleModel }, { PIHER_TUI: 'regular' });
+  const modelArgs = (agentModel: string) => {
+    const parts = buildLaunchParts(RT, { agentModel }, { PIHER_TUI: 'regular' });
     return parts.slice(parts.indexOf('-e') + 2);
   };
   assert.deepEqual(modelArgs('openrouter/moonshotai/kimi-k2'), ['--provider', 'openrouter', '--model', 'moonshotai/kimi-k2']);
@@ -140,9 +140,9 @@ test('buildLaunchParts: the provider is split off at the first "/" only', () => 
 test('attachSubagentStructuredContent: stamps the action onto details; non-objects pass through', () => {
   const result = attachSubagentStructuredContent('spawn', {
     content: [{ type: 'text', text: 'started subagent p2' }],
-    details: { paneId: 'p2', taskId: 'task-9', role: 'worker-default' },
+    details: { paneId: 'p2', taskId: 'task-9', agent: 'worker-default' },
   }) as { structuredContent: Record<string, unknown> };
-  assert.deepEqual(result.structuredContent, { action: 'spawn', paneId: 'p2', taskId: 'task-9', role: 'worker-default' });
+  assert.deepEqual(result.structuredContent, { action: 'spawn', paneId: 'p2', taskId: 'task-9', agent: 'worker-default' });
   assert.equal(
     (attachSubagentStructuredContent('list', { content: [], details: {} }) as { structuredContent: { action: string } }).structuredContent.action,
     'list',
@@ -222,7 +222,7 @@ test('buildBlockedGateNotice: the master must not take over or answer for the hu
   assert.ok(!buildBlockedGateNotice({ paneId: 'wB:p4', description: 'X', question: null }).includes('question:'));
 });
 
-test('planLaunchValidation: core availability, prompt, cwd and role/kind normalization', () => {
+test('planLaunchValidation: core availability, prompt, cwd and agent/kind normalization', () => {
   const errorText = (result: { kind: string; text?: string }): string => (result.kind === 'error' ? result.text! : '');
   assert.match(errorText(planLaunchValidation({ prompt: 'x' }, false)), /herdr-core terminal/);
   assert.match(errorText(planLaunchValidation({ prompt: '   ' }, true)), /prompt/);
@@ -241,12 +241,12 @@ test('planLaunchValidation: core availability, prompt, cwd and role/kind normali
   assert.equal(ok.kind, 'ok');
   if (ok.kind !== 'ok') return;
   assert.equal(ok.spec.description, 'scan');
-  assert.equal(ok.manifestRole, 'worker-default');
+  assert.equal(ok.manifestAgent, 'worker-default');
   assert.deepEqual(ok.suggested, ['read', 'write']);
   assert.equal(ok.tab, 'feat');
-  assert.equal(ok.roleKind, 'task');
-  const role = planLaunchValidation({ prompt: 'x', role: 'resident' }, true);
-  assert.equal(role.kind === 'ok' && role.roleKind, 'task', 'legacy role labels fold to task');
+  assert.equal(ok.agentKind, 'task');
+  const agent = planLaunchValidation({ prompt: 'x', agent: 'resident' }, true);
+  assert.equal(agent.kind === 'ok' && agent.agentKind, 'task', 'legacy agent labels fold to task');
 });
 
 test('planLaunchValidation: blocking defaults true; only an explicit false is background', () => {
@@ -740,17 +740,17 @@ test('subagent plugin: tool_result hook only rewrites our errors, and stays sile
   await root.fiber.dispose();
 });
 
-test('formatRoleCatalog: name, description, lifecycle and tools — what a master needs to pick', () => {
-  const text = formatRoleCatalog([
+test('formatAgentCatalog: name, description, lifecycle and tools — what a master needs to pick', () => {
+  const text = formatAgentCatalog([
     { name: 'reviewer', description: 'Static reviewer of a bounded change', tools: ['read', 'bash'], lifecycle: 'one-shot' },
     { name: 'worker', description: null, tools: [], lifecycle: 'persistent' },
     { name: 'broken', invalid: 'manifest.tools must be an array' },
   ]);
-  assert.match(text, /role profiles available here/, 'discovery is the tool\'s job, not the filesystem\'s');
+  assert.match(text, /agent manifests available here/, 'discovery is the tool\'s job, not the filesystem\'s');
   assert.match(text, /- reviewer — Static reviewer of a bounded change \(one-shot · tools: read, bash\)/);
   assert.match(text, /- worker — no description \(persistent · tools: none declared\)/);
   assert.match(text, /- broken — INVALID: manifest\.tools must be an array/, 'a broken profile is reported, not hidden');
-  assert.match(formatRoleCatalog([]), /none in this workspace/, 'an empty catalog still answers the question');
+  assert.match(formatAgentCatalog([]), /none in this workspace/, 'an empty catalog still answers the question');
 });
 
 test('subagent plugin: help returns the manual, and a missing action normalizes to spawn', async () => {
@@ -758,9 +758,9 @@ test('subagent plugin: help returns the manual, and a missing action normalizes 
   const def = pi.tools.get('subagent')!;
   const help = await runSubagent(pi, { action: 'help' });
   assert.match(help.content[0]!.text, /^subagent manual/);
-  for (const topic of ['cwd', 'role + allowed_tools', 'resume', 'tasks.json']) assert.ok(help.content[0]!.text.includes(topic), topic);
-  // Either shape answers "which agents do I have"; the machine's own role files decide which.
-  assert.match(help.content[0]!.text, /role profiles( available here| — none)/, 'help lists the launchable profiles, so no hunting for role files');
+  for (const topic of ['cwd', 'agent + allowed_tools', 'resume', 'tasks.json']) assert.ok(help.content[0]!.text.includes(topic), topic);
+  // Either shape answers "which agents do I have"; the machine's own agent files decide which.
+  assert.match(help.content[0]!.text, /agent manifests( available here| — none)/, 'help lists the launchable manifests, so no hunting for agent files');
   assert.equal(String(def.description).includes('history.jsonl'), false, 'ledger detail rides help, not every request');
   assert.deepEqual(def.prepareArguments?.({ description: 'x', prompt: 'y' }), { description: 'x', prompt: 'y', action: 'spawn' });
   assert.deepEqual(def.prepareArguments?.({ action: 'list' }), { action: 'list' });
@@ -1129,7 +1129,7 @@ test('subagent plugin: spawn with taskId reuses the stored brief, and names the 
 
 test('subagent plugin: spawn with taskId relaunches a spent one-shot instead of refusing like resume', async () => {
   // A one-shot reviewer that already reported has no pane and no resumable session, which is exactly
-  // what `resume` refuses. Relaunching must still happen: same brief, same role, same checkout.
+  // what `resume` refuses. Relaunching must still happen: same brief, same agent, same checkout.
   const home = new TempHome('prompt-oneshot');
   try {
     const taskId = 'task-shot-1';

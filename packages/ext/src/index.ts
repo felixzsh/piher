@@ -2,7 +2,7 @@
  * piher extension entry point and composition root.
  *
  * Layout: index-runtime.ts picks the process mode (worker / bare pi / herdr master);
- * index-roles.ts the role runtime, index-notices.ts the notice buffer, index-locks.ts write locks;
+ * index-agents.ts the agent runtime, index-notices.ts the notice buffer, index-locks.ts write locks;
  * index-master.ts is the dynamic master mount.
  *
  * Nothing here opens a listener (spec S19): every channel between a worker and its master is a core
@@ -27,7 +27,7 @@ import { commandDocName } from './report-documents.ts';
 import { clearCommandDocument, planCommandApplication } from './command-documents.ts';
 import { parseRuntimeManifest } from './tool-gate.ts';
 import { planIndexMode } from './index-runtime.ts';
-import { roleBaseFromEnv } from './role-loader.ts';
+import { agentBaseFromEnv } from './agent-loader.ts';
 import { emptySubagentPortBox, sleepWhileSubsRunningNote } from './subagent-core.ts';
 import { writeWorkerMarker, readWorkerMarker } from './worker-marker.ts';
 import {
@@ -42,7 +42,7 @@ import { createNoticeBuffer } from './index-notices.ts';
 import { createCompactionGate } from './compaction-gate.ts';
 import { installWriteLocks } from './index-locks.ts';
 import { installConfigCommand } from './config-command.ts';
-import { composeMasterRuntime, createRoleRuntime } from './index-roles.ts';
+import { composeMasterRuntime, createAgentRuntime } from './index-agents.ts';
 
 function agentSessionsDir(): string {
   return process.env.PI_CODING_AGENT_DIR ? join(process.env.PI_CODING_AGENT_DIR, 'sessions') : platformPaths.sessionsDir;
@@ -51,7 +51,7 @@ function agentSessionsDir(): string {
 export default async function (pi: ExtensionAPI) {
   const mode = planIndexMode();
   const isSubagent = mode.isSubagent;
-  const roleBase = roleBaseFromEnv();
+  const agentBase = agentBaseFromEnv();
 
   let sessionId: string = process.env.PI_SESSION_FILE ?? process.env.PI_SESSION_ID ?? '';
   /** The transcript path pi itself reports for this session, cached at session_start. The settlement
@@ -67,10 +67,10 @@ export default async function (pi: ExtensionAPI) {
    *  before the file exists — which is exactly when `session_start` fires. */
   let ownSessionPath: string | null = null;
   const initialManifest =
-    parseRuntimeManifest(process.env.PIHER_ROLE_MANIFEST) ??
+    parseRuntimeManifest(process.env.PIHER_AGENT_MANIFEST) ??
     (mode.composeMaster ? composeMasterRuntime() : null);
 
-  const roles = createRoleRuntime({ pi, roleBase, initialManifest, mountsMaster: mode.composeMaster, isSubagent });
+  const agents = createAgentRuntime({ pi, agentBase, initialManifest, mountsMaster: mode.composeMaster, isSubagent });
 
   const rendererTypes = installRenderers(pi);
   /** A card is only worth sending when this host could register its renderer. */
@@ -378,7 +378,7 @@ export default async function (pi: ExtensionAPI) {
     // On resume pi restores widget state from the session; calling setWidget again
     // breaks the TUI '/' command-panel route (v1.3 M9).
     if ((event as { reason?: string } | undefined)?.reason !== 'resume') renderWorkerWidget(ctx);
-    roles.syncFromBranch(ctx);
+    agents.applyVisibleTools();
     if (isSubagent) {
       // The worker marker keeps the delegation identity next to the session file, so a /resume of
       // this session (which carries no spawn env) still knows who delegated it.
@@ -402,14 +402,14 @@ export default async function (pi: ExtensionAPI) {
       }
       // The master reads the worker's session from the core's own `hresume` label, which the worker's
       // Herdr extension writes (spec S18). piher writes no session label of its own any more.
-      writeWorkerMarker(sessionFile, roles.state.manifest?.role, delegation ?? undefined);
+      writeWorkerMarker(sessionFile, agents.manifest?.agent, delegation ?? undefined);
     }
 
     startCommandWatch();
   });
 
   /* RFC rfc-delegation-identity §2.2: worker identity + delivery contract ride the prompt
-   * sections each turn (same diff discipline as piher-role; removal cleans up). */
+   * sections each turn (same diff discipline as piher-agent; removal cleans up). */
   if (isSubagent) {
     pi.on('before_agent_start', async (event) => {
       const sections = event.systemPromptOptions?.sections;
@@ -426,9 +426,8 @@ export default async function (pi: ExtensionAPI) {
   pi.on('session_tree', async (_event, ctx) => {
     sessionId = resolveSessionId(ctx);
     ownSessionPath = reportedSessionFile(ctx) ?? ownSessionPath;
-    // pi reverts the transcript loadout at the navigated branch point; the role
-    // runtime follows the same point (same-origin, RFC §4.3).
-    roles.syncFromBranch(ctx);
+    // pi reverts the transcript loadout at the navigated branch point; re-apply the visible layer.
+    agents.applyVisibleTools();
     repaintAgentViews(ctx);
   });
 
@@ -516,7 +515,7 @@ export default async function (pi: ExtensionAPI) {
     // and nothing is pushed anywhere any more.
     const written = settled
       .then((report) => writeSettleDocument({ aborted, turnStopReason, report, at }));
-    // S54: a role-declared `one-shot` worker exits once its report is in the master's hands. The
+    // S54: an agent manifest-declared `one-shot` worker exits once its report is in the master's hands. The
     // ordering is the whole risk — shutting down first loses the report the parent waits for, and the
     // document write is the only channel left that carries it. An aborted turn reports nothing (S52).
     if (isSubagent && !aborted && delegation?.lifecycle === 'one-shot') {
@@ -567,10 +566,9 @@ export default async function (pi: ExtensionAPI) {
       port: subagentPort,
       deliverNotice,
       getSessionId: () => sessionId,
-      // S8/S4: the base every role name resolves against, and the composed manifest this process
-      // holds — read live, because a switch replaces it and the edge must follow the role it names.
-      getRoleBase: () => roleBase,
-      getSelfManifest: () => roles.state.manifest,
+      // S8/S4: the base every agent name resolves against, and the composed manifest this process holds.
+      getAgentBase: () => agentBase,
+      getSelfManifest: () => agents.manifest,
       // The task view lives beside the transcript; the reported path is authoritative, and the scan by
       // id is only the fallback for a host that reports an id instead of a file.
       getSessionFile: () => ownSessionPath

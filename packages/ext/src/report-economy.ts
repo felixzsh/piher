@@ -9,7 +9,7 @@
  * `output` stays the on-demand read. There is no session-lifetime ceiling behind it: that quota
  * degraded long orchestrator sessions to pointers forever and was retired 2026-12-10.
  *
- * The block is piher-owned and constant (never per-role JSON, where it would drift, and never
+ * The block is piher-owned and constant (never per-agent JSON, where it would drift, and never
  * variable text, so the section diff stays cache-stable). It governs only parent-facing
  * messages: anything persisted — code, commits, docs, third-party text — stays in normal,
  * complete language, the break-glass rule every terse-report prior art shares. The brief can
@@ -18,7 +18,7 @@
  * Research notes: `docs/research/report-economy-subagents/`.
  */
 
-/** Prompt-section key for the standing report block, beside `piher-role` and `piher-roles`. */
+/** Prompt-section key for the standing report block, beside `piher-agent` and `piher-agents`. */
 export const REPORT_ECONOMY_SECTION = 'piher-report-economy';
 
 /** Routine closing-message target, in characters: under the 4 KiB per-delivery budget with
@@ -49,8 +49,8 @@ context per token; every ancestor pays again.
 
 /**
  * Whether this process carries the report block, and with what text. `PIHER_SUBAGENT=1` is the
- * one fact that marks a piher-spawned child at every level and whatever role it carries —
- * including a plain task with no role manifest at all. The root (and any standalone pi) is
+ * one fact that marks a piher-spawned child at every level and whatever agent it carries —
+ * including a plain task with no agent manifest at all. The root (and any standalone pi) is
  * nobody's subagent and carries nothing.
  */
 export function planReportEconomySection(input: {

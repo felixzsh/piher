@@ -51,12 +51,12 @@ never a path, and piher makes `~/.herdr/worktrees/<repo>/<slug>` on branch `<nam
 HEAD, so you write no `git worktree add`. The worker opens in its own space of the app, as the
 app's worktree button would: piher labels the terminal and the app creates the space from it. The slug
 is the name with anything outside `[A-Za-z0-9._-]` turned into `-`. The two parameters are
-mutually exclusive. `role` picks a profile — `action: "help"` lists the ones available here with their
-description, tools and lifecycle, so never go hunting for role files on disk — (unknown names are
+mutually exclusive. `agent` picks an agent manifest — `action: "help"` lists the ones available here with their
+description, tools and lifecycle, so never go hunting for agent files on disk — (unknown names are
 display labels only), and
-`allowed_tools` only *adds* tools on top of the role baseline; a role's deny rules still win.
-`lifecycle` is the role's, never a per-spawn choice: `one-shot` reports once and exits (its row is
-consumed with the verdict), and a role that omits it is `persistent` — it stays until you `retire` it
+`allowed_tools` only *adds* tools on top of the agent baseline; an agent's deny rules still win.
+`lifecycle` is the agent's, never a per-spawn choice: `one-shot` reports once and exits (its row is
+consumed with the verdict), and an agent that omits it is `persistent` — it stays until you `retire` it
 (its pane and ~200 MB process go with that retire).
 The spawn acknowledgement and `list` both say which one you got, so read it before planning a
 follow-up.
@@ -95,7 +95,7 @@ it fits (`PIHER_NOTICE_BODY_BUDGET_BYTES`, 4 KB by default); one that does not i
 row is already there, and the body arrives by itself in the next delivery, oldest first, until
 the debt is paid. There is nothing to call — if you ever need one report before it drains,
 `output` reads it. Every piher child also carries a standing report-economy section (built
-into piher, whatever its role, plain tasks included): answer or `BLOCKED:` first, evidence
+into piher, whatever its agent, plain tasks included): answer or `BLOCKED:` first, evidence
 only, cite don't paste, a routine target under 2,000 characters unless your brief asked for
 a full report. A settlement that still arrives as a pointer is the budget backstop working,
 not the norm — and asking for the full report in the brief is always an option.
@@ -122,7 +122,7 @@ you missed; if you want to know what is still live instead, `list` is the answer
 ## Following up
 
 `spawn` with `taskId` instead of `prompt` starts a new task from the brief piher stored for that
-task, keeping its role and checkout. That is the move after a failure that says nothing about
+task, keeping its agent and checkout. That is the move after a failure that says nothing about
 the task — a provider outage that left the worker silent, a dropped stream, a rate limit that
 ended the turn. The master wrote the brief once; rewriting it costs tokens and adds no
 information. Spotting a worker is the same call whether it was retired or never got going; a live
@@ -151,7 +151,7 @@ every actionable task of this session with its state and handle, plus another se
 worker marked `[otra sesión]` — never a grandchild, which its own parent lists; states are
 `running`, `idle`, `no report`, `no pane`. `agentId`
 is the slug, the pane id, or `slug@paneId` printed by `spawn` and `list`, and a `taskId`
-prefix works everywhere a task id is taken. A worker's profile is fixed at spawn: there is
+prefix works everywhere a task id is taken. A worker's agent manifest is fixed at spawn: there is
 no action that changes it mid-session.
 
 ## interrupt, suspend, retire, resume
@@ -252,25 +252,23 @@ hc interrupt db                              # stop the current job, keep the pr
 - `hc run --bg <cmd>` + `hc wait <t>` also works for a one-off long command, but `bg_job` reports
   better: it delivers a card, wakes an idle session and keeps the output in a log.
 
-## Roles and configuration
+## Agents and configuration
 
-A role is a JSON manifest read from `<base>/.piher/agents/` (the directory the process was started
+An agent is a JSON manifest read from `<base>/.piher/agents/` (the directory the process was started
 with — a spawned child keeps its spawner's, so a name means one file at every depth), then the
-user-global directory, then piher's builtin roles; it declares model, thinking level, tool allowlist,
-guidelines and lifetime, and per-spawn overrides do not exist. Roles are discovered through
-the `piher-roles` prompt section; `/piher-role` lists only the roles a switch from this
-process can accept (a role whose `delegate` disagrees with the mount this process started
-with is refused and therefore not offered — the restriction runs both ways, so changing it
-costs a restart in the role you want), reports the depth the catalog declares, and
-`/piher-config show all` reports every knob's value and its source.
+user-global directory, then piher's builtin agents; it declares model, thinking level, tool allowlist,
+guidelines and lifetime, and per-spawn overrides do not exist. Agents are discovered through
+the `piher-agents` prompt section; the manifest a process runs with is fixed at startup, so
+changing agents costs a restart, and `/piher-config show all` reports every knob's value and its
+source.
 
-A `delegate` is what lets a role spawn, and its `delegate.spawn` names which roles: a target it
+A `delegate` is what lets an agent spawn, and its `delegate.spawn` names which agents: a target it
 does not name is refused at the call, naming the caller, the target and the file it read. A
-declaration that contradicts `tools`, `rules` or `lifecycle` is refused when the role loads (naming
+declaration that contradicts `tools`, `rules` or `lifecycle` is refused when the agent loads (naming
 both keys); a `delegate.spawn` entry no layer resolves, or a cycle across files, is refused there
 too, naming the file and the entry. A spawn is also refused when its target already appears in the
-chain it would join (naming the chain; the chain starts at the root, so no role can repeat), and
+chain it would join (naming the chain; the chain starts at the root, so no agent can repeat), and
 when its level would pass `PIHER_MAX_LEVEL` — resolved at each spawn from the declaration the process
 holds then: `0` is no ceiling, `n >= 1` is that level, and unset derives it from the height of that
-declaration's chain plus the level it starts from (none when a role on it declares `delegate: {}`).
+declaration's chain plus the level it starts from (none when an agent on it declares `delegate: {}`).
 Any other value refuses the spawn rather than being read as one of the three.

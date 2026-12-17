@@ -19,11 +19,11 @@ the history.
   subagente o bg shell?")
 - **S2.** Every later action (`send`, `output`, `interrupt`, `retry`, `retire`, `resume`) acts on the same
   task. The one exception: `retry` of a retired task or of a spent one-shot starts a **new** task with a new
-  `taskId`, keeping the brief, the role and the checkout.
+  `taskId`, keeping the brief, the agent and the checkout.
 - **S2b.** *(Sustituye la excepción de S2; S2 queda como registro de lo acordado primero.)* `retry` ya no
   existe como acción. Lo que hacía vive en `spawn`: con `prompt` arranca una tarea desde un brief nuevo, y
   con `taskId` en lugar de `prompt` arranca una tarea **nueva** desde el brief guardado de esa tarea, con
-  su rol y su checkout. Reiniciar es `spawn` + `taskId`; continuar es `resume` + `taskId`. Se rechaza
+  su agente y su checkout. Reiniciar es `spawn` + `taskId`; continuar es `resume` + `taskId`. Se rechaza
   `prompt` y `taskId` juntos, se rechaza cuando la tarea observada está trabajando (nombrando `send` o
   `interrupt`), y se rechaza cuando no hay brief guardado, diciendo por qué.
 - **S3.** A task has exactly one *current generation*: `paneId`, `sessionFile`, `launchCommand`, `slug`,
@@ -45,7 +45,7 @@ the history.
 - **S9.** `retire` writes `retiredAt` into the task record and is final for every session, forever. (User:
   "piens en retire como la operacion del master para un agente que ya no nececita ... no habria porque
   nececitar revivir algo que ya se le hizo retire".)
-- **S10.** The durable facts are exactly: `taskId`, `description`, role, lifecycle, `cwd`, checkout record,
+- **S10.** The durable facts are exactly: `taskId`, `description`, agent, lifecycle, `cwd`, checkout record,
   `createdAt`, the current generation, `consumedAt`, `retiredAt`, and the delivered-report fingerprint.
   Nothing else is written.
 - **S11.** Liveness is an *observation*, never durable: terminal and agent status come from core and live

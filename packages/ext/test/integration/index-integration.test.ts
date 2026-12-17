@@ -28,16 +28,16 @@ async function mountIndex(
 ): Promise<FakePi> {
   const env = cleanup.env();
   // Every piher env a parent session may already carry: this suite runs inside delegated panes too,
-  // where an ambient delegation/role/session would otherwise decide what the mount sees.
+  // where an ambient delegation/agent/session would otherwise decide what the mount sees.
   for (const key of [
     'PIHER_SUBAGENT', 'PIHER_DELEGATE', 'HC_TERMINAL_SOCKET', 'HC_TERMINAL_ID',
-    'PIHER_ROLE_MANIFEST', 'PIHER_ROLE_BASE', 'PIHER_DELEGATION',
+    'PIHER_AGENT_MANIFEST', 'PIHER_AGENT_BASE', 'PIHER_DELEGATION',
     'PI_SESSION_FILE', 'PI_SESSION_ID',
   ]) {
     env.delete(key);
   }
   if (mode === 'worker' || mode === 'core-worker' || mode === 'delegating-worker') env.set('PIHER_SUBAGENT', '1');
-  // S10: the second fact rides the spawn beside the first — a child whose role declares `delegate`.
+  // S10: the second fact rides the spawn beside the first — a child whose agent declares `delegate`.
   if (mode === 'delegating-worker') env.set('PIHER_DELEGATE', '1');
   if (mode === 'master' || mode === 'core-worker' || mode === 'delegating-worker') {
     env.set('HC_TERMINAL_SOCKET', '/tmp/piher-test-core.sock');
@@ -73,25 +73,25 @@ test('index mount surface: worker and bare pi mount no core plugin', async (t) =
   }));
 });
 
-test('index core master: mounts subagent, bg_job, three commands', withCleanup(async (cleanup) => {
+test('index core master: mounts subagent, bg_job and two commands', withCleanup(async (cleanup) => {
   const pi = await mountIndex(cleanup, 'master');
   try {
     for (const tool of ['subagent', 'bg_job']) assert.ok(pi.tools.has(tool), `core master mounts ${tool}`);
     assert.deepEqual([...pi.commands.keys()].sort(),
-      ['piher-config', 'piher-locks', 'piher-role'],
-      'the master mounts exactly the three piher commands: no delegation tree');
+      ['piher-config', 'piher-locks'],
+      'the master mounts exactly the two piher commands: no delegation tree, no manifest switch');
   } finally {
     await fire(pi, 'session_shutdown');
   }
 }));
 
-/** The two facts, one process (S10/S11): a child whose role declares `delegate` mounts the master
+/** The two facts, one process (S10/S11): a child whose agent declares `delegate` mounts the master
  *  tree and keeps every worker surface it had. `core-worker` is the same env minus the second fact. */
 test('index delegating child: the master tree and the worker surface at once, by declaration only', async (t) => {
   const delegation = {
     parentPaneId: 't1', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
     chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
-    role: 'project-owner', lifecycle: 'persistent',
+    agent: 'project-owner', lifecycle: 'persistent',
   };
   for (const [mode, mayDelegate] of [['core-worker', false], ['delegating-worker', true]] as const) {
     await t.test(mode, withCleanup(async (cleanup) => {
@@ -105,9 +105,9 @@ test('index delegating child: the master tree and the worker surface at once, by
           PI_CODING_AGENT_DIR: agentDir,
           PI_SESSION_FILE: sessionFile,
           PIHER_DELEGATION: JSON.stringify(delegation),
-          // `project-owner` is the operator's own name for a delegating role: nothing called `lead`.
-          PIHER_ROLE_MANIFEST: JSON.stringify({
-            role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+          // `project-owner` is the operator's own name for a delegating agent: nothing called `lead`.
+          PIHER_AGENT_MANIFEST: JSON.stringify({
+            agent: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
             permissions: { '*': 'allow' }, unknownTools: 'allow',
           }),
         });
@@ -139,24 +139,24 @@ test('index delegating child: the master tree and the worker surface at once, by
 
 /* ── S13 holds at every level: the fact is the declaration, never the depth ── */
 
-test('index mount surface: two roles deep, the second fact still decides the mount and not the depth (S13)', async (t) => {
+test('index mount surface: two agents deep, the second fact still decides the mount and not the depth (S13)', async (t) => {
   // This pane sits at level 3: `project-owner` spawned `tech-lead` spawned it.
   const delegation = JSON.stringify({
     parentPaneId: 't1', parentSessionId: 'root-sess', rootSessionId: 'root-sess',
     chain: ['project-owner', 'tech-lead'], taskId: 'task-deep', description: 'own a project',
-    role: 'tech-lead', lifecycle: 'persistent',
+    agent: 'tech-lead', lifecycle: 'persistent',
   });
   const cases = [
     { what: 'a worker two levels down', delegate: false, mounts: false },
-    { what: 'a delegating role two levels down', delegate: true, mounts: true },
+    { what: 'a delegating agent two levels down', delegate: true, mounts: true },
   ];
   for (const c of cases) await t.test(c.what, withCleanup(async (cleanup) => {
     const pi = await mountIndex(cleanup, 'core-worker', {
       PIHER_DELEGATE: c.delegate ? '1' : undefined,
       PIHER_DELEGATION: delegation,
       HC_TERMINAL_ID: 't3',
-      PIHER_ROLE_MANIFEST: JSON.stringify({
-        role: 'tech-lead', version: '1.0.0', tools: ['read', 'subagent'],
+      PIHER_AGENT_MANIFEST: JSON.stringify({
+        agent: 'tech-lead', version: '1.0.0', tools: ['read', 'subagent'],
         permissions: { '*': 'allow' }, unknownTools: 'allow',
         ...(c.delegate ? { delegate: {} } : {}),
       }),
@@ -194,10 +194,10 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
       PIHER_DELEGATION: JSON.stringify({
         parentPaneId: 't1', parentSessionId: 'sess-root', rootSessionId: 'sess-root',
         chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
-        role: 'project-owner', lifecycle: 'persistent',
+        agent: 'project-owner', lifecycle: 'persistent',
       }),
-      PIHER_ROLE_MANIFEST: JSON.stringify({
-        role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+      PIHER_AGENT_MANIFEST: JSON.stringify({
+        agent: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
         permissions: { '*': 'allow' }, unknownTools: 'allow',
       }),
     });
@@ -253,7 +253,7 @@ test('delegating child: its worker\'s settlement arrives in its own turn, not on
   });
 }));
 
-/* ── role manifest ──────────────────────────────────────────────── */
+/* ── agent manifest ──────────────────────────────────────────────── */
 
 test('delegating child: two children land as "2 spawned, 2 settled" in its own settlement (S15)',
   withCleanup(async (cleanup) => {
@@ -280,10 +280,10 @@ test('delegating child: two children land as "2 spawned, 2 settled" in its own s
         PIHER_DELEGATION: JSON.stringify({
           parentPaneId: 't1', parentSessionId: 'sess-root', rootSessionId: 'sess-root',
           chain: ['project-owner'], taskId: 'task-mid', description: 'own a project',
-          role: 'project-owner', lifecycle: 'persistent',
+          agent: 'project-owner', lifecycle: 'persistent',
         }),
-        PIHER_ROLE_MANIFEST: JSON.stringify({
-          role: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
+        PIHER_AGENT_MANIFEST: JSON.stringify({
+          agent: 'project-owner', version: '1.0.0', tools: ['bash', 'read', 'subagent'],
           permissions: { '*': 'allow' }, unknownTools: 'allow',
         }),
       });
@@ -303,9 +303,9 @@ test('delegating child: two children land as "2 spawned, 2 settled" in its own s
     });
   }));
 
-test('role manifest deny returns terminate for the whole batch', withCleanup(async (cleanup) => {
+test('agent manifest deny returns terminate for the whole batch', withCleanup(async (cleanup) => {
   const pi = await mountIndex(cleanup, 'worker', {
-    PIHER_ROLE_MANIFEST: JSON.stringify({ role: 'probe', version: 'v1', tools: ['read'], permissions: { bash: 'deny' }, unknownTools: 'deny' }),
+    PIHER_AGENT_MANIFEST: JSON.stringify({ agent: 'probe', version: 'v1', tools: ['read'], permissions: { bash: 'deny' }, unknownTools: 'deny' }),
   });
   const verdicts: unknown[] = [];
   for (const handler of pi.listeners.get('tool_call') ?? []) {
@@ -315,33 +315,6 @@ test('role manifest deny returns terminate for the whole batch', withCleanup(asy
   assert.equal(verdict.block, true);
   assert.equal(verdict.terminate, true, 'denied batches must be able to stop without another model call');
   assert.match(verdict.reason ?? '', /bash/);
-}));
-
-test('role manifest ask: a role file writing `ask` never loads, so the gate is never armed with it', withCleanup(async (cleanup) => {
-  const ws = cleanup.tempDir('ask-role-ws').path;
-  const rolesDir = join(ws, '.piher', 'agents');
-  await mkdir(rolesDir, { recursive: true });
-  await writeFile(join(rolesDir, 'probe.json'), JSON.stringify({
-    name: 'probe', version: '1.0.0', manifest: { tools: ['bash'], rules: { '*': 'ask' } },
-  }));
-  const pi = await mountIndex(cleanup, 'worker', {
-    PIHER_ROLE_BASE: ws,
-    PIHER_ROLE_MANIFEST: JSON.stringify({ role: 'worker', version: '1.0.0', tools: ['read'], permissions: { '*': 'allow' } }),
-  });
-  const notices: Array<{ text: string; level?: string }> = [];
-  const ctx = { ui: { notify: (text: string, level?: string) => { notices.push({ text, level }); } } };
-  const run = pi.commands.get('piher-role')!.handler as (...a: unknown[]) => Promise<void>;
-
-  await run('probe', ctx);
-  assert.equal(notices.length, 1, 'one message to the human who asked, and nothing armed');
-  assert.equal(notices[0]?.level, 'error');
-  const text = notices[0]?.text ?? '';
-  assert.match(text, /failed validation/, 'the refusal is a validation failure, not a runtime block');
-  assert.match(text, /rules\["\*"\]: "ask" is not a permission/, 'the issue names the rule and the value');
-  assert.match(text, /piher ships no human-gate tool/, 'and says why nothing could ever grant it');
-
-  await run('', ctx);
-  assert.match(notices[1]?.text ?? '', /Current role: worker/, 'the failed switch left the role alone');
 }));
 
 /* ── session lifecycle ──────────────────────────────────────────── */
@@ -408,7 +381,7 @@ test('index: turn_start resets lastStopReason (A11) so a stale abort cannot swal
     PI_CODING_AGENT_DIR: home,
     PIHER_DELEGATION: JSON.stringify({
       parentPaneId: 'p_parent', parentSessionId: 'aaaa1111', taskId: 't-a11',
-      description: 'a11 probe', role: 'worker-default', lifecycle: 'persistent',
+      description: 'a11 probe', agent: 'worker-default', lifecycle: 'persistent',
     }),
   });
   const ctx = { cwd, sessionManager: { getBranch: () => [] } };
@@ -541,7 +514,7 @@ async function firePtyTurn(cleanup: CleanupContext, opts: {
     PI_SESSION_FILE: sessionId,
     PIHER_DELEGATION: JSON.stringify({
       parentPaneId: 'p_parent', parentSessionId: 'aaaa1111', taskId: 't-pty',
-      description: 'typed brief', role: 'reviewer', lifecycle: 'one-shot',
+      description: 'typed brief', agent: 'reviewer', lifecycle: 'one-shot',
     }),
   });
   let shutdowns = 0;
@@ -663,7 +636,7 @@ test('a persistent worker settles without exiting', withCleanup(async (cleanup) 
     HC_TERMINAL_ID: childPane,
     PIHER_DELEGATION: JSON.stringify({
       parentPaneId: 'p_parent', parentSessionId: 'aaaa1111', taskId: 't-keep',
-      description: 'long task', role: 'worker-default', lifecycle: 'persistent',
+      description: 'long task', agent: 'worker-default', lifecycle: 'persistent',
     }),
   });
   const ctx = { sessionManager: { getBranch: () => [] }, isIdle: () => true, shutdown: () => { shutdowns += 1; } };
@@ -700,7 +673,7 @@ const DELEGATION_ENV_JSON = JSON.stringify({
   parentSessionId: 'e5f6a7b8',
   taskId: 't-42',
   description: 'harden pipe channel',
-  role: 'worker-default',
+  agent: 'worker-default',
   lifecycle: 'persistent',
 });
 
@@ -722,7 +695,7 @@ test('worker session_start: delegation env writes the first-frame entry, the pro
   await fire(pi, 'session_start', { reason: 'new' }, ctx);
   const entry = pi.entries.find(([type]) => type === 'piher.delegation');
   assert.ok(entry, 'first-frame delegation entry written');
-  assert.deepEqual(entry![1], { version: 1, parentPaneId: 'wD:p1', parentSessionId: 'e5f6a7b8', taskId: 't-42', description: 'harden pipe channel', role: 'worker-default', lifecycle: 'persistent', ts: (entry![1] as { ts: number }).ts });
+  assert.deepEqual(entry![1], { version: 1, parentPaneId: 'wD:p1', parentSessionId: 'e5f6a7b8', taskId: 't-42', description: 'harden pipe channel', agent: 'worker-default', lifecycle: 'persistent', ts: (entry![1] as { ts: number }).ts });
   const sections = await delegationSections(pi);
   assert.match(sections['piher-delegation'] ?? '', /delegated subagent of the master pane wD:p1/);
   assert.match(sections['piher-delegation'] ?? '', /Task: harden pipe channel/);
@@ -807,7 +780,7 @@ test('widget: follows restored tasks, master renders it alone', withCleanup(asyn
     assert.deepEqual(
       widgets.at(-1)?.lines,
       ['↳ harden-pipe (w2) · worker · running · 2m'],
-      'the widget carries the running worker only, with its role, state and elapsed time',
+      'the widget carries the running worker only, with its agent, state and elapsed time',
     );
 
     // No delegation tree command: the widget is the only delegation surface now.
@@ -946,7 +919,7 @@ test('worker settle: the report document is written with no request pending, sta
       HC_TERMINAL_ID: 't2',
       PI_CODING_AGENT_DIR: agentDir,
       PI_SESSION_FILE: sessionFile,
-      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-doc-worker', description: 'doc worker', role: 'worker' }),
+      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-doc-worker', description: 'doc worker', agent: 'worker' }),
     });
     const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
     try {
@@ -955,7 +928,7 @@ test('worker settle: the report document is written with no request pending, sta
       // A refused tool and an ended turn with no words, written by the turn itself (after its start):
       // the diagnosis, not the stop word, is the report.
       writeFileSync(sessionFile, jsonl(
-        transcriptMessage('toolResult', 'Error: role "worker" does not permit tool "bash"', Date.now(), 'stop'),
+        transcriptMessage('toolResult', 'Error: agent "worker" does not permit tool "bash"', Date.now(), 'stop'),
         { type: 'message', message: { role: 'assistant', content: [], timestamp: Date.now(), stopReason: 'stop' } },
       ));
       await fire(pi, 'agent_settled', {}, ctx);
@@ -1153,7 +1126,7 @@ test('P3: a send steers the worker while its tool call is in flight, through its
       HC_TERMINAL_ID: 't2',
       PI_CODING_AGENT_DIR: agentDir,
       PI_SESSION_FILE: sessionFile,
-      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-steer', description: 'steer worker', role: 'worker' }),
+      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-steer', description: 'steer worker', agent: 'worker' }),
     });
     const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
     try {
@@ -1255,7 +1228,7 @@ test('P3: a steer pi never took is not latched, and a clear that fails is neithe
       HC_TERMINAL_ID: 't2',
       PI_CODING_AGENT_DIR: agentDir,
       PI_SESSION_FILE: sessionFile,
-      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-host', description: 'host probe', role: 'worker' }),
+      PIHER_DELEGATION: JSON.stringify({ taskId: 'task-host', description: 'host probe', agent: 'worker' }),
     });
     const ctx = { cwd, sessionManager: { getBranch: () => [], getSessionFile: () => sessionFile } };
     const errors: string[] = [];

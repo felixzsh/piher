@@ -17,7 +17,7 @@ import {
   planReportEconomySection,
 } from '../src/report-economy.ts';
 
-test('report economy: any piher child carries the block, with or without a role', () => {
+test('report economy: any piher child carries the block, with or without an agent', () => {
   assert.equal(planReportEconomySection({ isSubagent: true }), REPORT_ECONOMY_TEXT);
   assert.equal(REPORT_ECONOMY_SECTION, 'piher-report-economy');
 });
