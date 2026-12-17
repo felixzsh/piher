@@ -128,6 +128,8 @@ function fixture(entry: TaskEntry | null, initialTime = 13_000) {
   let turn = 0;
   /** How the core says this terminal ended: `hc kill` reports `killed` with `exit_code: 0`. */
   let ending: { reason: string | null; exitCode: number | null } = { reason: null, exitCode: null };
+  /** The program's own message when it reports `status:error` (a provider 402, for instance). */
+  let statusMessage: string | null = null;
   /** False takes the worker out of the watch snapshot, forcing the getTerminal fallback. */
   let inSnapshot = true;
   const retired: string[] = [];
@@ -146,7 +148,13 @@ function fixture(entry: TaskEntry | null, initialTime = 13_000) {
       if (!inSnapshot) return [];
       if (waitState === 'exited') return [terminalInfo({ id: paneId, state: 'finished', turn, ...ending, labels: { 'herdr.tab': 't0' } })];
       // `null` = no word to act on: the worker is (still) working.
-      return [terminalInfo({ id: paneId, status: waitState ?? 'working', turn, labels: { 'herdr.tab': 't0' } })];
+      return [terminalInfo({
+        id: paneId,
+        status: waitState ?? 'working',
+        statusMsg: waitState === 'error' ? statusMessage : null,
+        turn,
+        labels: { 'herdr.tab': 't0' },
+      })];
     },
     // A park IS the wait: the virtual clock advances by exactly its duration, so the loop under
     // test moves only through its own parks — deterministic, and no real timers are involved.
@@ -216,6 +224,7 @@ function fixture(entry: TaskEntry | null, initialTime = 13_000) {
     waitState: (s: CoreStatus | 'exited' | null) => { waitState = s; },
     setTurn: (n: number) => { turn = n; },
     setEnding: (value: { reason: string | null; exitCode: number | null }) => { ending = value; },
+    setStatusMsg: (value: string | null) => { statusMessage = value; },
     reattribute: (f: string | null) => { reattributed = f; },
     setInSnapshot: (v: boolean) => { inSnapshot = v; },
     setConnected: (v: boolean) => { connected = v; watch = buildWatch(); },
@@ -636,6 +645,31 @@ test('pollLoop: a vanished pane consumes the row as failed without waiting for t
   assert.match(f.notices[0]!, /stopped before settling/);
   assert.match(f.notices[0]!, /the core keeps no record of its terminal any more/,
     'a reaped terminal is a fact, not "its pane closed" with no word from the core');
+});
+
+test('pollLoop: a pi error status notifies the master at once, once, without the silence budget', async () => {
+  const f = fixture(makeEntry('p-err', { createdAt: 10_000 }));
+  f.host.policy = { subagentTimeoutMs: 3_600_000 }; // an hour: the budget cannot be what delivers this
+  f.setTurn(1);
+  f.setStatusMsg('402: {"message":"Insufficient Balance"}');
+  f.waitState('error');
+  let parks = 0;
+  f.onPark(() => {
+    if (++parks >= 2) f.entry!.closedAt = f.virtual.now;
+    return false;
+  });
+  await start(f);
+  assert.equal(f.notices.length, 1, `one error notice: ${JSON.stringify(f.notices)}`);
+  assert.match(f.notices[0]!, /Background subagent p-err \(desc, task task-1\) stopped on a pi error/);
+  assert.match(f.notices[0]!, /402: \{"message":"Insufficient Balance"\}/, 'the core status message rides the notice');
+  assert.match(f.notices[0]!, /action "send" or "resume"/);
+  assert.equal(f.notices[0]!.includes('has shown no progress'), false, 'an error is never reported as silence');
+  assert.equal(f.cards[0]?.outcome, 'failed');
+  assert.equal(f.noticeRows[0]?.outcome, 'failed');
+  assert.ok(f.entry!.gen.consumedAt !== null, 'the row is settled so it stops holding the frontier');
+  assert.equal(f.entry!.gen.outcome, 'failed');
+  assert.deepEqual(f.host.ledger.events().map((e) => e.kind), ['failed']);
+  assert.equal(f.parks().length, 2, 'the error loop parks without polling or re-announcing');
 });
 
 /* ── E11: a terminal ended from outside is a settlement ─────────── */

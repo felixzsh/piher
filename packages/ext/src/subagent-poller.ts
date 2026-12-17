@@ -125,6 +125,16 @@ export function formatPaneClosedNotice(input: {
   return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) stopped before settling after ${seconds}s: ${formatTerminalEnding(input.ending)}, so it never wrote a report. Its pane is gone, which is not the task's result: read what it left with subagent(action: "output", agentId ${input.paneId}) before relying on anything it did.`;
 }
 
+export function formatWorkerErrorNotice(input: {
+  paneId: string;
+  description: string;
+  taskId: string;
+  reason: string | null;
+}): string {
+  const why = input.reason && input.reason.trim() !== '' ? input.reason.trim() : 'pi reported an error with no message';
+  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) stopped on a pi error: ${why}. It produced no result for this turn; fix the cause (provider, model, balance, credentials), then continue it with action "send" or "resume", or start a new task.`;
+}
+
 export function formatSettleTimeoutNotice(input: {
   paneId: string;
   description: string;
@@ -450,8 +460,10 @@ export function createPoller(h: PollerHost): Poller {
     blind: boolean;
     /** How the core says the terminal ended; null while it is alive, and when it keeps no record. */
     ending: TerminalEnding | null;
+    /** The program's own status message (the first line of a `error` report, e.g. a 402). */
+    statusMsg: string | null;
   }> {
-    if (!watch.connected) return { state: null, alive: true, turn: null, blind: true, ending: null };
+    if (!watch.connected) return { state: null, alive: true, turn: null, blind: true, ending: null, statusMsg: null };
     let info: TerminalInfo | null | undefined = watch.get(paneId);
     if (!info) {
       // Not in the snapshot: a fresh spawn racing its `created` event, or a terminal that is gone.
@@ -459,16 +471,23 @@ export function createPoller(h: PollerHost): Poller {
         info = await h.client.getTerminal(paneId);
       } catch {
         // An unreachable socket must not be read as a dead terminal — and it is blindness, not work.
-        return { state: null, alive: true, turn: null, blind: true, ending: null };
+        return { state: null, alive: true, turn: null, blind: true, ending: null, statusMsg: null };
       }
     }
     if (!info || info.state === 'finished') {
       // The core's own word for the ending (S17): `reason` decides, `exit_code` rides along. A
       // terminal the core no longer lists leaves no record, which is a fact too — not silence.
       const ending = info ? { reason: info.reason, exitCode: info.exitCode } : null;
-      return { state: 'exited', alive: false, turn: info?.turn ?? null, blind: false, ending };
+      return { state: 'exited', alive: false, turn: info?.turn ?? null, blind: false, ending, statusMsg: null };
     }
-    return { state: info.status, alive: true, turn: info.turn ?? null, blind: false, ending: null };
+    return {
+      state: info.status,
+      alive: true,
+      turn: info.turn ?? null,
+      blind: false,
+      ending: null,
+      statusMsg: info.statusMsg ?? null,
+    };
   }
 
   /** The row's owner is the request that opened it: a steer registers a new request for this pane
@@ -712,6 +731,8 @@ export function createPoller(h: PollerHost): Poller {
      *  already dead when its report arrived is the same ending as that settlement, not a death
      *  after it; only a death observed after the row was seen alive is its own fact. */
     let sawAliveConsumed = false;
+    /** One error notice per error episode: a pi `error` status stays until the next turn starts. */
+    let errorNotified = false;
     /** The generation's transcript can be mis-attributed at spawn (the `hresume` report lags, and the
      *  mtime fallback can adopt a PRE-EXISTING session), and that value is what `resume` restores and an
      *  existing pane is matched by. Repair it from the core's own report while the worker is here; a
@@ -736,7 +757,7 @@ export function createPoller(h: PollerHost): Poller {
           const woke = await watch.changed(paneId, seen, Math.max(0, ms));
           return woke;
         };
-        const { state, alive, turn, blind, ending } = await observe(paneId);
+        const { state, alive, turn, blind, ending, statusMsg } = await observe(paneId);
         // Back off only while the worker says nothing new: any change is news and resets the park.
         const stamp = `${state ?? '-'}:${turn ?? '-'}`;
         if (stamp === lastStamp) recheckMs = Math.min(MAX_RECHECK_PARK_MS, recheckMs * 2);
@@ -773,6 +794,43 @@ export function createPoller(h: PollerHost): Poller {
           continue;
         }
         if (gate.kind === 'clear-gate') blockedNotified = false;
+
+        // A real pi error (`state=error` is a run that ended with an error pi did not retry, e.g. a
+        // 402 from the provider) wakes the master immediately instead of waiting out the silence
+        // budget: the worker will sit there doing nothing until a person fixes the cause. The row is
+        // settled failed so it stops holding the wake frontier, and stays actionable afterwards.
+        if (state === 'error' && alive && !blind && !awaitingAccept) {
+          if (!errorNotified) {
+            const announced = await announce({
+              entry,
+              request: current,
+              at: now(),
+              kind: 'failed',
+              turn,
+              notice: formatWorkerErrorNotice({
+                paneId,
+                description: current.description,
+                taskId: entry.taskId,
+                reason: statusMsg,
+              }),
+              card: cardFor(entry, paneId, current.description, 'failed'),
+              row: {
+                id: paneId, description: current.description, outcome: 'failed', body: null,
+                note: statusMsg && statusMsg.trim() !== ''
+                  ? `pi stopped on an error: ${statusMsg.trim()}`
+                  : 'pi stopped on an error with no message',
+              },
+            });
+            if (announced === 'retry') {
+              await park(recheckMs);
+              continue;
+            }
+            errorNotified = true;
+          }
+          await park(timeoutMs);
+          continue;
+        }
+        errorNotified = false;
 
         // A row already settled when this loop reached it keeps one reader and nothing else: the
         // worker's next settle (a person typing in its attachable pane, a queued steer) writes a
