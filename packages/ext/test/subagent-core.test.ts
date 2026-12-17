@@ -485,7 +485,6 @@ test('subagent plugin: one tool, lifecycle hooks, port binding and unbinding', a
   assert.ok(pi.tools.has('subagent'));
   assert.ok(!pi.tools.has('list_agents'), 'no legacy tool aliases');
   assert.ok((pi.listeners.get('session_start') ?? []).length >= 1);
-  assert.ok((pi.listeners.get('turn_start') ?? []).length >= 1, 'GC turn_start hook');
   assert.ok(port.current, 'port bound at mount');
   assert.equal(typeof port.current.listRunningSubs, 'function', 'the port shows the running workers');
   const shape = port.current as unknown as Record<string, unknown>;
@@ -1156,7 +1155,7 @@ test('subagent plugin: spawn with taskId relaunches a spent one-shot instead of 
 });
 
 test('subagent plugin: spawn with taskId works from a closed row too, by starting a new worker', async () => {
-  // A row can be closed by the master or by housekeeping. `send` and `resume` refuse it, but a retry
+  // A row can be closed by the master. `send` and `resume` refuse it, but a retry
   // is a request for the work, not a resurrection: it starts a fresh worker with the same brief.
   const home = new TempHome('prompt-closed');
   try {
@@ -1330,7 +1329,7 @@ test('subagent plugin: close reclaims a finished worker and keeps its task resum
     const closed = await runSubagent(pi, { action: 'close', agentId: 'p-done' }, cwd);
     assert.match(closed.content[0]!.text, /p-done.*closed/);
     assert.match(closed.content[0]!.text, /new subagent/, 'a closed task points at new work');
-    assert.deepEqual(retired, ['kill:p-done', 'remove:p-done'], 'the kill+rm pair the GC uses: pane and tab go');
+    assert.deepEqual(retired, ['kill:p-done', 'remove:p-done'], 'the kill+rm pair close uses: pane and tab go');
     assert.equal(closed.details?.taskId, 'task-done', 'the record keeps the taskId, so resume answers from it');
 
     // Closing an already-closed row is a no-op, with the finality spelled out.

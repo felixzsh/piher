@@ -17,7 +17,7 @@ import { planNoticeBatch, type NoticeRow, type NoticeWakeInfo } from './index-no
 import { buildBlockedGateNotice, reportFingerprint } from './subagent-core.ts';
 import { planReportDelivery, readReportDocument, reportDeliveryKey, reportDocName } from './report-documents.ts';
 import { planLedgerReplay, type SettlementEvent, type SettlementEventKind, type SettlementLedger } from './settlement-ledger.ts';
-import { retirePane } from './subagent-gc.ts';
+import { retirePane } from './subagent-lifecycle.ts';
 import type { SessionIo } from './subagent-session.ts';
 
 /** `null` = no word to act on (working, never reported, or the watch is blind). */
@@ -155,6 +155,15 @@ export function formatWatchNotArmedNotice(input: {
   return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) is running, but its settlement watch could not be armed: no notice will arrive by itself when it settles, so this is the last automatic word about it. Watch it by hand with subagent(action: "list") and action "output" (agentId ${input.paneId}), then close it with action "close" when it is done.`;
 }
 
+export function formatPaneClosedAfterSettleNotice(input: {
+  paneId: string;
+  description: string;
+  taskId: string;
+  ending: TerminalEnding | null;
+}): string {
+  return `Background subagent ${input.paneId} (${input.description}, task ${input.taskId}) had already settled and its pane is now gone: ${formatTerminalEnding(input.ending)}. It will do no further work unless revived: action "send" or "resume" starts it again, or action "close" reclaims the task when you are done with it.`;
+}
+
 /** The other ending of the silence budget: the core says a turn ran, and no report document reached
  *  the master (spec S6). Reporting this as silence would claim the worker produced nothing, when what
  *  is missing is its write side — an older piher build, no herdr extension in its pane, or a failed
@@ -202,6 +211,8 @@ export function formatReplayNotice(input: {
   /** True when the pane id now addresses a different task: the read below would return that task's
    *  work, so the notice says so instead of pointing at it. */
   paneReused: boolean;
+  /** The row had already consumed its settlement before this pane-gone fact was written. */
+  afterSettle?: boolean;
 }): string {
   const head = `Re-delivered settlement (piher ledger, seq ${input.seq}, task ${input.taskId}): `
     + `background subagent ${input.paneId}${input.description ? ` (${input.description})` : ''} `
@@ -220,6 +231,10 @@ export function formatReplayNotice(input: {
       + `Read what it did with ${read}, then continue it with action "send", retry it, or resume its session.`;
   }
   if (input.kind === 'pane-gone') {
+    if (input.afterSettle) {
+      return `${head}Its pane is gone; it had settled earlier and will do no further work unless revived. `
+        + `Action "send" or "resume" starts it again, or action "close" reclaims the task when you are done.`;
+    }
     return `${head}Its pane was gone before it settled, so it never wrote a report: read what it left `
       + `with ${read} before relying on anything it did.`;
   }
@@ -345,6 +360,9 @@ function acceptSettlement(
     account?: SubtreeAccount | null;
     /** Whether the row still answers the request this settlement was judged against. */
     stillOwnsRow: () => boolean;
+    /** The fact reports a death after the row's settlement was already accepted: the row keeps its
+     *  consumedAt and outcome, and only the delivery is recorded. */
+    preserveRow?: boolean;
   },
 ): void {
   if (input.stillOwnsRow()) {
@@ -354,7 +372,7 @@ function acceptSettlement(
     // the row already points at generation 2 — and stamping it there would count the new generation
     // as settled before it said a word, and reclaim a live one-shot while doing it. The fact is
     // still delivered and its cursor still moves; the row is what stays untouched.
-    if (row && row.gen.paneId === input.pane) {
+    if (row && row.gen.paneId === input.pane && input.preserveRow !== true) {
       row.gen.consumedAt = input.at;
       // S15: the word the parent's accounting repeats upwards. A failure notice also reaches the
       // master, so "delivered" alone would let a failed child count as settled.
@@ -362,8 +380,8 @@ function acceptSettlement(
       if (input.account) row.subtree = input.account;
       h.writeRecord(row);
       // S54: a one-shot worker exits once its report is written, so its pane is reclaimed here — the
-      // notice already carries the text, and the pane must not linger for the GC TTL. Only the
-      // generation that reported is reclaimed: the pane this row points at now may be a live one.
+      // notice already carries the text. Only the generation that reported is reclaimed: the pane
+      // this row points at now may be a live one.
       if (row.lifecycle === 'one-shot') {
         if (h.reclaim) h.reclaim(row);
         else void retirePane(h.client, row.gen.paneId);
@@ -495,6 +513,9 @@ export function createPoller(h: PollerHost): Poller {
       /** A settled report whose first word is a question (`BLOCKED:`): it wakes even though it
        *  settled, and even when the task was declared background — its worker is stopped. */
       blocked?: boolean;
+      /** The row already consumed its settlement: record the fact and its delivery without
+       *  overwriting that settlement. */
+      preserveRow?: boolean;
     }): Promise<'done' | 'retry'> {
       // S15/S18: what this child stated about its own subtree rides the same notice it explains,
       // so a master reads one level and no more (N2). A child that never settled states no numbers,
@@ -515,8 +536,6 @@ export function createPoller(h: PollerHost): Poller {
       const epoch = h.ledger.epoch();
       awaitingAccept = true;
       try {
-        // Tag the pane: a notice buffered while the master is busy must keep its row GC-exempt
-        // until the flush actually delivers it.
         await h.injectNotice(notice, paneId, input.card, () => {
           awaitingAccept = false;
           acceptSettlement(h, {
@@ -528,6 +547,7 @@ export function createPoller(h: PollerHost): Poller {
             kind: input.kind,
             account: input.account ?? null,
             stillOwnsRow: () => ownsRow(paneId, input.request),
+            preserveRow: input.preserveRow === true,
           });
         }, input.row, {
           kind: input.kind === 'settled'
@@ -688,6 +708,10 @@ export function createPoller(h: PollerHost): Poller {
      *  settle (a person typing in its pane, a queued steer) writes a document, and S6 says the master
      *  must read it. */
     const armedConsumed = taskForPane(h.tasks, h.panes, paneId)?.gen.consumedAt !== null;
+    /** The loop saw the settled worker alive while reading for a later settle. A pane that was
+     *  already dead when its report arrived is the same ending as that settlement, not a death
+     *  after it; only a death observed after the row was seen alive is its own fact. */
+    let sawAliveConsumed = false;
     /** The generation's transcript can be mis-attributed at spawn (the `hresume` report lags, and the
      *  mtime fallback can adopt a PRE-EXISTING session), and that value is what `resume` restores and an
      *  existing pane is matched by. Repair it from the core's own report while the worker is here; a
@@ -760,7 +784,42 @@ export function createPoller(h: PollerHost): Poller {
         // help: spec S23 keeps them off this subscription).
         if (entry.gen.consumedAt !== null || awaitingAccept) {
           const landed = await deliverDocument(entry, current);
-          if (isSpent(entry) || state === 'exited' || !alive) return;
+          if (isSpent(entry)) return;
+          if (state === 'exited' || !alive) {
+            // A settlement still buffered has its notice on the way; let acceptance stamp the row
+            // first so the death below is reported after it, never instead of it.
+            if (landed === 'retry' || entry.gen.consumedAt === null) {
+              await park(recheckMs);
+              continue;
+            }
+            if (!sawAliveConsumed) return;
+            goneAt ??= now();
+            const announced = await announce({
+              entry,
+              request: current,
+              at: goneAt,
+              kind: 'pane-gone',
+              turn,
+              notice: formatPaneClosedAfterSettleNotice({
+                paneId,
+                description: current.description,
+                taskId: entry.taskId,
+                ending,
+              }),
+              card: cardFor(entry, paneId, current.description, 'failed'),
+              row: {
+                id: paneId, description: current.description, outcome: 'closed', body: null,
+                note: `settled, then its pane stopped: ${formatTerminalEnding(ending)}`,
+              },
+              preserveRow: true,
+            });
+            if (announced === 'retry') {
+              await park(recheckMs);
+              continue;
+            }
+            return;
+          }
+          if (alive) sawAliveConsumed = true;
           if (landed === 'retry') await park(recheckMs);
           else {
             lastActivityAt = now();
@@ -847,9 +906,8 @@ export function createPoller(h: PollerHost): Poller {
           continue;
         }
         if (tick.action === 'silence-timeout' || tick.action === 'settled-without-report') {
-          // The budget ends the wait, not the supervision: the row is delivered here (its `consumedAt`
-          // is what the tab, pane and checkout sweeps wait on), and the master is told which of the
-          // two endings this was. The watch stays alive — this is the only master-side reader of
+          // The budget ends the wait, not the supervision: the row is delivered here, and the master
+          // is told which of the two endings this was. The watch stays alive — this is the only master-side reader of
           // `piher.rep.*`, and a worker that settles again (a person typing in its attachable pane, a
           // queued steer) still has a report to deliver (S6/S21).
           const notice = tick.action === 'silence-timeout'
@@ -967,19 +1025,27 @@ async function readReplayBody(
 }
 
 /** Record a re-delivery: the row's accepted settlement and the cursor, in that order, for the reason
- *  `acceptSettlement` gives. No pane is reclaimed here: after a restart the tabs, panes and checkouts
- *  are the sweeps' business, and killing a pane a `send` may already have revived would be worse than
- *  leaving it to the TTL that reads the same `consumedAt`. `epoch` is the file the replay read the
- *  event from: a ledger that was re-pointed while the batch went out records none of it. */
+ *  `acceptSettlement` gives. A one-shot settlement is reclaimed here as well: the pane it names is
+ *  spent, and a `send` cannot revive it. `epoch` is the file the replay read the event from: a ledger
+ *  that was re-pointed while the batch went out records none of it. */
 function acceptReplay(h: PollerHost, event: SettlementEvent, epoch: number): void {
   const row = h.tasks.get(event.taskId);
   // S15/S18: a replayed fact belongs to the generation named in it. A row that has moved on — a
   // revive since the fact was written — must not read as settled on an older generation's word, or
   // a restart would undo exactly what the generation swap clears.
   if (row && row.gen.paneId === event.pane) {
-    row.gen.consumedAt = event.at;
-    row.gen.outcome = event.kind === 'settled' ? 'settled' : 'failed';
-    h.writeRecord(row);
+    // A pane that died after its settlement was consumed reports a death, not the task's result:
+    // keep the accepted settlement and record only what ended.
+    const postSettleDeath = event.kind === 'pane-gone' && row.gen.consumedAt !== null;
+    if (!postSettleDeath) {
+      row.gen.consumedAt = event.at;
+      row.gen.outcome = event.kind === 'settled' ? 'settled' : 'failed';
+      h.writeRecord(row);
+      if (row.lifecycle === 'one-shot') {
+        if (h.reclaim) h.reclaim(row);
+        else void retirePane(h.client, row.gen.paneId);
+      }
+    }
   }
   h.ledger.markDelivered(event.seq, epoch);
 }
@@ -1026,8 +1092,8 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
   for (const event of plan) {
     const row = h.tasks.get(event.taskId);
     const { report, reason } = await readReplayBody(h, event);
-    // Whether the pane id still addresses this task: after a sweep and a reused id it addresses the
-    // new one, and every read call the notice prints would return that task's work instead.
+    // Whether the pane id still addresses this task: after a close and a reused id it addresses
+    // the new one, and every read call the notice prints would return that task's work instead.
     const owner = h.panes.get(event.pane);
     const paneReused = owner !== undefined && owner !== event.taskId;
     const taskNote = `task ${event.taskId}`;
@@ -1045,6 +1111,7 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
       report,
       reason,
       paneReused,
+      afterSettle: event.kind === 'pane-gone' && row?.gen.consumedAt != null,
     });
     const card = settlementCard({
       name: `${event.pane}${row?.description ? ` (${row.description})` : ''}`,
@@ -1074,7 +1141,7 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
   const batch = planNoticeBatch(carried.map(({ content, row }) => ({ content, row })));
   if (batch === null || batch.text === '') return 0;
   // A batch of one keeps the address and the card a lone settlement has always carried; a real batch
-  // has no single pane to exempt from the sweeps and no single card to draw.
+  // has no single card to draw.
   const lone = carried.length === 1 ? carried[0]! : null;
   // The file this batch was planned from. A `repoint` while it is being handed over (a session
   // checkpoint mid-await) makes these seqs another file's business.

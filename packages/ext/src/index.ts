@@ -566,7 +566,6 @@ export default async function (pi: ExtensionAPI) {
       extPath: fileURLToPath(import.meta.url),
       port: subagentPort,
       deliverNotice,
-      noticePending: notices.noticePending,
       getSessionId: () => sessionId,
       // S8/S4: the base every role name resolves against, and the composed manifest this process
       // holds — read live, because a switch replaces it and the edge must follow the role it names.

@@ -428,7 +428,7 @@ interface WorkerEnv {
   /** The labels each pane was created with, what `terminal.get` reports back: a spawned worker carries
    *  its `hresume` (scripted) and the `piher.task` label piher wrote (spec S18/S26). */
   paneLabels: Map<string, Record<string, string>>;
-  /** Report the worker's terminal as gone, as housekeeping would have reclaimed it. */
+  /** Report the worker's terminal as gone, as a close or a core restart would leave it. */
   paneGone: boolean;
   /** Report a pane as finished the moment it is created: a child that died before it was ready. */
   paneFinished: boolean;
@@ -1034,8 +1034,8 @@ test('send: a settled persistent worker is still reachable', async () => {
     // A persistent worker delivered its result, not its life: the master keeps talking to it.
     const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'y ahora otra cosa' }, env.cwd);
     assert.match(sent.content[0]!.text, /Message sent to subagent/);
-    // A follow_up re-arms the row: the old consume time must go, or GC and the checkout sweep read a
-    // worker with a turn in flight as finished.
+    // A follow_up re-arms the row: the old consume time must go, or the list reads a worker with a
+    // turn in flight as finished.
     const rearmed = env.port.current!.listRunningSubs().find((s) => s.paneId === paneId);
     assert.ok(rearmed, 'the re-armed row still awaits its report');
     assert.equal(readTaskRecord(env.cwd, taskId)?.gen.consumedAt, null, 'the new request clears the settlement time');
@@ -1055,8 +1055,8 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
     // The spawn's own boot (readiness + first task) must be over before the worker can settle.
     await waitFor(() => env.frames.length === 1);
     await env.settle(paneId, taskId, 'REPORT: hola');
-    // Housekeeping reclaims the pane of a settled worker; the task itself was never closed. The core
-    // no longer lists the terminal, which is what a `send` sees first (spec S3).
+    // The pane of a settled worker is gone (closed or lost), while the task itself was never closed.
+    // The core no longer lists the terminal, which is what a `send` sees first (spec S3).
     env.paneGone = true;
     const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'sigue aqui' }, env.cwd);
     assert.match(sent.content[0]!.text, /Message sent to subagent/);
@@ -2325,8 +2325,7 @@ test('P2: readiness does not depend on the program reporting, and the paste is g
 
 test('P2: a kept boot failure ends on its own, and a pane the core says is gone is not kept', async (t) => {
   await withWorkerEnv(async (env) => {
-    // A short silence budget: this is the watchdog that makes a kept row reclaimable (its
-    // `gen.consumedAt` is what the tab, pane and checkout sweeps all wait on).
+    // A short silence budget: this is the watchdog that consumes a kept row without a report.
     await t.test('a kept failure is reclaimed by its silence budget, not left for the session', async () => {
       env.rejectSend = true;
       const text = (await runSubagent(env.pi, { description: 'kept probe', prompt: PROMPT }, env.cwd)).content[0]!.text;
@@ -2334,7 +2333,7 @@ test('P2: a kept boot failure ends on its own, and a pane the core says is gone 
       await waitFor(() => env.pi.userSent.length > 0);
       assert.ok(readTaskRecord(env.cwd, taskId) !== null, 'the kept row is there (and so is its pane)');
       // The poller armed by the kept boot is the only thing that can set `consumedAt` here: no
-      // settlement is coming, and the tab, pane and checkout sweeps all wait on that field.
+      // settlement is coming.
       await waitFor(() => (readTaskRecord(env.cwd, taskId)?.gen.consumedAt ?? null) !== null, 8_000);
       const row = readTaskRecord(env.cwd, taskId);
       assert.ok((row?.gen.consumedAt ?? null) !== null, 'the silence budget consumed the kept row');

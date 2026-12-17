@@ -56,7 +56,8 @@ description, tools and lifecycle, so never go hunting for role files on disk —
 display labels only), and
 `allowed_tools` only *adds* tools on top of the role baseline; a role's deny rules still win.
 `lifecycle` is the role's, never a per-spawn choice: `one-shot` reports once and exits (its row is
-consumed with the verdict), and a role that omits it is `persistent` — it stays until you `close` it.
+consumed with the verdict), and a role that omits it is `persistent` — it stays until you `close` it
+(its pane and ~200 MB process go with that close).
 The spawn acknowledgement and `list` both say which one you got, so read it before planning a
 follow-up.
 
@@ -166,10 +167,11 @@ is the only next step. A closed worker cannot be sent to or resumed. A one-shot 
 way once its verdict is consumed. Another session's live task closes the same way, with no
 adoption step.
 
-Housekeeping is not `close`: it reclaims panes, tabs and checkout spaces, and the rows stay as
-they are — a task whose pane is gone lists as `no pane` until you close it or send it back to
-life. Persistence means until *you* close it. A worker with a turn in flight is refused, naming
-`interrupt`, because a task must not disappear without a report. Close is never how you kill work. When the
+Nothing else reclaims a persistent worker: its pane, tab and process stay alive until *you* close
+it, and each live worker costs a process (~200 MB). Close a persistent worker or lead when its
+work is done and you no longer need its session; a pane that is gone lists as `no pane` and `send`
+revives it. A worker with a turn in flight is refused, naming `interrupt`, because a task must not
+disappear without a report. Close is never how you kill work. When the
 spawn asked for a `worktree`, close ends that too: its space closes and the checkout is removed (a
 dirty one is refused), while the branch survives. A one-shot closes only its space: the checkout
 stays until *you* decide to merge or to close it. A dirty worktree is refused, naming the files, so commit first.

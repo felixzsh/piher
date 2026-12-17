@@ -332,6 +332,8 @@ interface Booted {
   buffer: NoticeBuffer;
   /** The text pi accepted: what the master actually read. */
   accepted: string[];
+  /** Notices handed to the buffer, whether or not pi accepted them yet. */
+  injected: { count: number };
   tasks: Map<string, TaskEntry>;
 }
 
@@ -346,6 +348,7 @@ function boot(world: World, opts: { busy: () => boolean }): Booted {
     if (row.gen.paneId) panes.set(row.gen.paneId, taskId);
   }
   const accepted: string[] = [];
+  const injected = { count: 0 };
   const buffer = createNoticeBuffer({
     isBusy: opts.busy,
     send: async (content) => { accepted.push(content); return true; },
@@ -385,11 +388,11 @@ function boot(world: World, opts: { busy: () => boolean }): Booted {
     writeRecord: (e) => { world.records.set(e.taskId, JSON.stringify(toTaskRow(e))); },
     session,
     ledger,
-    injectNotice: (content, paneId, card, onAccepted) => buffer.deliverNotice(content, paneId, card, onAccepted),
+    injectNotice: (content, paneId, card, onAccepted) => { injected.count += 1; return buffer.deliverNotice(content, paneId, card, onAccepted); },
     now: () => world.now,
     policy: { subagentTimeoutMs: 3_600_000 },
   };
-  return { host, ledger, buffer, accepted, tasks };
+  return { host, ledger, buffer, accepted, injected, tasks };
 }
 
 /** Run the real loop to its end. */
@@ -402,7 +405,7 @@ async function runLoop(booted: Booted, world: World): Promise<Poller> {
   let parks = 0;
   world.onPark = () => {
     parks += 1;
-    if (booted.buffer.noticePending().size > 0 || parks > 50) booted.tasks.get(TASK)!.closedAt = world.now;
+    if (booted.injected.count > 0 || parks > 50) booted.tasks.get(TASK)!.closedAt = world.now;
     return false;
   };
   await poller.startPoller(PANE, '/tmp', 10_000, 'ship the fix');
@@ -468,7 +471,7 @@ test('E1 (a): a settlement the master never read is re-delivered exactly once af
     assert.equal(before.gen.consumedAt, null, 'the record never claims a delivery that did not happen');
     assert.equal(isSpent(before), false, 'one-shot spend waits for the master to read the report');
     assert.notEqual(describeTaskState(before), 'idle', 'the state text does not read as delivered');
-    assert.equal(first.buffer.noticePending().size, 1, 'the pane stays GC-exempt while the notice is undelivered');
+    assert.equal(first.injected.count, 1, 'the notice reached the buffer and never reached pi');
 
     // ── process 2: a `/reload` — the buffer is gone, the ledger is not ──
     const second = boot(world, { busy: () => false });
@@ -525,11 +528,14 @@ test('E1 (c): a notice the send refused stays undelivered, and the restart is wh
       isBusy: () => false,
       send: async () => { throw new Error('pi is mid-turn'); },
     });
-    first.host.injectNotice = (content, paneId, card, onAccepted) =>
-      refused.deliverNotice(content, paneId, card, onAccepted);
+    let refusedNotices = 0;
+    first.host.injectNotice = (content, paneId, card, onAccepted) => {
+      refusedNotices += 1;
+      return refused.deliverNotice(content, paneId, card, onAccepted);
+    };
     // The retry the next wake would make: refused again.
     await first.host.injectNotice('a settlement the master never saw', PANE);
-    assert.equal(refused.noticePending().size, 1, 'a refused send keeps the pane exempt');
+    assert.equal(refusedNotices, 1, 'a refused send is held for the next start');
     assert.equal(recordOf(world).gen.consumedAt, null, 'and records no delivery');
     assert.equal(first.ledger.deliveredSeq(), 0);
 

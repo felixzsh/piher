@@ -66,7 +66,6 @@ import { LEVEL_CEILING_ENV, levelCeilingEnv, planLevelCeilingSetting } from '../
 import { parseRuntimeManifest, type RuntimeRoleManifest } from '../tool-gate.ts';
 import { toolError, ToolError } from '../tool-error.ts';
 import { readTaskPrompt } from '../prompt-store.ts';
-import type { PaneStateSlot } from './bg-job.ts';
 import { bareSessionId, resolveSessionFileValue } from '../session-tail.ts';
 import { mainWorktreeRoot } from '../storage-layout.ts';
 import type { SettlementCard } from '../settlement-card.ts';
@@ -76,14 +75,13 @@ import { createGitIo, createSpawnAction, createSpawner } from '../subagent-spawn
 import { HerdrApp, createCheckoutIo } from '../worktree-io.ts';
 import {
   interruptSubtree,
-  createGcController,
   reapSubtree,
   recoverOrphanedSettlements,
   restoreTasks,
   retirePane,
   seedForkView,
   type OrphanSettlement,
-} from '../subagent-gc.ts';
+} from '../subagent-lifecycle.ts';
 import {
   missingCheckoutText,
   closeCheckoutSpace,
@@ -145,10 +143,6 @@ export interface SubagentDeps {
     row?: NoticeRow,
     wake?: NoticeWakeInfo,
   ) => Promise<void>;
-  /** Panes whose settlement notice is still buffered (GC exemption). */
-  noticePending?: () => ReadonlySet<string>;
-  /** Pane-owning plugins (background jobs) are exempt from subagent panes collection. */
-  terminalState: PaneStateSlot;
   /** Test seam for the budgets the loop reads, so a suite never waits out a production default. */
   policy?: Partial<RuntimePolicy>;
   /** Test seam for the checkout piher may create and the app space that shows it (S71). */
@@ -369,7 +363,7 @@ function expectedTranscript(value: string, cwd: string): string {
 export default function subagentPlugin(ctx: Context): void {
   const surface = cordisGet(ctx, 'piher.surface');
   const d = cordisGet(ctx, 'piher.subagent-deps');
-  const { client, env, sessionRoot, port, terminalState } = d;
+  const { client, env, sessionRoot, port } = d;
   const pi = surface.raw as {
     appendEntry?: (customType: string, data: unknown) => void;
     /** Fire-and-forget in pi: the method returns void, not a promise. */
@@ -769,18 +763,6 @@ export default function subagentPlugin(ctx: Context): void {
   };
   const poller = createPoller(pollerHost);
   const { startPoller, pollers } = poller;
-  const gc = createGcController({
-    client,
-    env,
-    tasks,
-    noteObservation,
-    terminalState,
-    noticePending: d.noticePending,
-    checkoutSpace,
-    deliverNotice: d.deliverNotice,
-  });
-  gc.startTicker(ctx);
-  scoped.on('turn_start', () => gc.onTurnStart());
   const { probeAlive } = session;
   const { spawnPaneInTaskTab, launchParts, approveFor, waitReady, findExistingPane } = spawn;
   /** How long a `send` waits for the worker to read the command it wrote (spec S15). */
@@ -1163,14 +1145,9 @@ export default function subagentPlugin(ctx: Context): void {
     return { entry: resolved.entry, cwd, foreign: resolved.foreign };
   }
 
-  /**
-   * Bring back a worker whose pane is gone but whose task was never closed. Housekeeping reclaims
-   * panes and tabs (`gc`), so a persistent worker with a consumed report usually has no pane left; `send` used to
-   * read that as `closed` and revive, which collapsed "not live" and "closed by the master" into one
-   * state. They are different: a closed task is final, a vanished pane is unfinished work.
-   */
-  /** Returns whether a pane was actually made: only a fresh pane is still booting. */
-  /** Bring back a worker whose pane is gone but whose task is still actionable. The probe decides;
+  /** Bring back a worker whose pane is gone (a person closed it, the core restarted, or the
+   *  process died) but whose task was never closed. A vanished pane and a closed task are
+   *  different states: the former is unfinished work, the latter is final. The probe decides;
    *  a closed or spent task never reaches here (`send` refuses it first, `reviveEntry` guards). */
   async function ensureLive(entry: TaskEntry): Promise<boolean> {
     let alive = false;
@@ -1445,9 +1422,9 @@ export default function subagentPlugin(ctx: Context): void {
       // A just-spawned worker is still booting: its first task must land before any follow-up.
       const boot = boots.get(entry.gen.paneId);
       if (boot) await boot;
-      // A pane the core no longer lists cannot read a document, and housekeeping reclaims the panes
-      // of settled workers: revive first (S3) and write to the generation that now exists. `revived`
-      // says this call brought the pane up, which is what an unread command then means: a boot.
+      // A pane the core no longer lists cannot read a document: revive first (S3) and write to the
+      // generation that now exists. `revived` says this call brought the pane up, which is what an
+      // unread command then means: a boot.
       const revived = await ensureLive(entry);
       const written = await writeCommandDocument(client, entry.gen.paneId, command);
       if (!written.ok) {

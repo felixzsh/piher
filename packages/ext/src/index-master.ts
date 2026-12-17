@@ -34,7 +34,6 @@ export interface MasterPluginMount {
     row?: NoticeRow,
     wake?: NoticeWakeInfo,
   ) => Promise<void>;
-  noticePending: () => ReadonlySet<string>;
   getSessionId: () => string;
   /** This session's transcript path; the subagent registry is stored beside it. */
   getSessionFile: () => string | null;
@@ -65,12 +64,7 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
 
   const surface = new PiSurface(m.pi as unknown as object, cordisApp.ledger);
   cordisProvide(sessionRoot, 'piher.surface', surface);
-  const jobDeps = {
-    client: m.client,
-    env: m.env,
-    state: { activePaneIds: (): Set<string> => new Set() },
-  };
-  cordisProvide(sessionRoot, 'piher.bg-job-deps', jobDeps);
+  cordisProvide(sessionRoot, 'piher.bg-job-deps', { client: m.client, env: m.env });
 
   await loadEntry(sessionRoot, useLoader, './plugins/bg-job.ts', bgJobPlugin);
 
@@ -82,12 +76,10 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
     sessionRoot,
     port: m.port,
     deliverNotice: m.deliverNotice,
-    noticePending: m.noticePending,
     getSessionId: m.getSessionId,
     getSessionFile: m.getSessionFile,
     getRoleBase: m.getRoleBase,
     getSelfManifest: m.getSelfManifest,
-    terminalState: jobDeps.state,
   });
   await loadEntry(sessionRoot, useLoader, './plugins/subagent.ts', subagentPlugin);
 

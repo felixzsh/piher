@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { restoreTasks, type TaskBoardHost } from '../src/subagent-gc.ts';
+import { restoreTasks, type TaskBoardHost } from '../src/subagent-lifecycle.ts';
 import { existingLeadOwner } from '../src/subagent-spawn.ts';
 import { recordSpawn, writeTaskRecord, writeTaskView } from '../src/task-store.ts';
 import type { CoreClientLike } from '../src/core-client.ts';

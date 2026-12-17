@@ -439,7 +439,6 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
       role: 'master', tools: ['subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
     }),
     getRoleBase: () => process.cwd(),
-    terminalState: { activePaneIds: () => new Set<string>() },
     ...(opts.tasks?.length ? { initialTasks: opts.tasks } : {}),
     ...opts.deps,
     // A suite spawns workers back to back; the production spacing (2 s per start) would only make it

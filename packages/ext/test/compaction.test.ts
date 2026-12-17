@@ -69,7 +69,6 @@ test('E8: a settlement announced inside a compaction is delivered after the cut,
   // Even a turn boundary must not flush across the cut.
   await h.buffer.flush('followUp');
   assert.deepEqual(h.sent, [], 'nothing piher says lands inside the span being summarized');
-  assert.deepEqual([...h.buffer.noticePending()].sort(), ['tA', 'tB'], 'both panes stay GC-exempt while held');
 
   await h.gate.after();
   assert.equal(h.sent.length, 1, 'the cut is the boundary: one message afterwards');
@@ -77,7 +76,6 @@ test('E8: a settlement announced inside a compaction is delivered after the cut,
   assert.match(after, /tA/, 'the settlement from before the cut survived it');
   assert.match(after, /tB/, 'and the one announced during it');
   assert.match(after, ROSTER_HEADER, 'the fresh context is told the state, from the records');
-  assert.equal(h.buffer.noticePending().size, 0, 'and both are delivered, so both panes are released');
   assert.equal(h.gate.compacting(), false);
 });
 

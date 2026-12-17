@@ -42,8 +42,8 @@ async function withMaster(
     booted = true;
     await body(pi);
   } finally {
-    // Shut the session down on every path, failures included: a booted piher keeps the subagent GC
-    // ticker (`setInterval` in subagent-gc.ts) and the core watch alive until `session_shutdown`
+    // Shut the session down on every path, failures included: a booted piher keeps its core watch
+    // subscriptions alive until `session_shutdown`
     // disposes the cordis tree, so a body that throws would leave the event loop running and hang
     // the runner instead of reporting the failure.
     if (booted) {

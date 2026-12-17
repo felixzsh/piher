@@ -14,7 +14,7 @@
     },
     "lifecycle": {
       "enum": ["persistent", "one-shot"],
-      "description": "Added by P7. Lifetime of a worker of this role: persistent (default) settles and stays available for send; one-shot pushes its settlement notice and exits, so the pane goes without waiting for the GC TTL. Per role, never per spawn"
+      "description": "Added by P7. Lifetime of a worker of this role: persistent (default) settles and stays available for send until the master closes it; one-shot pushes its settlement notice and exits, and its pane is reclaimed at settlement. Per role, never per spawn"
     },
     "instructions": {
       "type": "string",

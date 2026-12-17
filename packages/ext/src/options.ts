@@ -16,8 +16,6 @@
 /** RuntimePolicy field fed by an integer option (see runtime-policy.ts). */
 export type PolicyField =
   | 'subagentTimeoutMs'
-  | 'gcTickMs'
-  | 'sessionTtlSeconds'
   | 'gitTimeoutMs'
   | 'readinessTimeoutMs'
   | 'commandPickupMs'
@@ -48,8 +46,6 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_READY_TIMEOUT_MS', fallback: '90000', min: 1000, policy: 'readinessTimeoutMs', description: 'how long a spawned worker gets to report ready and take its first message (a dead pane fails fast)' },
   { name: 'PIHER_COMMAND_PICKUP_MS', fallback: '1500', min: 0, policy: 'commandPickupMs', description: 'how long a send waits for the worker to pick its steering command out of the core (0 reports the write alone)' },
   { name: 'PIHER_SPAWN_INTERVAL_MS', fallback: '2000', min: 0, policy: 'spawnIntervalMs', description: 'minimum gap between the starts of two spawns: a burst of delegations is boots one at a time, not six at once (0 disables the spacing)' },
-  { name: 'PIHER_GC_TICK_MS', fallback: '30000', min: 1000, policy: 'gcTickMs', description: 'idle GC sweep cadence (panes)' },
-  { name: 'PIHER_SESSION_TTL_SECONDS', fallback: '600', min: 0, policy: 'sessionTtlSeconds', description: 'session retention after a subagent exits, before GC' },
   { name: 'PIHER_NOTICE_BODY_BUDGET_BYTES', fallback: '4096', min: 0, description: 'report bytes one settlement delivery carries inline; every report over it arrives as a row with a pointer, and one call to action reports reads them all' },
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
   { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },

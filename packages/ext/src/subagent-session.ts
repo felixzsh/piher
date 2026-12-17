@@ -726,8 +726,9 @@ export async function executeSubagentOutput(
     const read = await deps.client.read(entry.gen.paneId);
     rawRead = { text: read.text, complete: read.complete };
   } catch (err) {
-    // The pane is gone: a one-shot's pane is reclaimed at settlement and the GC removes stale ones.
-    // The document is what outlives it, so answer from it and say which channel answered.
+    // The pane is gone (a one-shot's pane is reclaimed at settlement; a person or the core may
+    // close any other). The document is what outlives it, so answer from it and say which channel
+    // answered.
     return outputFromReportDocument({
       entry,
       status,

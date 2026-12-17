@@ -26,25 +26,22 @@ const noticeBuf = (busy: boolean) => {
   return { buf, sent };
 };
 
-test('createNoticeBuffer: idle delivers immediately and drops pane pending', async () => {
+test('createNoticeBuffer: idle delivers immediately', async () => {
   const { buf, sent } = noticeBuf(false);
   await buf.deliverNotice('hello', 'p1');
   assert.deepEqual(sent, [{ content: 'hello', mode: 'followUp' }]);
-  assert.equal(buf.noticePending().size, 0);
 });
 
-test('createNoticeBuffer: busy queues; flush steer collapses and clears GC exemption', async () => {
+test('createNoticeBuffer: busy queues; flush steer collapses into one message', async () => {
   const { buf, sent } = noticeBuf(true);
   await buf.deliverNotice('a', 'p1');
   await buf.deliverNotice('b', 'p2');
   assert.equal(sent.length, 0);
-  assert.deepEqual([...buf.noticePending()], ['p1', 'p2']);
   await buf.flush('steer');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].mode, 'steer');
   assert.match(sent[0].content, /a/);
   assert.match(sent[0].content, /b/);
-  assert.equal(buf.noticePending().size, 0);
 });
 
 test('createNoticeBuffer: a settlement landing during compaction is buffered and flushed after it settles', async () => {
@@ -58,15 +55,13 @@ test('createNoticeBuffer: a settlement landing during compaction is buffered and
   });
   await buf.deliverNotice('wA:p5F finished: report attached', 'wA:p5F');
   assert.equal(sent.length, 0, 'nothing is sent into a compacting session');
-  assert.deepEqual([...buf.noticePending()], ['wA:p5F'], 'the pane stays GC-exempt while its notice is buffered');
   // The continuation run starts and ends; agent_settled flushes the buffer.
   compactionInFlight = false;
   await buf.flush('followUp');
   assert.deepEqual(sent, [{ content: 'wA:p5F finished: report attached', mode: 'followUp' }]);
-  assert.equal(buf.noticePending().size, 0);
 });
 
-test('createNoticeBuffer: a refused send is re-queued, not lost, and keeps its pane exempt', async () => {
+test('createNoticeBuffer: a refused send is re-queued, not lost', async () => {
   // The abort case: pi drops a prompt while it compacts, so the flush must hold the batch back
   // instead of splicing it away — the loss the buffering exists to prevent.
   let refuse = true;
@@ -82,12 +77,10 @@ test('createNoticeBuffer: a refused send is re-queued, not lost, and keeps its p
 
   await buf.deliverNotice('settled wA:p5', 'wA:p5', card);
   assert.deepEqual(sent, []);
-  assert.deepEqual([...buf.noticePending()], ['wA:p5'], 'the pane stays GC-exempt while its notice is undelivered');
 
   refuse = false;
   await buf.flush('followUp');
   assert.deepEqual(sent, [{ content: 'settled wA:p5', mode: 'followUp', card }], 'the retry keeps the card');
-  assert.equal(buf.noticePending().size, 0);
 });
 
 test('createNoticeBuffer: a batch a refused flush put back is delivered by the next flush', async () => {
@@ -102,13 +95,11 @@ test('createNoticeBuffer: a batch a refused flush put back is delivered by the n
   await buf.deliverNotice('b', 'p2');
   await buf.flush('steer');
   assert.deepEqual(seen, [], 'the steer flush during compaction sent nothing');
-  assert.deepEqual([...buf.noticePending()], ['p1', 'p2'], 'both panes stay exempt, nothing was released');
   refuse = false;
   busy = false;
   await buf.flush('followUp');
   assert.equal(seen.length, 1);
   assert.match(seen[0]!, /a[\s\S]*b/);
-  assert.equal(buf.noticePending().size, 0);
 });
 
 test('createNoticeBuffer: delivery is recorded only when pi took the message', async () => {
@@ -142,7 +133,6 @@ test('createNoticeBuffer: a host with no send method records no delivery', async
   let accepted = 0;
   await buf.deliverNotice('nowhere to go', 'p1', null, () => { accepted += 1; });
   assert.equal(accepted, 0, 'nothing reached the master, so nothing is recorded');
-  assert.deepEqual([...buf.noticePending()], ['p1'], 'and the pane stays exempt for the retry');
 });
 
 test('createNoticeBuffer: a flush records its batch as one step, and closes it even when a handler throws', async () => {
@@ -173,7 +163,6 @@ test('createNoticeBuffer: a flush records its batch as one step, and closes it e
   await buf.deliverNotice('c', 'p3', null, () => { accepted.push('c'); });
   assert.equal(opened, 1, 'a single notice needs no group');
   assert.deepEqual(accepted, ['a', 'b', 'c'], 'and it is accepted as before');
-  assert.equal(buf.noticePending().size, 0);
 });
 
 test('planNoticeBatch: empty → null; a lone notice keeps its own text, byte for byte', () => {
@@ -221,7 +210,7 @@ const busyNotices = (sendImpl?: (content: string) => Promise<void>) => {
   return { buf, sent };
 };
 
-test('createNoticeBuffer: a notice buffered while a send is pending keeps its pane exempt from GC', async () => {
+test('createNoticeBuffer: a notice buffered while a send is pending travels in the next flush', async () => {
   const gate = Promise.withResolvers<void>();
   const { buf, sent } = busyNotices(async () => { await gate.promise; });
   for (const [n, pane] of [['a', 'p1'], ['b', 'p2'], ['c', 'p3'], ['d', 'p4']] as const) await buf.deliverNotice(n, pane);
@@ -230,10 +219,10 @@ test('createNoticeBuffer: a notice buffered while a send is pending keeps its pa
   gate.resolve();
   await flushing;
   assert.equal(sent.length, 1);
-  assert.deepEqual([...buf.noticePending()], ['p7'], 'only the flushed batch releases its panes');
+  assert.match(sent[0]!, /a/);
+  assert.doesNotMatch(sent[0]!, /late/, 'the late notice stays out of the message already in flight');
   await buf.flush('followUp');
   assert.equal(sent[1], 'late');
-  assert.equal(buf.noticePending().size, 0);
 });
 
 /* ── index-runtime: process-mode planner ────────────────────────── */

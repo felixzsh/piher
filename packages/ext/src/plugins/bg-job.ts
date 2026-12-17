@@ -53,16 +53,10 @@ import {
   type JobStatus,
 } from '../bg-job-core.ts';
 
-/** Panes a job owns; the index GC must never reclaim a running job's terminal. */
-export interface PaneStateSlot {
-  activePaneIds: () => Set<string>;
-}
-
 export interface BgJobDeps {
   client: CoreClientLike;
   /** This process's own terminal address; null outside a herdr-core terminal. */
   env: CoreEnv | null;
-  state: PaneStateSlot;
 }
 
 /** Jobs allowed at once in one session: a runaway loop of jobs is worse than a refused start. */
@@ -113,7 +107,7 @@ async function logSize(path: string): Promise<number | null> {
 
 export default function bgJobPlugin(ctx: Context): void {
   const surface = cordisGet(ctx, 'piher.surface');
-  const { client, env, state } = cordisGet(ctx, 'piher.bg-job-deps');
+  const { client, env } = cordisGet(ctx, 'piher.bg-job-deps');
   const pi = surface.raw as {
     sendMessage?: (
       message: { customType: string; content: string; display?: boolean; details?: unknown },
@@ -131,10 +125,6 @@ export default function bgJobPlugin(ctx: Context): void {
   const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
 
   const logDir = optionValue('PIHER_JOBS_DIR') ?? join(tmpdir(), 'piher-jobs');
-
-  state.activePaneIds = () => new Set(
-    [...jobs.values()].filter((job) => job.status === 'running').map((job) => job.paneId),
-  );
 
   const fail = (msg: string): never => toolError(msg);
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));

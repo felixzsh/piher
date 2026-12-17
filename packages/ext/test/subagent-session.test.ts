@@ -655,9 +655,9 @@ async function withGonePane(
 }
 
 test('output action: a reclaimed pane answers from its report document and says so', async () => {
-  // A one-shot's pane is reclaimed the moment its settlement is handed over (S54), and the GC
-  // removes stale ones. The report document outlives both; without this fallback, a master that lost
-  // the notice had no tool path to the text at all.
+  // A one-shot's pane is reclaimed the moment its settlement is handed over (S54), and a person or
+  // the core may close any other pane. The report document outlives both; without this fallback, a
+  // master that lost the notice had no tool path to the text at all.
   await withGonePane(async (pi) => {
     const res = await runSubagent(pi, { action: 'output', agentId: 'pworker' });
     const text = res.content[0]!.text;

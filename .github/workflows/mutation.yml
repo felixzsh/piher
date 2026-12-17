@@ -21,7 +21,7 @@ jobs:
         include:
           - shard: core
             # small pure cores, paired so each shard stays a few minutes
-            files: packages/ext/src/tool-gate.ts,packages/ext/src/lock-core.ts,packages/ext/src/gc-core.ts,packages/ext/src/config-catalog-core.ts
+            files: packages/ext/src/tool-gate.ts,packages/ext/src/lock-core.ts,packages/ext/src/config-catalog-core.ts
           - shard: delegation
             files: packages/ext/src/delegation-core.ts,packages/ext/src/ledger.ts,packages/ext/src/subagent-core.ts,packages/ext/src/subagent-session.ts
           - shard: surface

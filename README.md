@@ -97,7 +97,8 @@ A role's `lifecycle` decides how long its worker lives — `one-shot` reports on
 `persistent` (the default) stays until the master closes it — and the spawn acknowledgement says
 which one was launched. A role that declares `lifecycle: "one-shot"` is reclaimed once its verdict is consumed,
 and leaves `list` with it: a one-shot is spent when its result arrives. `close` is the same decision
-for a persistent worker — after it, the worker is gone from `list` and cannot be resumed.
+for a persistent worker — after it, the worker, its pane and its process are gone, it leaves `list`
+and cannot be resumed. Persistent workers are the master's to close when their work is done.
 
 ### `bg_job`
 
@@ -288,8 +289,6 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_SUBAGENT_TIMEOUT_MS` | `300000` | Silence budget: how long a worker may say nothing before the master is told it never reported |
 | `PIHER_READY_TIMEOUT_MS` | `90000` | How long a spawned pane gets to report ready and take its first message (a dead pane fails fast) |
 | `PIHER_COMMAND_PICKUP_MS` | `1500` | Read-back budget of a steering command (`0`: no wait) |
-| `PIHER_GC_TICK_MS` | `30000` | Idle GC sweep cadence |
-| `PIHER_SESSION_TTL_SECONDS` | `600` | Session retention after a worker exits, before GC |
 | `PIHER_NOTICE_BODY_BUDGET_BYTES` | `4096` | Report text one settlement delivery carries inline; over it the notice is a row with a pointer |
 | `PIHER_GIT_TIMEOUT_MS` | `10000` | git command timeout (worktree creation, status probes) |
 | `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
@@ -324,9 +323,10 @@ extension that owns `subagent` (for example `@tintinweb/pi-subagents`, `@minhduy
 
 - **The session transcript is the source of truth**: delegations and role switches replay
   from session branches, so a restart or a branch switch stays correct.
-- **Event-driven, never poll**: core's `events.subscribe` drives state. The two timers that remain —
-  the silence budget and the pane GC sweep — produce a notice or a sweep, never a verdict about
-  whether a worker finished.
+- **Event-driven, never poll**: core's `events.subscribe` drives state. The one timer that remains,
+  the silence budget, produces a notice, never a verdict about whether a worker finished. A task's
+  pane lives until its master closes it (a one-shot reclaims itself at settlement); there is no
+  automatic sweep killing live workers.
 - **Zero app-side mod**: piher writes terminals and labels through core; the app decides how they look.
 - **PTY input belongs to humans**: machine-to-machine messages travel as core documents; core's
   parent notes are off for worker terminals.

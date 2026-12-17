@@ -325,7 +325,7 @@ suite fails at four minutes naming the file (measured: `EXIT=124`, 239.9 s), and
 instructions, the repo's `AGENTS.md` and the worker template — any command that may take a while goes to
 `bg_job`, and a test that takes long is unacceptable except for a full suite, an e2e or a complete
 integration pass. Unproven: no live master run of C1 (the steer sequence is a scripted harness), no real
-core behind the replay batch, a buffered multi-pane replay does not mark its panes GC-exempt, and
+core behind the replay batch, a buffered multi-pane replay is not run against a real core, and
 `reports` against a real `docGet` is still untested. Still open from the review: the six minor findings.
 L18. **Capacity, measured (the number the external review asked for)**: no code change, parent-level
 measurement. Live `pi` worker processes on this machine: **median 212 MB RSS, mean 210 MB, max 228 MB**.

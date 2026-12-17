@@ -141,7 +141,7 @@ export class NodeGitAdapter implements GitAdapter {
 
 export const defaultGitAdapter = new NodeGitAdapter();
 
-/* ── git I/O used by spawn and GC ── */
+/* ── git I/O used by spawn ── */
 
 const WORKTREES_CACHE_MS = 5000;
 
@@ -981,7 +981,7 @@ export function createSpawnAction(h: SpawnActionHost) {
     let roleThinking: string | null = null;
     /** S9: the sessions that delegate this task, root first (see `childDelegation`). */
     let chainSessions: string[] | null = null;
-    /** S54: one-shot lifetimes get their pane reclaimed at settlement instead of at the GC TTL. */
+    /** S54: one-shot lifetimes get their pane reclaimed at settlement; persistent ones live until close. */
     let roleLifecycle: Lifecycle = 'persistent';
     /** S15/S18: whether the child's role may delegate. Nothing below it is verified yet, so its row
      *  starts `unaccounted` and only its own settlement replaces that with numbers — a child killed

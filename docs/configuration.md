@@ -54,7 +54,7 @@ of the three.
 | Bound how deep the chain may go | `env` | `PIHER_MAX_LEVEL`: `0` for no ceiling, `n ≥ 1` for that level (the root is level 1), unset to derive it from the chain the caller's declaration names (none when a role on it declares `delegate: {}`) | new pi processes, then the whole tree they spawn |
 | Make a role clean itself up | `roles` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep a role out of the model-facing list | `roles` | `modelInvocable: false` (still launchable by name) | immediately |
-| Change a timeout, window or GC cadence | `env` | Export the `PIHER_*` variable | new pi processes |
+| Change a timeout or window | `env` | Export the `PIHER_*` variable | new pi processes |
 | Choose where job logs are written | `env` | `PIHER_JOBS_DIR` (default: system temp `piher-jobs`) | new pi processes |
 | Make a write conflict block instead of warn | `env` | `PIHER_WRITE_LOCK=1` | new pi processes |
 | Change pi's own compaction | — | pi's `/settings`; piher neither reads nor proxies it | new session |

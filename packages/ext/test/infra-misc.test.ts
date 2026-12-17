@@ -160,8 +160,7 @@ test("createPlatformPaths: sessions live under pi's own agent dir, not XDG", { s
 /* ── OPTION_SPECS registry + RuntimePolicy ──────────────────────────────── */
 
 const POLICY_FIELDS: ReadonlyArray<keyof RuntimePolicy> = [
-  'subagentTimeoutMs', 'gcTickMs',
-  'sessionTtlSeconds', 'gitTimeoutMs', 'readinessTimeoutMs', 'commandPickupMs', 'spawnIntervalMs',
+  'subagentTimeoutMs', 'gitTimeoutMs', 'readinessTimeoutMs', 'commandPickupMs', 'spawnIntervalMs',
 ];
 
 const OPTION_NAMES = OPTION_SPECS.map((o) => o.name);
@@ -186,9 +185,9 @@ test('optionValue: a set value is read, an empty string counts as unset', () => 
 });
 
 test('optionRows/formatOptionRows: env / default provenance', () => {
-  const set = optionRows({ PIHER_SESSION_TTL_SECONDS: '0' }).find((r) => r.name === 'PIHER_SESSION_TTL_SECONDS');
-  assert.equal(set?.value, '0'); assert.equal(set?.source, 'env');
-  const unset = optionRows({}).find((r) => r.name === 'PIHER_SESSION_TTL_SECONDS');
+  const set = optionRows({ PIHER_READY_TIMEOUT_MS: '5000' }).find((r) => r.name === 'PIHER_READY_TIMEOUT_MS');
+  assert.equal(set?.value, '5000'); assert.equal(set?.source, 'env');
+  const unset = optionRows({}).find((r) => r.name === 'PIHER_READY_TIMEOUT_MS');
   assert.equal(unset?.source, 'default'); assert.equal(formatOptionRows({}).length, OPTION_SPECS.length);
   assert.match(formatOptionRows({})[0]!, /^\s+PIHER_[A-Z_]+ = .+\(default\)/);
 });

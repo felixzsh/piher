@@ -249,11 +249,14 @@ const reportDoc = (
   taskId, turn: 1, stopReason: 'stop', session: null, text, at: 13_000, ...over,
 });
 
-/** Seed this pane's report document and end the watch on the next park, the way a settled worker's
- *  pane does once the master has read its report. */
+/** Seed this pane's report document and end the watch on the next park after the master accepted
+ *  the settlement, the way closing the row does. */
 function docSettle(f: ReturnType<typeof fixture>, paneId: string, value: Record<string, unknown>): void {
   f.seedDoc(`piher.rep.${paneId}`, value);
-  f.onPark(() => { f.waitState('exited'); return false; });
+  f.onPark(() => {
+    if (f.entry!.gen.consumedAt !== null) f.entry!.closedAt = f.virtual.now;
+    return false;
+  });
 }
 
 test('pollLoop: an already-consumed row stops the loop without side effects', async () => {
@@ -443,7 +446,7 @@ test('pollLoop: two settlements that say the same words are both delivered', asy
   const events = [
     () => { f.seedDoc('piher.rep.p-same-words', reportDoc('task-1', 'done')); return true; },
     () => { f.seedDoc('piher.rep.p-same-words', reportDoc('task-1', 'done', { at: 19_000 })); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -459,7 +462,7 @@ test('pollLoop: a second settle under the same request id is announced, not swal
   const events = [
     () => { f.seedDoc('piher.rep.p-same-request', reportDoc('task-1', 'the first settle')); return true; },
     () => { f.seedDoc('piher.rep.p-same-request', reportDoc('task-1', 'a later, unrequested settle', { at: 21_000 })); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -671,10 +674,10 @@ test('E11: a killed pane is one pane-gone fact carrying the core\'s reason and t
   assert.equal(f.cards[0]?.outcome, 'failed', 'a worker that never settled is not a success card');
 });
 
-test('E11: a settle and then a reap deliver the settle only, once', async () => {
-  // The worker wrote its report and settled; its pane is reaped afterwards. Two facts about one
-  // ending would make the master act twice on work it already has.
-  const f = fixture(makeEntry('p-settle-reap'));
+test('E11: a one-shot settle and then its pane ending deliver the settle only, once', async () => {
+  // The worker wrote its report and settled; a spent one-shot leaves the watch at its settlement,
+  // so its pane ending adds no second fact about the same ending.
+  const f = fixture(makeEntry('p-settle-reap', { lifecycle: 'one-shot' }));
   f.setEnding({ reason: 'killed', exitCode: 0 });
   docSettle(f, 'p-settle-reap', reportDoc('task-1', 'the report, written before the pane went'));
   await start(f);
@@ -682,6 +685,25 @@ test('E11: a settle and then a reap deliver the settle only, once', async () => 
   assert.ok(f.notices[0]!.includes('the report, written before the pane went'));
   assert.doesNotMatch(f.notices[0]!, /stopped before settling/);
   assert.deepEqual(f.host.ledger.events().map((e) => e.kind), ['settled'], 'and no pane-gone behind it');
+});
+
+test('pollLoop: a persistent worker whose pane dies after its settlement is announced once', async () => {
+  // A kill takes a settled persistent worker's pane later: the master may still believe it alive,
+  // so the death is its own fact and wakes it. The accepted settlement is kept.
+  const f = fixture(makeEntry('p-after'));
+  f.seedDoc('piher.rep.p-after', reportDoc('task-1', 'the report'));
+  f.onPark(() => { f.waitState('exited'); return false; });
+  await start(f);
+  assert.equal(f.notices.length, 2, `settlement then death: ${JSON.stringify(f.notices)}`);
+  assert.ok(f.notices[0]!.includes('the report'), 'the report is still delivered first');
+  assert.match(f.notices[1]!, /had already settled and its pane is now gone/);
+  assert.match(f.notices[1]!, /action "send" or "resume" starts it again/);
+  assert.deepEqual(f.host.ledger.events().map((e) => e.kind), ['settled', 'pane-gone']);
+  assert.equal(f.entry!.gen.consumedAt, 13_000, 'the settlement time is not overwritten by the death');
+  assert.equal(f.entry!.gen.outcome, 'settled', 'a death after settling does not rewrite the outcome');
+  assert.equal(f.writes.length, 1, 'no record write for the death fact');
+  assert.equal(f.cards[1]?.outcome, 'failed');
+  assert.equal(f.noticeRows[1]?.outcome, 'closed');
 });
 
 test('E11: a refused pane-gone notice is retried as the same fact, not a second one', async () => {
@@ -767,7 +789,7 @@ test('pollLoop: a turn that ran with no report document is its own diagnosis, no
   assert.match(f.notices[0]!, /NOT the task's result/);
   assert.doesNotMatch(f.notices[0]!, /has shown no progress|left no closing message/);
   assert.equal(f.cards[0]?.outcome, 'failed');
-  assert.ok(f.entry!.gen.consumedAt !== null, 'the row is consumed, so the sweeps can reclaim it');
+  assert.ok(f.entry!.gen.consumedAt !== null, 'the row is consumed, so it is no longer actionable');
 });
 
 test('pollLoop: a report written after the budget ended the row is still delivered', async () => {
@@ -777,7 +799,7 @@ test('pollLoop: a report written after the budget ended the row is still deliver
   const events = [
     () => { f.virtual.now += 15_000; return true; }, // the budget fires: silence, no document yet
     () => { f.seedDoc('piher.rep.p-late-doc', reportDoc('task-1', 'the report that came late')); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -818,7 +840,7 @@ test('startPoller: a follow_up refreshes the tracked request while the loop is r
       f.seedDoc('piher.rep.p-refresh', reportDoc('task-1', 'the follow-up answer'));
       return false;
     }
-    f.waitState('exited');
+    f.entry!.closedAt = f.virtual.now;
     return false;
   });
   const poller = createPoller(f.host);
@@ -841,7 +863,7 @@ test('startPoller: a second call for an active pane does not start a second loop
       f.seedDoc('piher.rep.p-dup', reportDoc('task-1', 'done'));
       return false;
     }
-    f.waitState('exited');
+    f.entry!.closedAt = f.virtual.now;
     return false;
   });
   const poller = createPoller(f.host);
@@ -859,7 +881,7 @@ test('startPoller: the request boundary keeps a slack, so an answer in the same 
   // A document written 2s before the injected request belongs to it: a revived pane answers on the
   // boundary itself, and the slack is what keeps that answer from reading as stale.
   f.seedDoc('piher.rep.p-slack', reportDoc('task-1', 'answered on the boundary', { at: 9_000 }));
-  f.onPark(() => { f.waitState('exited'); return false; });
+  f.onPark(() => { f.entry!.closedAt = f.virtual.now; return false; });
   await start(f, 10_000);
   assert.ok(f.entry!.gen.consumedAt !== null);
   assert.ok(f.notices[0]!.includes('answered on the boundary'));
@@ -903,7 +925,7 @@ test('pollLoop: the report document settles on the turn event, with no transcrip
   const f = docFixture();
   const events = [
     () => { f.seed(3); return true; }, // the core's turn event lands with the document write
-    () => { f.waitState('exited'); return true; }, // the watch ends with the pane
+    () => { f.entry!.closedAt = f.virtual.now; return true; }, // the master closes the settled row
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -927,7 +949,7 @@ test('pollLoop: a second turn for the same document value delivers nothing twice
   };
   const firstEvents = [
     () => { f.seed(3); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (firstEvents.shift() ?? (() => false))());
   await begin();
@@ -936,10 +958,11 @@ test('pollLoop: a second turn for the same document value delivers nothing twice
   // A follow_up re-arms the row, and the core replays the turn event with the same document value
   // (the worker wrote nothing new). The settlement must not go out again.
   f.entry!.gen.consumedAt = null;
+  f.entry!.closedAt = null;
   f.waitState('idle');
   const secondEvents = [
     () => true,
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (secondEvents.shift() ?? (() => false))());
   await begin();
@@ -995,7 +1018,7 @@ test('pollLoop: a document written after the row was consumed still reaches the 
     () => { f.seed(1, { text: 'REPORT: first settle' }); return true; },
     // The worker settles again on its own: a new document, no request behind it.
     () => { f.seed(2, { text: 'REPORT: second settle', at: DOC_STARTED_MS + 5_000 }); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -1008,7 +1031,7 @@ test('pollLoop: a document with no text states the reason, never the stop word',
   const f = docFixture();
   const events = [
     () => { f.seed(2, { text: null, stopReason: 'the survey tool call was refused by the role' }); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -1085,7 +1108,7 @@ test('pollLoop: the next settle after a pipe delivery is delivered again', async
   f.seed(1, { text: 'REPORT: already delivered by the pipe', at: DOC_STARTED_MS });
   const events = [
     () => { f.seed(2, { text: 'REPORT: the follow-up answer', at: DOC_STARTED_MS + 5_000 }); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -1104,7 +1127,7 @@ test('pollLoop: a settlement the pipe consumed mid-watch still has a reader for 
     // The pipe consumes the row in the middle of the armed watch, exactly as consumeReply does.
     () => { f.entry!.gen.consumedAt = DOC_STARTED_MS + 1_000; return true; },
     () => { f.seed(2, { text: 'REPORT: the person typed something', at: DOC_STARTED_MS + 9_000 }); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);
@@ -1120,7 +1143,7 @@ test('pollLoop: two settles sharing a core turn value are both delivered', async
   const events = [
     () => { f.seed(3, { text: 'REPORT: first settle', at: DOC_STARTED_MS }); return true; },
     () => { f.seed(3, { text: 'REPORT: second settle, same turn', at: DOC_STARTED_MS + 7_000 }); return true; },
-    () => { f.waitState('exited'); return true; },
+    () => { f.entry!.closedAt = f.virtual.now; return true; },
   ];
   f.onPark(async () => (events.shift() ?? (() => false))());
   await start(f);

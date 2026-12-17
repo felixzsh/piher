@@ -37,7 +37,7 @@ None open. Each was answered by the user before P1 and became a requirement in t
 | Phase | Outcome (one line) | Acceptance (can fail) | blocked_by |
 | --- | --- | --- | --- |
 | P1 | `TaskRow` + a shared atomic document store: spawn, settle and close write a task record and the session view, and a reload restores from them instead of the branch snapshot | a plugin test spawns two workers, delivers a `reload` `session_start` over an empty branch, and lists both; both refs close; the view references two ids and each record file holds its row; no `piher.subs` entry is appended | none |
-| P2 | liveness is an observation: `status` leaves the durable shape, the GC stops writing rows, the zombie sweep and the bounded tail are deleted, and the user-facing texts describe the three predicates | documents written by the suite contain no status field; a worker whose pane is gone is listed as actionable and `send` revives it; a row older than eleven settlements survives a reload and closes | P1 |
+| P2 | liveness is an observation: `status` leaves the durable shape, no automatic sweep writes rows, the zombie sweep and the bounded tail are deleted, and the user-facing texts describe the three predicates | documents written by the suite contain no status field; a worker whose pane is gone is listed as actionable and `send` revives it; a row older than eleven settlements survives a reload and closes | P1 |
 | P3 | ownership: records carry their session, `list` shows another session's live task marked, and a dead foreign task disappears | two mounts sharing one repository directory and different session files: B lists A's live worker as foreign, B stops listing it once its pane is gone, and B's `close` makes A's next `list` drop it | P2 |
 | P4 | `/piher-tree` is gone with its overlay, projection and port method; the widget hint names `subagent list` | the composed root registers no `piher-tree` command, no module imports the overlay, and the widget still renders one row per running worker | P2 |
 | P5 | the ledger and the temporary trace are deleted, and the docs describe the single model | spawning and closing a task creates exactly the two documents (asserted by a test); the trace module and its tests are gone; the doc-anchors test passes with no stale anchor, and the final `rg` sweep is empty | P3, P4 |
@@ -85,11 +85,9 @@ revive (S3/S10), and S25 unproven at the plugin seam.
 P2 done: `04d8159` (range `8ffd6c0..04d8159`), Risk: item 2 (decision logic re-derived), `npm test` 461/461
 green (~8.5 s, run by the parent on that commit), Route: delegated. `TaskEntry.status` and `TaskStatus` are
 gone: every surface derives from `isClosed`/`isSpent`/`isActionable` plus a plugin-owned observation cache
-that feeds only the printed state text (S11/S26), and every action probes core itself. The GC keeps
-reclaiming panes, tabs and spaces from the watch snapshot, writes no document and ends no task; the zombie
-sweep and `releaseRow` are deleted. `list` prints the contract's four state texts and line shape.
-Correction round: `shouldClosePane` no longer blesses a close of an unlisted terminal, and the three
-closed-task answers now say close is final instead of promising `resume`.
+that feeds only the printed state text (S11/S26), and every action probes core itself. The zombie
+sweep and `releaseRow` are deleted; a task's pane lives until its master closes it or a one-shot
+reclaims itself at settlement. `list` prints the contract's four state texts and line shape.
 
 P3 done: `97a599e` (range `84985f3..97a599e`), Risk: item 3 (S24 cross-session read), `npm test` 462/462
 green (~7 s, run by the parent on that commit), Route: delegated. Plan correction: P3's one-line outcome says

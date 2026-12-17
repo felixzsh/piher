@@ -18,7 +18,6 @@ async function mount(client: Parameters<typeof fakeCore>[0], pi: FakePi = fakePi
   cordisProvide(root, 'piher.bg-job-deps', {
     client: fakeCore(client),
     env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
-    state: { activePaneIds: () => new Set<string>() },
   });
   await root.plugin(bgJobPlugin);
   return { pi, root };

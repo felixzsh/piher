@@ -240,7 +240,6 @@ export interface NoticeBuffer {
     row?: NoticeRow,
     wake?: NoticeWakeInfo,
   ): Promise<void>;
-  noticePending(): ReadonlySet<string>;
   flush(mode: NoticeSendMode): Promise<void>;
   /** E8: hold everything, including a flush, until the compaction's cut is done. A settlement that
    *  arrives in the window is RAM for a moment and a ledger fact forever; it is delivered after the
@@ -313,10 +312,6 @@ export function createNoticeBuffer(opts: {
     return ` ${head} Stored without waking you; it rides your next turn.`;
   };
   const pending: PendingNotice[] = [];
-  const pendingPaneIds = new Set<string>();
-  /** Panes whose report body is still owed: GC must not reap them before the body is delivered, or
-   *  the debt could never be paid. Rebuilt from the ledger's owed list on every delivery. */
-  const owedPaneIds = new Set<string>();
   /** Ask for the debt, then mark what this delivery settled. A missing reader (a test without a
    *  ledger) simply means nothing is owed. */
   const readOwed = async (): Promise<readonly OwedBody[]> => {
@@ -330,13 +325,6 @@ export function createNoticeBuffer(opts: {
   /** What the last delivery said about the report text it could not carry. A delivery that would say
    *  the same thing again adds no line, so a delivery that only repeats the last one stays quiet. */
   let said: WithholdingState | null = null;
-  const trackOwed = (owed: readonly OwedBody[], plan: NoticeBatchPlan | null): void => {
-    owedPaneIds.clear();
-    const through = plan?.bodiesThrough;
-    for (const body of owed) if (through === undefined || body.seq > through) owedPaneIds.add(body.id);
-    // A body this delivery withheld is owed from now on, whether or not the ledger already says so.
-    for (const id of plan?.withheld ?? []) owedPaneIds.add(id);
-  };
   const settleBodies = (plan: NoticeBatchPlan | null): void => {
     if (plan?.bodiesThrough === undefined) return;
     try {
@@ -371,7 +359,6 @@ export function createNoticeBuffer(opts: {
         ...(row ? { row } : {}),
         ...(wake ? { wake } : {}),
       };
-      if (content !== '' && paneId !== undefined) pendingPaneIds.add(paneId);
       if (paused || opts.isBusy()) {
         pending.push(notice);
         return;
@@ -388,8 +375,8 @@ export function createNoticeBuffer(opts: {
       try {
         accepted = await opts.send(text, 'followUp', keepsCard, verdict.wake);
       } catch (err) {
-        // pi drops prompts while the agent is mid-turn; holding the notice keeps it (and keeps its
-        // pane GC-exempt) until a flush can deliver it, instead of losing the settlement here.
+        // pi drops prompts while the agent is mid-turn; holding the notice keeps it until a flush
+        // can deliver it, instead of losing the settlement here.
         requeue([notice]);
         return;
       }
@@ -398,19 +385,10 @@ export function createNoticeBuffer(opts: {
         requeue([notice]);
         return;
       }
-      if (content !== '' && paneId !== undefined) pendingPaneIds.delete(paneId);
       acceptAll([notice]);
       settleBodies(plan);
-      trackOwed(owed, plan);
       // Only a delivery pi took may be remembered: a notice still in RAM has said nothing yet.
       if (plan) said = plan.withholding;
-    },
-    noticePending: () => {
-      // A pane whose body is owed must stay GC-exempt: reaping it would lose the report the next
-      // delivery has promised.
-      const all = new Set(pendingPaneIds);
-      for (const id of owedPaneIds) all.add(id);
-      return all;
     },
     pause() {
       paused = true;
@@ -459,11 +437,6 @@ export function createNoticeBuffer(opts: {
           return;
         }
       }
-      // Release only this batch's panes, and only once it is delivered: a notice buffered during the
-      // send await, or a batch a refused send put back, is still undelivered and its pane must stay.
-      for (const { paneId } of flushed) {
-        if (paneId !== undefined && !pending.some((n) => n.paneId === paneId)) pendingPaneIds.delete(paneId);
-      }
       // One collapsed message carries every notice in the batch: pi accepted them together, so they
       // are recorded together — one cursor step for the batch, not one per handler. An empty batch
       // carried nothing, so nobody's delivery is recorded.
@@ -474,14 +447,11 @@ export function createNoticeBuffer(opts: {
           // Both cursors move inside the same step, and only for what pi took: a crash between them
           // would otherwise re-deliver a row whose body was already paid for (or the reverse).
           settleBodies(plan);
-          trackOwed(owed, plan);
         } finally {
           batch?.end();
         }
         said = plan.withholding;
-      } else {
-        // Nothing was sent, so every body that was owed is still owed.
-        trackOwed(owed, null);
-      }    },
+      }
+    },
   };
 }

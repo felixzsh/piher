@@ -6,8 +6,6 @@ import { OPTION_SPECS, optionValue, type PolicyField } from './options.ts';
 
 export interface RuntimePolicy {
   readonly subagentTimeoutMs: number
-  readonly gcTickMs: number
-  readonly sessionTtlSeconds: number
   readonly gitTimeoutMs: number
   /** How long a spawn waits for the worker's agent to report ready (spec S14) */
   readonly readinessTimeoutMs: number

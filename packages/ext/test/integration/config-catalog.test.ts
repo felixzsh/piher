@@ -58,19 +58,19 @@ test('drift guards: the catalog mirrors the planes and every runtime env read is
 /* ── pure catalog ───────────────────────────────────────────────────────── */
 
 test('resolveEnvKnobs and checkEnvKnobs only touch registered option keys', () => {
-  const env = { PIHER_GC_TICK_MS: '5000', PIHER_SESSION_TTL_SECONDS: '0', PIHER_GIT_TIMEOUT_MS: 'nope', SECRET_TOKEN: 'x' };
+  const env = { PIHER_READY_TIMEOUT_MS: '5000', PIHER_SUBAGENT_TIMEOUT_MS: '9000', PIHER_GIT_TIMEOUT_MS: 'nope', SECRET_TOKEN: 'x' };
   const resolved = resolveEnvKnobs(env);
   assert.equal(resolved.length, OPTION_SPECS.length);
-  const idle = resolved.find((r) => r.knob.key === 'PIHER_SESSION_TTL_SECONDS')!;
-  assert.equal(idle.value, '0'); assert.equal(idle.source, 'env');
-  assert.equal(resolved.find((r) => r.knob.key === 'PIHER_GC_TICK_MS')!.source, 'env');
+  const ready = resolved.find((r) => r.knob.key === 'PIHER_READY_TIMEOUT_MS')!;
+  assert.equal(ready.value, '5000'); assert.equal(ready.source, 'env');
+  assert.equal(resolved.find((r) => r.knob.key === 'PIHER_SUBAGENT_TIMEOUT_MS')!.source, 'env');
   assert.equal(resolved.some((r) => r.knob.key === 'SECRET_TOKEN'), false, 'unknown env keys are never reported');
 });
 
 test('checkEnvKnobs flags only unparsable/out-of-range registered values', () => {
-  const issues = checkEnvKnobs({ PIHER_GC_TICK_MS: '30000', PIHER_SESSION_TTL_SECONDS: 'nope', PIHER_GIT_TIMEOUT_MS: '0' });
-  assert.equal(issues.length, 2, issues.join(' | ')); assert.ok(issues.some((i) => i.includes('PIHER_SESSION_TTL_SECONDS')));
-  assert.ok(issues.some((i) => i.includes('PIHER_GIT_TIMEOUT_MS'))); assert.deepEqual(checkEnvKnobs({ PIHER_GC_TICK_MS: '30000' }), []);
+  const issues = checkEnvKnobs({ PIHER_READY_TIMEOUT_MS: '30000', PIHER_SUBAGENT_TIMEOUT_MS: 'nope', PIHER_GIT_TIMEOUT_MS: '0' });
+  assert.equal(issues.length, 2, issues.join(' | ')); assert.ok(issues.some((i) => i.includes('PIHER_SUBAGENT_TIMEOUT_MS')));
+  assert.ok(issues.some((i) => i.includes('PIHER_GIT_TIMEOUT_MS'))); assert.deepEqual(checkEnvKnobs({ PIHER_READY_TIMEOUT_MS: '30000' }), []);
 });
 
 test('checkEnvKnobs names a level ceiling nobody can parse, instead of reading it as “no ceiling” (S6)', () => {
@@ -97,10 +97,15 @@ test('checkEnvKnobs names a level ceiling nobody can parse, instead of reading i
 test('checkEnvKnobs names a removed knob instead of leaving it a silent no-op', () => {
   // A knob this build no longer reads is the one setting the runtime cannot report on: the value is
   // simply ignored, so the check names it rather than letting the export be believed.
-  const issues = checkEnvKnobs({ PIHER_SETTLE_WINDOW_MS: '4000', PIHER_POLL_INTERVAL_MS: '5000', PIHER_GC_TICK_MS: '5000' });
-  assert.equal(issues.length, 2, issues.join(' | '));
+  const issues = checkEnvKnobs({
+    PIHER_SETTLE_WINDOW_MS: '4000', PIHER_POLL_INTERVAL_MS: '5000',
+    PIHER_SESSION_TTL_SECONDS: '600', PIHER_GC_TICK_MS: '30000',
+  });
+  assert.equal(issues.length, 4, issues.join(' | '));
   assert.match(issues.join(' | '), /PIHER_SETTLE_WINDOW_MS="4000" is set but no code reads it/);
   assert.match(issues.join(' | '), /PIHER_POLL_INTERVAL_MS/);
+  assert.match(issues.join(' | '), /PIHER_SESSION_TTL_SECONDS/);
+  assert.match(issues.join(' | '), /PIHER_GC_TICK_MS/);
   // `PIHER_PIPE_TRACE` traced the pipe request path, which P5 deleted: it is a removed knob now.
   assert.match(checkEnvKnobs({ PIHER_PIPE_TRACE: '1' }).join(' | '), /PIHER_PIPE_TRACE="1" is set but no code reads it/);
   // The spawn contracts are read by the code and are not knobs: they are never "removed".
@@ -121,7 +126,7 @@ test('checkEnvKnobs: a knob the code reads is never reported as removed', () => 
 test('secret-shaped keys are redacted and never rendered verbatim', () => {
   // Deliberately narrower than a bare `token` match, so a key that merely carries token-shaped
   // vocabulary is still shown verbatim.
-  assert.equal(redactValue('PIHER_GC_TICK_MS', 8000), '8000'); assert.equal(redactValue('PIHER_READY_TIMEOUT_MS', '/tmp/x'), '/tmp/x');
+  assert.equal(redactValue('PIHER_READY_TIMEOUT_MS', 8000), '8000'); assert.equal(redactValue('PIHER_SUBAGENT_TIMEOUT_MS', '/tmp/x'), '/tmp/x');
   assert.equal(redactValue('PIHER_API_KEY', 'sk-live-123'), '***'); assert.equal(formatValue(undefined), '(unset)');
 
   const entries = [{ knob: { plane: 'env' as const, key: 'PIHER_API_KEY', kind: 'string' as const, impact: 'api key' }, value: '***', source: 'env' as const }];
@@ -130,12 +135,12 @@ test('secret-shaped keys are redacted and never rendered verbatim', () => {
 });
 
 test('renderers cover the two planes and stay compact', () => {
-  const resolved = resolveEnvKnobs({ PIHER_GC_TICK_MS: '5000' });
+  const resolved = resolveEnvKnobs({ PIHER_READY_TIMEOUT_MS: '5000' });
   const index = renderIndex({ env: resolved, roleSummary: '2 role(s)' });
   assert.match(index[0]!, /2 planes/); assert.ok(index.length <= 6, 'index stays a short summary');
   assert.ok(index.some((l) => l.includes('1 set (env 1)')));
 
-  assert.ok(renderPlane(resolved).some((l) => l.includes('PIHER_GC_TICK_MS = 5000  [env]'))); assert.deepEqual(renderPlane([]), []);
+  assert.ok(renderPlane(resolved).some((l) => l.includes('PIHER_READY_TIMEOUT_MS = 5000  [env]'))); assert.deepEqual(renderPlane([]), []);
   assert.equal(summarizePlane([]), 'all defaults'); assert.equal(summarizePlane([{ knob: CONFIG_KNOBS[0]!, value: 'true', source: 'env' }]), '1 set (env 1)');
 
   const check = renderCheck([{ plane: 'env', ok: false, issues: ['bad value'] }, { plane: 'roles', ok: true, issues: [] }]);
@@ -173,9 +178,9 @@ function makeFixture(cleanup: CleanupContext, opts: { brokenRole?: boolean; rese
 
 test('collectConfigSnapshot: reports effective env values, sources and per-plane checks', withCleanup((cleanup) => {
   const fx = makeFixture(cleanup);
-  const snapshot = collectConfigSnapshot({ ...fx.deps, env: { PIHER_GC_TICK_MS: '5000' } });
+  const snapshot = collectConfigSnapshot({ ...fx.deps, env: { PIHER_READY_TIMEOUT_MS: '5000' } });
 
-  assert.equal(knobValue(snapshot, 'env', 'PIHER_GC_TICK_MS'), '5000 [env]');
+  assert.equal(knobValue(snapshot, 'env', 'PIHER_READY_TIMEOUT_MS'), '5000 [env]');
   assert.equal(knobValue(snapshot, 'env', 'PIHER_SUBAGENT_TIMEOUT_MS'), '300000 [default]');
   for (const plane of ['roles', 'env'] as const) assert.equal(planeReport(snapshot, plane).ok, true, planeReport(snapshot, plane).issues.join(' | '));
   assert.equal(snapshot.roleSummary, '3 role(s): workspace 1 / user 0 / builtin 2');
@@ -184,7 +189,7 @@ test('collectConfigSnapshot: reports effective env values, sources and per-plane
   const roleLines = renderGuide(snapshot, 'roles');
   assert.ok(roleLines.some((l) => l.includes(fx.paths.rolesDir) && l.includes('present')), 'the plane names its source file');
   assert.ok(roleLines.some((l) => l.includes('per-file plane')));
-  assert.ok(renderGuide(snapshot, 'env').some((l) => l.includes('PIHER_GC_TICK_MS')));
+  assert.ok(renderGuide(snapshot, 'env').some((l) => l.includes('PIHER_READY_TIMEOUT_MS')));
   assert.ok(renderGuide(snapshot, 'check').some((l) => l.includes('all planes look consistent')));
 
   const report = guideReportMarkdown(snapshot, { generatedAt: '2026-09-13T00:00:00Z', cwd: fx.paths.cwd, piVersion: 'test' });
@@ -201,7 +206,7 @@ interface ProbeCase {
 
 const PROBE_CASES: ProbeCase[] = [
   { name: 'invalid and reserved roles are flagged', fixture: { brokenRole: true, reservedRole: true }, expect: [['roles', 'broken'], ['roles', 'master']] },
-  { name: 'an out-of-range env value is reported on the env plane', deps: (fx) => ({ ...fx.deps, env: { PIHER_GC_TICK_MS: 'nope' } }), expect: [['env', 'PIHER_GC_TICK_MS']],
+  { name: 'an out-of-range env value is reported on the env plane', deps: (fx) => ({ ...fx.deps, env: { PIHER_READY_TIMEOUT_MS: 'nope' } }), expect: [['env', 'PIHER_READY_TIMEOUT_MS']],
     extra: (s) => assert.ok(renderGuide(s, 'all').length > 3, 'a failing plane must not break rendering') },
 ];
 
