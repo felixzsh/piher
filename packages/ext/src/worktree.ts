@@ -9,6 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { canonicalPath } from './storage-layout.ts';
 
 /** What a spawn recorded, and the only thing that authorises a later removal (S71). */
 export interface WorktreeRecord {
@@ -128,8 +129,9 @@ export interface CheckoutIo {
 
 /* ── creation ───────────────────────────────────────────────────── */
 
-const samePath = (a: string, b: string): boolean =>
-  a.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === b.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const normalizePath = (path: string): string =>
+  canonicalPath(path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+const samePath = (a: string, b: string): boolean => normalizePath(a) === normalizePath(b);
 
 export type EnsureOutcome =
   | { kind: 'created' }

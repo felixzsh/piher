@@ -11,7 +11,7 @@ import { createPlatformPaths } from '../src/platform-paths.ts';
 import { OPTION_SPECS, formatOptionRows, optionValue, optionRows } from '../src/options.ts';
 import { createRuntimePolicy, type RuntimePolicy } from '../src/runtime-policy.ts';
 import {
-  mainWorktreeRoot, piCoreSessionDirName, repoKey,
+  canonicalPath, mainWorktreeRoot, piCoreSessionDirName, repoKey,
   piSessionDirCandidates, sessionDirName, workspaceStateDir,
 } from '../src/storage-layout.ts';
 import { repoTasksDir } from '../src/task-store.ts';
@@ -70,12 +70,13 @@ test('sessionDirName: percent-encoded separators (a/b ≠ a-b)', () => {
 
 test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked worktree points at it', withCleanup((cleanup) => {
   const main = cleanup.tempDir('ledger-main').path;
+  const mainReal = canonicalPath(main);
   mkdirSync(join(main, '.git'));
   assert.equal(repoTasksDir(main), join(workspaceStateDir(main), 'tasks'), 'the main checkout records under the agent dir, never into itself');
   assert.ok(!repoTasksDir(main).startsWith(main), 'no .piher/ lands in the repository: no gitignore entry owed');
   const nested = join(main, 'packages', 'deep');
   mkdirSync(nested, { recursive: true });
-  assert.equal(mainWorktreeRoot(nested), main, 'a subdirectory resolves to its repository');
+  assert.equal(mainWorktreeRoot(nested), mainReal, 'a subdirectory resolves to its repository');
 
   // A linked worktree has a `.git` FILE; `commondir` names the shared git dir (`../..` from its gitdir).
   const wt = cleanup.tempDir('ledger-wt').path;
@@ -83,7 +84,7 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
   mkdirSync(wtGitdir, { recursive: true });
   writeFileSync(join(wtGitdir, 'commondir'), '../..\n');
   writeFileSync(join(wt, '.git'), `gitdir: ${wtGitdir}\n`);
-  assert.equal(mainWorktreeRoot(wt), main, 'never the worktree');
+  assert.equal(mainWorktreeRoot(wt), mainReal, 'never the worktree');
   mkdirSync(join(wt, 'src'), { recursive: true });
   assert.equal(repoTasksDir(join(wt, 'src')), repoTasksDir(main), 'the worktree writes the repository tasks');
   // S16/A2: the settlement ledger hangs off the same directory, so a delegating level inside a
@@ -119,7 +120,9 @@ test('mainWorktreeRoot/repoTasksDir: the main checkout owns the tasks, a linked 
 }));
 
 test('repoKey: a readable slug that never collides (a/b ≠ a-b), PIHER_TASKS_DIR overrides', withCleanup((cleanup) => {
-  assert.match(repoKey('/home/u/proj'), /^home-u-proj-[0-9a-f]{8}$/);
+  const proj = process.platform === 'win32' ? 'C:\\home\\u\\proj' : '/home/u/proj';
+  const slug = process.platform === 'win32' ? /^C-home-u-proj-[0-9a-f]{8}$/ : /^home-u-proj-[0-9a-f]{8}$/;
+  assert.match(repoKey(proj), slug);
   assert.notEqual(repoKey('/a/b'), repoKey('/a-b'), 'paths that slugify alike keep distinct state dirs');
   const ws = cleanup.tempDir('tasks-override').path;
   cleanup.env().set('PIHER_TASKS_DIR', join(ws, 'custom-tasks'));

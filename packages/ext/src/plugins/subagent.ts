@@ -252,7 +252,7 @@ function reviveIdentity(kind: string, recordedBase: string | undefined): {
     // The files it searched, exactly as the loader searched them: the recovery is to fix the one
     // that holds the mistake and resume again. Re-spawning the same agent name would fail for the
     // same cause.
-    const files = agentLayers({ baseDir }).map((layer) => `${layer.dir}/${agent}.json`);
+    const files = agentLayers({ baseDir }).map((layer) => join(layer.dir, `${agent}.json`));
     throw new ToolError(
       `cannot revive this task: its agent "${agent}" could not be read — ${(err as Error).message}. `
       + `Fix ${files.join(' or ')}, then resume this task again. A reviving pane never quietly `

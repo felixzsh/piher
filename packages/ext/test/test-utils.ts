@@ -16,6 +16,15 @@ import { writeTaskRecord, writeTaskView } from '../src/task-store.ts';
 
 export { listTaskRecords, readTaskRecord, readTaskView, repoTasksDir } from '../src/task-store.ts';
 
+/** Windows named pipes live in the kernel namespace: listening on a filesystem path fails with
+ *  EACCES, so tests pick a pipe name there and a temp-dir unix socket everywhere else. */
+let testSocketSeq = 0;
+export function testSocketPath(prefix: string, dir?: string): string {
+  if (process.platform === 'win32') return `\\\\.\\pipe\\${prefix}-${process.pid}-${testSocketSeq++}`;
+  const base = dir ?? mkdtempSync(join(tmpdir(), `${prefix}-`));
+  return join(base, 's.sock');
+}
+
 // A directory in no repository keeps its task records under the agent dir, so a test that mounts the
 // plugin on a fake path would otherwise write into the developer's real `~/.pi/agent` and read the
 // previous run's rows back: one agent dir per test process keeps every file hermetic without each

@@ -3,7 +3,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,7 @@ import extension from '../../src/index.ts';
 import { sessionDirName, workspaceStateDir } from '../../src/storage-layout.ts';
 import { repoTasksDir } from '../../src/task-store.ts';
 import { WIDGET_MAX_LINES } from '../../src/tree-view.ts';
-import { fakePi, fire, jsonl, runSubagent, seedTaskDocuments, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
+import { fakePi, fire, jsonl, runSubagent, seedTaskDocuments, testSocketPath, transcriptMessage, withCleanup, type CleanupContext, type FakePi } from '../test-utils.ts';
 import { readWorkerMarker, writeWorkerMarker } from '../../src/worker-marker.ts';
 
 type IndexMode = 'worker' | 'core-worker' | 'delegating-worker' | 'bare' | 'master';
@@ -374,9 +374,10 @@ test('index: turn_start resets lastStopReason (A11) so a stale abort cannot swal
   const home = cleanup.tempDir('piher-a11-home').path;
   const cwd = cleanup.tempDir('piher-a11-ws').path;
   const sockDir = cleanup.tempDir('piher-a11-sock').path;
-  const core = await mountSettleCore(join(sockDir, 'core.sock'), 1);
+  const coreSock = testSocketPath('piher-a11-core', sockDir);
+  const core = await mountSettleCore(coreSock, 1);
   const pi = await mountIndex(cleanup, 'worker', {
-    HC_TERMINAL_SOCKET: join(sockDir, 'core.sock'),
+    HC_TERMINAL_SOCKET: coreSock,
     HC_TERMINAL_ID: pane,
     PI_CODING_AGENT_DIR: home,
     PIHER_DELEGATION: JSON.stringify({
@@ -505,10 +506,11 @@ async function firePtyTurn(cleanup: CleanupContext, opts: {
   const home = cleanup.tempDir(`piher-pty-home-${opts.pane}`).path;
   const cwd = cleanup.tempDir(`piher-pty-ws-${opts.pane}`).path;
   const sockDir = cleanup.tempDir(`piher-pty-sock-${opts.pane}`).path;
-  const core = await mountSettleCore(join(sockDir, 'core.sock'), 1);
+  const coreSock = testSocketPath('piher-pty-core', sockDir);
+  const core = await mountSettleCore(coreSock, 1);
   const sessionId = `pty-sess-${opts.pane}`;
   const pi = await mountIndex(cleanup, 'worker', {
-    HC_TERMINAL_SOCKET: join(sockDir, 'core.sock'),
+    HC_TERMINAL_SOCKET: coreSock,
     HC_TERMINAL_ID: opts.pane,
     PI_CODING_AGENT_DIR: home,
     PI_SESSION_FILE: sessionId,
@@ -873,7 +875,7 @@ async function withWorkerCore(
   order: string[],
   body: (socketPath: string, calls: DocCall[]) => Promise<void>,
 ): Promise<void> {
-  const socketPath = join(mkdtempSync(join(tmpdir(), 'piher-worker-core-')), 's.sock');
+  const socketPath = testSocketPath('piher-worker-core');
   const calls: DocCall[] = [];
   const server = createServer((sock) => {
     let buf = '';
@@ -975,7 +977,7 @@ async function withDocCore(
     terminals: Map<string, { state?: string; status?: string; turn?: number }>;
   }) => Promise<void>,
 ): Promise<void> {
-  const socketPath = join(mkdtempSync(join(tmpdir(), 'piher-doc-core-')), 's.sock');
+  const socketPath = testSocketPath('piher-doc-core');
   const calls: DocCall[] = [];
   /** Clears the store must refuse with a transport-shaped failure, so a test can watch a retry. */
   const faults = { clears: 0 };

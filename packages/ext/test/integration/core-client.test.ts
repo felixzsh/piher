@@ -3,21 +3,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server, type Socket } from 'node:net';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { readFileSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { CoreClient, CoreDocWatch, CoreError, CoreWatch, childEnvironment, coreUnavailableHint, detectCoreEnv, subtreeOf } from '../../src/core-client.ts';
-import { terminalInfo } from '../test-utils.ts';
-
-
-/** Windows named pipes live in the kernel namespace: listening on a filesystem path fails with
- *  EACCES, so tests pick a pipe name there and a temp-dir unix socket everywhere else. */
-let sockSeq = 0;
-function testSocketPath(prefix: string): string {
-  return process.platform === 'win32'
-    ? `\\\\.\\pipe\\${prefix}-${process.pid}-${sockSeq++}`
-    : join(mkdtempSync(join(tmpdir(), `${prefix}-`)), 's.sock');
-}
+import { terminalInfo, testSocketPath } from '../test-utils.ts';
 
 interface Call { method: string; params: Record<string, unknown> }
 type Answer = { result: unknown } | { error: { kind: string; message: string } };

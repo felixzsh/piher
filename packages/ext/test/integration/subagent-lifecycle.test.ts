@@ -13,7 +13,7 @@ import type { TerminalInfo } from '../../src/core-client.ts';
 import { subtreeOf } from '../../src/core-client.ts';
 import { interruptSubtree, planOrphanRecovery, reapSubtree } from '../../src/subagent-lifecycle.ts';
 import type { SubtreeCounts } from '../../src/task-row.ts';
-import { readTaskRecord, recordSpawn, spawnIndexPath, writeTaskRecord } from '../../src/task-store.ts';
+import { readTaskRecord, recordSpawn, repoTasksDir, spawnIndexPath, taskRecordPath, writeTaskRecord } from '../../src/task-store.ts';
 import { planNoticeWake } from '../../src/settle-wake-core.ts';
 
 /* ── S17: reaping a subtree ─────────────────────────────────────── */
@@ -182,7 +182,7 @@ test('orphan recovery: session start names a settlement the previous session nev
     assert.match(said, /Settlements never consumed in this workspace \(1\)/);
     assert.match(said, new RegExp(taskId));
     assert.match(said, /p-orphan/);
-    assert.match(said, /orphan-child/);
+    assert.ok(said.includes(taskRecordPath(repoTasksDir(child), taskId)), `names the record path: ${said}`);
   } finally {
     await root.fiber.dispose();
     rmSync(spawnIndexPath(master), { force: true });

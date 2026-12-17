@@ -8,13 +8,30 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 /** One shape for every per-session id carved out of a transcript path (worker marker, session dir). */
 const SAFE_SESSION_ID_RE = /^[a-z0-9][a-z0-9._-]*$/i;
 
 export function isValidSessionId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.length > 0 && SAFE_SESSION_ID_RE.test(id);
+}
+
+/**
+ * A path's real spelling: Windows temp paths can arrive as 8.3 short names (`RUNNER~1`) from the OS
+ * and as long names from git, so both sides compare and key by the same canonical spelling.
+ */
+export function canonicalPath(path: string): string {
+  const resolved = resolve(path);
+  try {
+    return realpathSync.native(resolved);
+  } catch {
+    try {
+      return join(realpathSync.native(dirname(resolved)), basename(resolved));
+    } catch {
+      return resolved; // a directory that is gone keeps the key it had
+    }
+  }
 }
 
 /** Collision-resistant name: `%` is escaped first so `/` `\` `:` round-trip (`a/b` → `--a%2Fb--`). */
@@ -51,7 +68,7 @@ export function piSessionDirCandidates(cwd: string): readonly string[] {
  * worktree has a `.git` file whose `commondir` points back at the main checkout's `.git`.
  */
 export function mainWorktreeRoot(cwd: string): string | null {
-  let dir = resolve(cwd);
+  let dir = canonicalPath(cwd);
   try {
     if (!statSync(dir).isDirectory()) return null;
   } catch {
@@ -73,7 +90,8 @@ export function mainWorktreeRoot(cwd: string): string | null {
         const gitdir = resolve(dir, m[1]!.trim());
         // A linked worktree records the shared git dir in `commondir` (`../..` from its own gitdir).
         // A submodule or a bare redirect has no commondir and owns no working tree here.
-        return dirname(resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim()));
+        const common = resolve(gitdir, readFileSync(join(gitdir, 'commondir'), 'utf8').trim());
+        return canonicalPath(dirname(common));
       } catch {
         return null;
       }
@@ -89,18 +107,9 @@ export function agentDir(): string {
   return process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.pi', 'agent');
 }
 
-/** A directory's real path, or its resolved spelling when the directory is gone. */
-function realDir(dir: string): string {
-  try {
-    return realpathSync(dir);
-  } catch {
-    return resolve(dir); // a directory that is gone keeps the key it had
-  }
-}
-
 /** A stable short hash of a directory, used where its own path cannot be the address. */
 export function dirHash(dir: string, length = 16): string {
-  return createHash('sha256').update(realDir(dir)).digest('hex').slice(0, length);
+  return createHash('sha256').update(canonicalPath(dir)).digest('hex').slice(0, length);
 }
 
 /**
@@ -109,7 +118,7 @@ export function dirHash(dir: string, length = 16): string {
  * (`a/b` vs `a-b`) never share a directory. Inspected by humans, unlike `sessions/`.
  */
 export function repoKey(dir: string): string {
-  const slug = realDir(dir)
+  const slug = canonicalPath(dir)
     .replace(/\\/g, '/')
     .replace(/[^A-Za-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')

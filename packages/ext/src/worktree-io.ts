@@ -11,9 +11,10 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { runtimePolicy } from './runtime-policy.ts';
+import { canonicalPath } from './storage-layout.ts';
 import type { AppSpace, AppSpaces, AppWorkspaces } from './space-placement.ts';
 import type { CheckoutIo, CheckoutSpace } from './worktree.ts';
 
@@ -94,10 +95,13 @@ export class NodeCheckoutIo implements CheckoutIo {
     }
   }
 
-  /** `git worktree remove` from inside the checkout itself — never `--force`, never by branch prefix
-   *  (S71). A dirty checkout is refused before this runs, by `dirtyFiles`. */
+  /** `git worktree remove` from the main checkout — never `--force`, never by branch prefix (S71).
+   *  A dirty checkout is refused before this runs, by `dirtyFiles`. Running git with the checkout as
+   *  its own cwd fails on Windows, where a process locks its current directory against deletion. */
   async remove(path: string): Promise<void> {
-    await this.run(path, ['worktree', 'remove', path]);
+    const trees = await this.worktrees(path);
+    const main = [...trees.keys()][0] ?? dirname(path);
+    await this.run(main, ['worktree', 'remove', canonicalPath(path)]);
   }
 
   async exists(path: string): Promise<boolean> {

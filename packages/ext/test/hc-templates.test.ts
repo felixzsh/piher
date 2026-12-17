@@ -21,7 +21,7 @@ function manifest(overrides: Partial<AgentManifest> = {}): AgentManifest {
 }
 
 test('the templates directory is where core looks for templates', () => {
-  assert.equal(hcTemplatesDir('/home/x'), '/home/x/.config/herdr-core/templates');
+  assert.equal(hcTemplatesDir('/home/x'), join('/home/x', '.config', 'herdr-core', 'templates'));
 });
 
 test('the command carries the model, the thinking level and the tool set', () => {

@@ -7,7 +7,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { stat as statCb } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, resolve as pathResolve } from 'node:path';
+import { basename, join, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult, type TerminalInfo } from './core-client.ts';
 import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
@@ -64,7 +64,7 @@ const statAsync = promisify(statCb);
 function callerSource(agent: string, agentBase: string): string {
   const file = agentFile(agent, { baseDir: agentBase });
   if (file) return `read from ${file}`;
-  const searched = agentLayers({ baseDir: agentBase }).map((layer) => `${layer.dir}/${agent}.json`);
+  const searched = agentLayers({ baseDir: agentBase }).map((layer) => join(layer.dir, `${agent}.json`));
   return `no file for agent "${agent}" was found; searched ${searched.join(', ')}`;
 }
 
