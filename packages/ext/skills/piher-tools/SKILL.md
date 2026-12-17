@@ -2,12 +2,12 @@
 name: piher-tools
 description: >-
   Judgement for piher's two tools: when to delegate with subagent (spawn, send,
-  output, list, interrupt, close, resume, help), what a good prompt
+  output, list, interrupt, suspend, close, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
   contract, and when a background job (start, status, log, stop, list) beats bash. It also
   holds the `hc` recipes for the one thing no tool owns: driving a live interactive program.
-  Load when delegating, following up on, interrupting, closing or resuming a worker, when a
+  Load when delegating, following up on, interrupting, suspending, closing or resuming a worker, when a
   command will outlive the turn, or when a program has to be talked to line by line.
 license: MIT
 ---
@@ -154,12 +154,16 @@ is the slug, the pane id, or `slug@paneId` printed by `spawn` and `list`, and a 
 prefix works everywhere a task id is taken. A worker's profile is fixed at spawn: there is
 no action that changes it mid-session.
 
-## interrupt, close, resume
+## interrupt, suspend, close, resume
 
 **`interrupt`** stops the current turn only: the pane and the session stay, the call returns
 at once, and **no report arrives** for that turn. It is not a stop and not a cancel. Use it
 when a worker has gone down a wrong path and you already know what to say next, then `send`
 the correction.
+
+**`suspend`** parks an idle persistent worker without closing it: only its pane and process go,
+freeing its RAM, while the task stays open and its session is kept. It needs the report already
+consumed, no turn in flight and no live descendants; `resume` or `send` brings it back.
 
 **`close`** is final: it reclaims a worker that already finished — pane and tab go — and the
 record keeps the decision, so later `send` and `resume` are refused and a new subagent
@@ -168,7 +172,7 @@ way once its verdict is consumed. Another session's live task closes the same wa
 adoption step.
 
 Nothing else reclaims a persistent worker: its pane, tab and process stay alive until *you* close
-it, and each live worker costs a process (~200 MB). Close a persistent worker or lead when its
+or suspend it, and each live worker costs a process (~200 MB). Close a persistent worker or lead when its
 work is done and you no longer need its session; a pane that is gone lists as `no pane` and `send`
 revives it. A worker with a turn in flight is refused, naming `interrupt`, because a task must not
 disappear without a report. Close is never how you kill work. When the
@@ -176,9 +180,9 @@ spawn asked for a `worktree`, close ends that too: its space closes and the chec
 dirty one is refused), while the branch survives. A one-shot closes only its space: the checkout
 stays until *you* decide to merge or to close it. A dirty worktree is refused, naming the files, so commit first.
 
-**`resume`** takes `taskId` and revives an unfinished task in a new generation, reusing a live
-pane for the same session when one exists, never the master's own; a follow-up then goes with
-`send`. A task with a turn in flight is not resumed, and a closed task is refused — as is
+**`resume`** takes `taskId` and is the inverse of `suspend`: it revives an unfinished task in a new
+generation, reusing a live pane for the same session when one exists, never the master's own; a
+follow-up then goes with `send`. A task with a turn in flight is not resumed, and a closed task is refused — as is
 another session's, which only its own session resumes. A missing transcript fails naming the
 path it expected, with `spawn` + `taskId` as the way out.
 

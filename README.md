@@ -78,6 +78,7 @@ worker's result arrives later, as a settlement notice at the caller's next turn 
 | `list` | Every actionable task this session holds, with state, handle, role and last activity — plus another session's live ones marked `[otra sesión]`. A grandchild is never here: the level that spawned it lists it, so a master reads only its own children |
 | `interrupt` | Abort the current turn only — the pane and its session stay, and no report arrives for that turn |
 | `resume` | Revive an unfinished task (`taskId`) in a new generation, reusing a live pane when one exists — it continues the session; `spawn` + `taskId` restarts from the brief |
+| `suspend` | Park an idle persistent worker: only its pane and process go, freeing its RAM; the task stays open and its session is kept. It needs the report consumed, no turn in flight and no live descendants; `resume` or `send` brings it back |
 | `close` | Reclaim a finished worker: pane and tab go, the record keeps the decision — final for every session. A turn in flight is refused (interrupt first) |
 | `help` | The full manual: placement, role profiles, the two documents, every parameter |
 
@@ -325,8 +326,8 @@ extension that owns `subagent` (for example `@tintinweb/pi-subagents`, `@minhduy
   from session branches, so a restart or a branch switch stays correct.
 - **Event-driven, never poll**: core's `events.subscribe` drives state. The one timer that remains,
   the silence budget, produces a notice, never a verdict about whether a worker finished. A task's
-  pane lives until its master closes it (a one-shot reclaims itself at settlement); there is no
-  automatic sweep killing live workers.
+  pane lives until its master closes or suspends it (a one-shot reclaims itself at settlement);
+  there is no automatic sweep killing live workers.
 - **Zero app-side mod**: piher writes terminals and labels through core; the app decides how they look.
 - **PTY input belongs to humans**: machine-to-machine messages travel as core documents; core's
   parent notes are off for worker terminals.

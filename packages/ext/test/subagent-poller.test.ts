@@ -740,6 +740,23 @@ test('pollLoop: a persistent worker whose pane dies after its settlement is anno
   assert.equal(f.noticeRows[1]?.outcome, 'closed');
 });
 
+test('pollLoop: an intentional suspension of a settled pane ends the watch silently', async () => {
+  const f = fixture(makeEntry('p-suspend'));
+  f.seedDoc('piher.rep.p-suspend', reportDoc('task-1', 'the report'));
+  f.onPark(() => {
+    if (f.entry!.gen.consumedAt === null) return false;
+    f.host.isSuspendedPane = (id) => id === 'p-suspend';
+    f.waitState('exited');
+    return false;
+  });
+  await start(f);
+  assert.equal(f.notices.length, 1, `only the settlement, no death wake: ${JSON.stringify(f.notices)}`);
+  assert.match(f.notices[0]!, /the report/);
+  assert.deepEqual(f.host.ledger.events().map((e) => e.kind), ['settled']);
+  assert.equal(f.entry!.gen.consumedAt, 13_000, 'the accepted settlement stays');
+  assert.equal(f.entry!.gen.outcome, 'settled');
+});
+
 test('E11: a refused pane-gone notice is retried as the same fact, not a second one', async () => {
   const f = fixture(makeEntry('p-kill-busy'));
   f.setEnding({ reason: 'killed', exitCode: 0 });

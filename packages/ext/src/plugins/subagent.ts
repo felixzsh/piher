@@ -8,7 +8,7 @@ import { Type } from 'typebox';
 import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cordisGet } from '../cordis-services.ts';
-import { CORE_REQUIRED, type CoreClientLike, type CoreEnv } from '../core-client.ts';
+import { CORE_REQUIRED, type CoreClientLike, type CoreEnv, type TerminalInfo } from '../core-client.ts';
 import {
   Semaphore,
   SUBAGENT_OUTPUT_SCHEMA,
@@ -158,9 +158,9 @@ export interface SubagentDeps {
 /** Sent with every request: what a call needs. Details live in SUBAGENT_MANUAL (`action: "help"`). */
 const SUBAGENT_DESCRIPTION = [
   'Delegate to a subagent: a separate pi session in its own herdr pane (own context — it does NOT see this conversation; a human can talk to it there).',
-  'Actions (default spawn): spawn | send | output | list | interrupt | resume | close | help.',
+  'Actions (default spawn): spawn | send | output | list | interrupt | resume | suspend | close | help.',
   'spawn: `prompt` is the COMPLETE task — it is all the worker gets; `description` labels the pane. Up to 4 run in parallel, placed by `cwd` or `worktree` (a name piher creates, with its branch).',
-  'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep or poll. Wake at the last blocking settlement; `blocking:false` stores silently unless it blocks/fails.',
+  'spawn returns at once: the result arrives as a settlement notice at your turn boundary — never sleep/poll. Wake at the last blocking settlement; `blocking:false` stores silently unless it blocks/fails.',
   'spawn: a new task from `prompt`, or from the brief already stored for `taskId` — the recovery when a spawn never got going, so the master never retypes a long brief. send: follow-up steered between tool calls; a task with no pane revives first. output: report when finished, lines while it runs — normally unneeded. resume: revive an unfinished task by taskId, continuing its session. list: yours plus other sessions\' live ones, marked.',
   'help: the manual.',
 ].join(' ');
@@ -175,17 +175,19 @@ const SUBAGENT_MANUAL = [
   '',
   'durability — one record per task under the agent dir (`<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, never inside the repository), the append-only settlement ledger beside it, and this session\'s view at `<sessionDir>/piher/<sessionId>/tasks.json`. Liveness is observed, never stored; spawn, settle and close write it.',
   '',
-  'list — every actionable task, one line per row: `<slug>@<paneId> [<state> <age>] (<kind> · <lifecycle>) <description>`. States: `running` (turn in flight), `idle` (report consumed), `no report`, `no pane`; the age is how long the current state has held. Another session\'s live task is marked `[otra sesión]`; a grandchild is listed by its own parent, never here; its gone pane never shows, and closed or spent rows never print.',
+  'list — every actionable task: `<slug>@<paneId> [<state> <age>] (<kind> · <lifecycle>) <description>`. States: `running`, `idle`, `no report`, `no pane`; age is how long the state has held. Another session\'s live task is marked `[otra sesión]`; grandchildren list under their own parent; gone panes and closed or spent rows never print.',
   '',
-  'output — `agentId`; the state plus the finalized report or, while it runs, the latest lines (`max_chars`; the whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
+  'output — `agentId`; state plus finalized report or latest lines (`max_chars`; whole pane with `full: true`). Normally unneeded: the notice carries the words, and a body it could not carry arrives in the next delivery by itself.',
   '',
   'send — `agentId` + `message`: steered into a working worker at its next tool gap. A task whose pane is gone revives first, then takes the text. A closed or spent task is refused; `Message sent` means it was applied.',
   '',
-  'close — `agentId`; reclaims a finished worker: pane and tab go, the record keeps the decision, close is final for every session. A turn in flight is refused — interrupt first. One-shots reclaim automatically; a `worktree` checkout goes too (dirty refused, branch survives). Another session\'s task closes the same way.',
+  'close — `agentId`; reclaims a finished worker: pane and tab go, the record keeps the decision, close is final. A turn in flight is refused — interrupt first. One-shots reclaim automatically; a `worktree` checkout goes too (dirty refused, branch survives). Another session\'s task closes the same way.',
   '',
-  'spawn — `prompt` (the whole task) + `description`, `cwd` or `worktree`, `role`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, role and checkout as that task, as a new task — what a spawn that failed to get going needs, without retyping the brief.',
+  'suspend — `agentId`; closes only the pane and process of an idle persistent worker (report consumed, no turn in flight, no live descendants), freeing RAM while keeping the task and session; `resume` or `send` brings it back.',
   '',
-  'resume — `taskId`; revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Closed tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
+  'spawn — `prompt` + `description`, `cwd` or `worktree`, `role`, `allowed_tools`, `tab`. Or `taskId` instead of `prompt`: the same brief, role and checkout as that task, as a new task — what a spawn that failed to get going needs.',
+  '',
+  'resume — `taskId`; the inverse of suspend: revives an unfinished task in a new generation, reusing a live pane of the same session, never the master\'s own. A turn in flight is not resumed — use send or output. Closed tasks are refused, as is another session\'s; a missing transcript names its path, with `retry` as the way out.',
 ].join('\n');
 
 const SUBAGENT_CONCURRENCY = 4;
@@ -464,6 +466,8 @@ export default function subagentPlugin(ctx: Context): void {
   /* Observation cache: the last liveness core reported per task. It feeds only the state text
    *  surfaces print; an action never reads it to decide (S26). */
   const observations = new Map<string, TaskObservation>();
+  /** Panes this session suspended on purpose: their watched exit is not an unexpected death. */
+  const suspendedPanes = new Set<string>();
 
   /** Record one probe result for the state text. Stale entries mislabel, never authorize (S26). */
   function noteObservation(taskId: string, probe: AliveProbe): void {
@@ -592,7 +596,10 @@ export default function subagentPlugin(ctx: Context): void {
   /** A spawn that never started leaves no record and no view id behind. */
   function dropTask(taskId: string): void {
     const entry = tasks.get(taskId);
-    if (entry) deleteTaskRecord(entry.cwd, taskId);
+    if (entry) {
+      deleteTaskRecord(entry.cwd, taskId);
+      suspendedPanes.delete(entry.gen.paneId);
+    }
     observations.delete(taskId);
     stateSpans.delete(taskId);
     const at = viewIds.indexOf(taskId);
@@ -791,6 +798,7 @@ export default function subagentPlugin(ctx: Context): void {
       const taskId = panes.get(paneId);
       if (taskId) noteObservation(taskId, obs);
     },
+    isSuspendedPane: (paneId) => suspendedPanes.has(paneId),
     session,
     injectNotice,
     reclaim,
@@ -1093,6 +1101,7 @@ export default function subagentPlugin(ctx: Context): void {
     // A task outlives its pane: the pane index moves to the new generation, and the dead id must
     // go, or a later zombie sweep closes the live row.
     if (previousPaneId !== entry.gen.paneId) panes.delete(previousPaneId);
+    suspendedPanes.delete(previousPaneId);
     panes.set(entry.gen.paneId, entry.taskId);
     // The new generation has not been observed yet: no stale "no pane" from its predecessor.
     observations.delete(entry.taskId);
@@ -1685,6 +1694,110 @@ export default function subagentPlugin(ctx: Context): void {
     };
   }
 
+  /** Park an idle persistent task: close only its pane/process (freeing its RAM) while keeping the
+   *  task open and its session on disk. `resume` or `send` brings it back. Refuses anything that
+   *  could take live work down or strand a report: a turn in flight, an unconsumed report, a live
+   *  descendant, a one-shot, a foreign task, or a pending steering command. */
+  async function executeSubagentSuspend(params: ToolParams, toolCtx: unknown) {
+    const { entry, foreign } = targetOf(params, toolCtx);
+    if (foreign) return toolError(foreignRefusal(entry.taskId, 'suspend'));
+    if (isClosed(entry)) {
+      return toolError(
+        `Error: subagent ${taskRef(entry.gen)} is closed — close is final, so there is nothing to suspend. `
+        + 'Start a new subagent for further work.',
+      );
+    }
+    if (entry.lifecycle !== 'persistent') {
+      return toolError(
+        `Error: subagent ${taskRef(entry.gen)} is a one-shot — it reclaims its own pane when its verdict `
+        + 'is consumed, so suspend is only for persistent workers.',
+      );
+    }
+    if (entry.gen.consumedAt === null) {
+      return toolError(
+        `Error: subagent ${taskRef(entry.gen)} has not settled its current turn — suspend only parks an `
+        + 'idle persistent worker. Wait for its settlement, or use action "interrupt" first.',
+      );
+    }
+    if (!client.available) return toolError(`subagent: ${CORE_REQUIRED}`);
+    if (boots.has(entry.gen.paneId)) {
+      return toolError(`Error: subagent ${taskRef(entry.gen)} is still booting — wait for it before suspending.`);
+    }
+    let probe: AliveProbe;
+    try {
+      probe = await probeAlive(entry.gen.paneId, entry.cwd);
+    } catch (err) {
+      return toolError(
+        `Error: could not verify subagent ${taskRef(entry.gen)} — suspend refused rather than kill an `
+        + `unverified pane (${(err as Error).message}).`,
+      );
+    }
+    noteObservation(entry.taskId, probe);
+    if (!probe.paneExists) {
+      return {
+        content: [{
+          type: 'text',
+          text: `Subagent ${taskRef(entry.gen)} already has no pane — task ${entry.taskId} stays open. `
+            + `Use action "resume" (taskId ${entry.taskId}) or action "send" to bring it back.`,
+        }],
+        details: { paneId: entry.gen.paneId, taskId: entry.taskId, suspended: true, alreadySuspended: true },
+      };
+    }
+    if (probe.agentStatus === 'working' || probe.agentStatus === 'blocked') {
+      return toolError(
+        `Error: subagent ${taskRef(entry.gen)} is still running (${probe.agentStatus}) — suspend only parks `
+        + 'an idle persistent worker. Wait for its settlement, or interrupt it first.',
+      );
+    }
+    const pendingCommand = commandDocName(entry.gen.paneId);
+    if (pendingCommand) {
+      try {
+        const doc = await client.docGet(pendingCommand);
+        if (doc && doc.value !== null) {
+          return toolError(
+            `Error: a command is still pending for subagent ${taskRef(entry.gen)} — let it be picked up `
+            + 'before suspending.',
+          );
+        }
+      } catch { /* a document read that fails proves nothing; the status probe already refused work */ }
+    }
+    let below: TerminalInfo[];
+    try {
+      below = await client.descendants(entry.gen.paneId);
+    } catch (err) {
+      return toolError(
+        `Error: could not read the subtree of subagent ${taskRef(entry.gen)} — suspend refused rather `
+        + `than risk taking live workers down (${(err as Error).message}).`,
+      );
+    }
+    if (below.length > 0) {
+      return toolError(
+        `Error: subagent ${taskRef(entry.gen)} has ${below.length} live descendant`
+        + `${below.length === 1 ? '' : 's'} (${below.map((t) => t.id).join(', ')}) — suspending its pane `
+        + 'would take them down with it. Wait for them to settle or close them first.',
+      );
+    }
+    const paneId = entry.gen.paneId;
+    suspendedPanes.add(paneId);
+    try {
+      await client.kill(paneId);
+    } catch (err) {
+      suspendedPanes.delete(paneId);
+      return toolError(`Error: failed to suspend subagent ${taskRef(entry.gen)}: ${(err as Error).message}`);
+    }
+    try { await client.remove(paneId); } catch { /* the pane is already finished; suspend freed the process */ }
+    noteObservation(entry.taskId, { paneExists: false, agentStatus: null, lastActivityMs: null });
+    return {
+      content: [{
+        type: 'text',
+        text: `Subagent ${taskRef(entry.gen)} suspended — pane and process gone, ~200 MB freed; `
+          + `task ${entry.taskId} stays open and keeps its session. `
+          + `Use action "resume" (taskId ${entry.taskId}) or action "send" to bring it back.`,
+      }],
+      details: { paneId, taskId: entry.taskId, suspended: true },
+    };
+  }
+
   /** S53: reclaim a worker that already finished. `close` is not `cancel`: a worker that is still
    *  running is refused with a pointer at `interrupt`, because a task must not vanish without a report. */
   async function executeSubagentClose(params: ToolParams, toolCtx: unknown) {
@@ -1915,6 +2028,7 @@ export default function subagentPlugin(ctx: Context): void {
     send: (params, toolCtx, _onUpdate, signal) => executeSubagentSend(params, toolCtx, signal),
     interrupt: (params, toolCtx) => executeSubagentInterrupt(params, toolCtx),
     output: (params, toolCtx) => executeSubagentOutput(params, toolCtx, outputActionDeps),
+    suspend: (params, toolCtx) => executeSubagentSuspend(params, toolCtx),
     close: (params, toolCtx) => executeSubagentClose(params, toolCtx),
     help: async (_params, toolCtx) => {
       void toolCtx;
@@ -1930,7 +2044,7 @@ export default function subagentPlugin(ctx: Context): void {
     label: 'Subagent',
     // B4: the model picks tools from the system prompt's snippet/guideline surface; delegation
     // decisions are made here, so state them rather than hoping for recall.
-    promptSnippet: 'subagent: delegate a self-contained task to a pi worker pane (spawn/send/output/reports/inbox/interrupt/resume/list/close/help).',
+    promptSnippet: 'subagent: delegate a self-contained task to a pi worker pane (spawn/send/output/list/interrupt/resume/suspend/close/help).',
     promptGuidelines: [
       'Use subagent for self-contained work whose result is what matters: output that would flood this context, long builds/test runs, or independent parts of a bigger change that can run in parallel.',
       'The worker does not see this conversation: put paths, acceptance criteria, the test command and what to report back into the prompt.',
@@ -1945,6 +2059,7 @@ export default function subagentPlugin(ctx: Context): void {
         Type.Literal('send'),
         Type.Literal('interrupt'),
         Type.Literal('output'),
+        Type.Literal('suspend'),
         Type.Literal('close'),
         Type.Literal('help'),
       ], { description: 'Default spawn' })),
@@ -1957,7 +2072,7 @@ export default function subagentPlugin(ctx: Context): void {
       blocking: Type.Optional(Type.Boolean({ description: '[spawn] Whether you need this reply to advance (default true). false = background work: its settlement is stored silently without waking you, and joins your next turn; you are woken only if it blocks or fails, or when it is the last thing still running' })),
       allowed_tools: Type.Optional(Type.Array(Type.String(), { description: '[spawn] Extra tools on top of the role baseline' })),
       taskId: Type.Optional(Type.String({ description: '[spawn|resume] Task id as printed by list: on spawn it reuses that task stored brief, role and checkout (the recovery for a spawn that failed to get going); on resume it revives the task' })),
-      agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),
+      agentId: Type.Optional(Type.String({ description: '[send|interrupt|output|suspend|close] Slug, pane id, or slug@paneId as printed by spawn/list' })),
       message: Type.Optional(Type.String({ description: '[send] Follow-up message' })),
       max_chars: Type.Optional(Type.Integer({ description: '[output] Output cap (default 6000, 100-16000)' })),
       full: Type.Optional(Type.Boolean({ description: '[output] Return the whole pane buffer instead of the latest lines (default false)' })),

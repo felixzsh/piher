@@ -1067,6 +1067,85 @@ test('send: a persistent worker whose pane was reclaimed is revived, not refused
   });
 });
 
+test('suspend: parks an idle persistent worker and send brings it back silently', async () => {
+  await withWorkerEnv(async (env) => {
+    const spawned = await runSubagent(env.pi, { description: 'hola', prompt: PROMPT }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+    await env.settle(paneId, taskId, 'REPORT: hola');
+    await waitFor(() => env.pi.userSent.length > 0);
+    const settledNotices = env.pi.userSent.length;
+
+    const suspended = await runSubagent(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
+    assert.match(suspended.content[0]!.text, /suspended/);
+    assert.match(suspended.content[0]!.text, /stays open/);
+    assert.equal(suspended.details?.taskId, taskId);
+    assert.ok(env.retired.includes(paneId), 'its pane and process are gone');
+    assert.equal(readTaskRecord(env.cwd, taskId)?.closedAt, null, 'the task stays open');
+    assert.notEqual(readTaskRecord(env.cwd, taskId)?.gen.consumedAt, null, 'the settlement is kept');
+
+    // The core now reports the pane gone: the watch must end silently, because this death was asked
+    // for and waking the master for it would spend a turn on nothing.
+    env.paneGone = true;
+    env.finishedPanes.add(paneId);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(env.pi.userSent.length, settledNotices, 'no pane-gone wake for an intentional suspend');
+
+    const listed = await runSubagent(env.pi, { action: 'list' }, env.cwd);
+    assert.match(listed.content[0]!.text, /no pane/);
+    assert.match(listed.content[0]!.text, new RegExp(paneId));
+
+    const sent = await runSubagent(env.pi, { action: 'send', agentId: paneId, message: 'sigue aqui' }, env.cwd);
+    assert.match(sent.content[0]!.text, /Message sent to subagent/);
+    assert.equal(env.spawnEnvs.length, 2, 'send revives the suspended worker in a new terminal');
+    assert.notEqual(sent.details?.paneId, paneId, 'the revive lives in a new pane');
+  }, { paneSeq: true });
+});
+
+test('suspend: refuses a turn in flight, a live descendant and a one-shot', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const spawned = await runSubagent(env.pi, { description: 'hola', prompt: PROMPT }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const taskId = spawned.details?.taskId as string;
+    await waitFor(() => env.frames.length === 1);
+
+    const unconsumed = await runSubagentRejects(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
+    assert.match(unconsumed, /has not settled its current turn/);
+    assert.deepEqual(env.retired, [], 'an unconsumed report is never stranded');
+
+    await env.settle(paneId, taskId, 'REPORT: hola');
+    env.statuses[paneId] = 'working';
+    const working = await runSubagentRejects(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
+    assert.match(working, /still running \(working\)/);
+    assert.deepEqual(env.retired, [], 'a running worker is not suspended');
+
+    delete env.statuses[paneId];
+    env.terminals.push(terminalInfo({ id: 'child-1', parent: paneId, cwd: env.cwd }));
+    const withChild = await runSubagentRejects(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
+    assert.match(withChild, /live descendant/);
+    assert.match(withChild, /child-1/);
+    assert.deepEqual(env.retired, [], 'a lead with a live child is not suspended');
+  });
+});
+
+test('suspend: refuses a one-shot task', async () => {
+  await withWorkerEnv(async (env) => {
+    env.parkPollers();
+    const rolesDir = join(env.cwd, '.piher', 'agents');
+    mkdirSync(rolesDir, { recursive: true });
+    writeFileSync(join(rolesDir, 'sweeper.json'), JSON.stringify({
+      name: 'sweeper', version: '1.0.0', lifecycle: 'one-shot', manifest: { tools: ['bash'] },
+    }));
+    const spawned = await runSubagent(env.pi, { description: 'sweep', prompt: PROMPT, role: 'sweeper' }, env.cwd);
+    const paneId = spawned.details?.paneId as string;
+    const rejected = await runSubagentRejects(env.pi, { action: 'suspend', agentId: paneId }, env.cwd);
+    assert.match(rejected, /one-shot/);
+    assert.deepEqual(env.retired, [], 'one-shots reclaim themselves at settlement');
+  });
+});
+
 test('send: the revived worker\'s report reaches the master (S7/S12)', async () => {
   await withWorkerEnv(async (env) => {
     env.parkPollers();

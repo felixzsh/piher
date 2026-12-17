@@ -317,6 +317,8 @@ export interface PollerHost {
   /** Refreshed from each observation the loop makes; feeds only the state text (S26). */
   noteObservation?: (paneId: string, obs: TaskObservation) => void;
   session: SessionIo;
+  /** A pane this session suspended on purpose: its watched exit is not an unexpected death. */
+  isSuspendedPane?: (paneId: string) => boolean;
   /** `onAccepted` fires only when pi took the message. A host that resolves the promise and never
    *  calls it claims no delivery — which is exactly the case a restart has to replay. */
   injectNotice(
@@ -850,6 +852,7 @@ export function createPoller(h: PollerHost): Poller {
               await park(recheckMs);
               continue;
             }
+            if (h.isSuspendedPane?.(paneId)) return;
             if (!sawAliveConsumed) return;
             goneAt ??= now();
             const announced = await announce({
