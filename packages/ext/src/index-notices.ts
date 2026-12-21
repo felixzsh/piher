@@ -52,9 +52,14 @@ export interface NoticeRow {
   id: string;
   /** What the worker was asked to do, in the words `list` prints. */
   description: string;
-  /** The word the row prints for what happened: one settlement's own outcome, or the budget's
-   *  non-settlement endings (`no-progress`, `no-report`), which are not task results. */
-  outcome: 'settled' | 'failed' | 'closed' | 'no-progress' | 'no-report';
+  /** The word the row prints for what happened: one settlement's own outcome, the budget's
+   *  non-settlement endings (`no-progress`, `no-report`), or a terminal notice's ending. */
+  outcome: 'settled' | 'failed' | 'closed' | 'no-progress' | 'no-report' | 'exited' | 'blocked' | 'check-in';
+  /** Which mechanism produced the row (S18); absent reads as settlement for older facts. */
+  source?: 'settlement' | 'terminal';
+  /** The shared ledger seq of the notice this row belongs to: lets an inline body advance the
+   *  body cursor without printing the seq in the row. */
+  bodySeq?: number;
   /** The report text, or null when this row carries none (see `note`). */
   body: string | null;
   /** One line for a row with no body: why there is none. Never withheld — it is a diagnosis, not
@@ -121,12 +126,20 @@ export function pendingBodiesLine(withheld: readonly string[]): string {
 
 /** One owed body as its own block: the row already went out, so this only has to say whose text it is. */
 function formatOwedBody(body: OwedBody): string {
-  return `${body.id} · report sent earlier\n${body.text}`;
+  const label = body.kind === 'terminal' ? 'terminal output sent earlier' : 'report sent earlier';
+  return `${body.id} · ${label}\n${body.text}`;
 }
 
 /** How a batch describes one row: identity first, then what the delivery did with its report. A row
  *  that carries the fact's `seq` names it before the address, so a listed fact is addressable.
  *  Exported for `inbox`, which renders ledger facts with the very same row a batch would print. */
+/** Remember the ledger seq behind a row without adding a visible field to the row a test
+ *  (or an older consumer) compares. */
+export function tagNoticeRowSeq(row: NoticeRow, seq: number): void {
+  if (row.bodySeq === seq) return;
+  Object.defineProperty(row, 'bodySeq', { value: seq, enumerable: false, configurable: true, writable: true });
+}
+
 export function formatNoticeRow(row: NoticeRow): string {
   const description = row.description === '' ? '(no description)' : row.description;
   const report = row.body === null ? 'no report' : `${Buffer.byteLength(row.body, 'utf8')} B`;
@@ -161,7 +174,14 @@ export function planNoticeBatch(
     const row = lone.row;
     const bytes = row?.body == null ? 0 : Buffer.byteLength(row.body, 'utf8');
     if (row?.body != null) inline.push(row.id);
-    return { text: lone.content, inline, withheld, inlineBytes: bytes, withholding: NOTHING_HELD };
+    return {
+      text: lone.content,
+      inline,
+      withheld,
+      inlineBytes: bytes,
+      withholding: NOTHING_HELD,
+      ...(row?.bodySeq !== undefined ? { bodiesThrough: row.bodySeq } : {}),
+    };
   }
   const allowance = bodyBudget;
   /** A body bigger than one delivery can carry is only ever carried alone — never inline in a batch,
@@ -209,6 +229,17 @@ export function planNoticeBatch(
     if (row.note !== undefined) lines.push(row.note);
     blocks.push(lines.join('\n'));
   }
+  // Bodies that travelled inline (or rows that had none) pay their ledger seq in order; a withheld
+  // body seals the prefix so the debt below it is never skipped. Only rows carrying a seq move the
+  // cursor, so hand-built notices in tests stay exactly as they were.
+  let prefixOpen = true;
+  for (const notice of notices) {
+    const row = notice.row;
+    if (!row || row.bodySeq === undefined) continue;
+    if (row.body !== null && !inline.includes(row.id)) { prefixOpen = false; continue; }
+    if (!prefixOpen) break;
+    if (bodiesThrough === undefined || row.bodySeq > bodiesThrough) bodiesThrough = row.bodySeq;
+  }
   /** Every withheld body is promised: a later delivery can always carry it, alone if need be. */
   const promised = [...withheld].sort();
   const state: WithholdingState = { promised };
@@ -227,6 +258,26 @@ export function planNoticeBatch(
   };
 }
 
+export type NoticeSource = 'settlement' | 'terminal';
+
+/** What a single notice delivery needs to keep its own channel (terminal card details vs the
+ *  settlement card). Absent means a settlement notice. */
+export interface NoticeDeliveryMeta {
+  kind: NoticeSource;
+  details?: unknown;
+  /** Terminal ownership identity, so a kill/removal can drop its buffered notice. */
+  terminalId?: string;
+  startedAt?: number;
+}
+
+export interface NoticeBatchMeta {
+  kind: 'batch';
+  allTerminal: boolean;
+  announcements: ReadonlyArray<NoticeDeliveryMeta>;
+}
+
+export type NoticeSendMeta = NoticeDeliveryMeta | NoticeBatchMeta;
+
 export interface NoticeBuffer {
   /** Hand one notice over. Resolving means the buffer has it — buffered while busy, or handed to pi.
    *  `row` is what a batch needs to keep this settlement legible once the batch is a list of rows.
@@ -239,8 +290,11 @@ export interface NoticeBuffer {
     onAccepted?: () => void,
     row?: NoticeRow,
     wake?: NoticeWakeInfo,
+    meta?: NoticeDeliveryMeta,
   ): Promise<void>;
   flush(mode: NoticeSendMode): Promise<void>;
+  /** Drop buffered notices that have not been delivered yet (a terminal killed or removed). */
+  dropPending(predicate: (entry: { paneId?: string; meta?: NoticeDeliveryMeta }) => boolean): void;
   /** E8: hold everything, including a flush, until the compaction's cut is done. A settlement that
    *  arrives in the window is RAM for a moment and a ledger fact forever; it is delivered after the
    *  cut instead of being summarized away with the prefix. */
@@ -263,6 +317,7 @@ export function createNoticeBuffer(opts: {
     mode: NoticeSendMode,
     card?: SettlementCard,
     wake?: boolean,
+    meta?: NoticeSendMeta,
   ) => Promise<boolean | void>;
   /** Running counts with the given panes set aside (the batch being delivered). Absent means no
    *  ledger is mounted, so nothing is pending and every delivery wakes, as before. */
@@ -281,7 +336,7 @@ export function createNoticeBuffer(opts: {
   const bodyBudget = opts.bodyBudgetBytes ?? noticeBodyBudgetBytes();
   type PendingNotice = {
     content: string; paneId?: string; card?: SettlementCard; onAccepted?: () => void; row?: NoticeRow;
-    wake?: NoticeWakeInfo;
+    wake?: NoticeWakeInfo; meta?: NoticeDeliveryMeta;
   };
   /** The wake verdict for one delivery, and the counts it was read from. Measured at send time
    *  with the batch's own panes set aside: a row buffered beside its siblings is already settled
@@ -313,10 +368,12 @@ export function createNoticeBuffer(opts: {
   };
   const pending: PendingNotice[] = [];
   /** Ask for the debt, then mark what this delivery settled. A missing reader (a test without a
-   *  ledger) simply means nothing is owed. */
-  const readOwed = async (): Promise<readonly OwedBody[]> => {
+   *  ledger) simply means nothing is owed. Facts being announced in this delivery are excluded:
+   *  their bodies ride (or are withheld) here, not as an older debt. */
+  const readOwed = async (currentSeqs: ReadonlySet<number>): Promise<readonly OwedBody[]> => {
     try {
-      return (await opts.owedBodies?.()) ?? [];
+      const owed = (await opts.owedBodies?.()) ?? [];
+      return owed.filter((body) => !currentSeqs.has(body.seq));
     } catch (err) {
       console.error(`piher: owed-body read failed: ${(err as Error)?.message ?? err}`);
       return [];
@@ -350,7 +407,7 @@ export function createNoticeBuffer(opts: {
     }
   };
   return {
-    async deliverNotice(content, paneId, card, onAccepted, row, wake) {
+    async deliverNotice(content, paneId, card, onAccepted, row, wake, meta) {
       const notice: PendingNotice = {
         content,
         paneId,
@@ -358,6 +415,7 @@ export function createNoticeBuffer(opts: {
         ...(onAccepted ? { onAccepted } : {}),
         ...(row ? { row } : {}),
         ...(wake ? { wake } : {}),
+        ...(meta ? { meta } : {}),
       };
       if (paused || opts.isBusy()) {
         pending.push(notice);
@@ -366,14 +424,15 @@ export function createNoticeBuffer(opts: {
       // Even a lone notice is planned: under the per-delivery budget it is byte for byte what it
       // always was. A body owed from an earlier delivery rides first, so a stream of settlements
       // cannot starve it.
-      const owed = await readOwed();
+      const currentSeqs = new Set<number>(row?.bodySeq !== undefined ? [row.bodySeq] : []);
+      const owed = await readOwed(currentSeqs);
       const plan = planNoticeBatch([{ content, ...(row ? { row } : {}) }], bodyBudget, owed, said);
       const verdict = verdictFor([notice]);
       const text = (plan?.text ?? content) + rosterLine(verdict);
       const keepsCard = text === content && owed.length === 0 ? card ?? undefined : undefined;
       let accepted: boolean | void;
       try {
-        accepted = await opts.send(text, 'followUp', keepsCard, verdict.wake);
+        accepted = await opts.send(text, 'followUp', keepsCard, verdict.wake, notice.meta ?? { kind: 'settlement' });
       } catch (err) {
         // pi drops prompts while the agent is mid-turn; holding the notice keeps it until a flush
         // can deliver it, instead of losing the settlement here.
@@ -397,13 +456,23 @@ export function createNoticeBuffer(opts: {
       paused = false;
     },
     paused: () => paused,
+    dropPending(predicate) {
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        const entry = pending[i]!;
+        if (predicate({ ...(entry.paneId !== undefined ? { paneId: entry.paneId } : {}), ...(entry.meta ? { meta: entry.meta } : {}) })) {
+          pending.splice(i, 1);
+        }
+      }
+    },
     async flush(mode) {
       // A flush inside a compaction would put the batch into the prefix being summarized (E8).
       if (paused) return;
       // Take the batch synchronously, before any await: a notice that arrives while this send is in
       // flight belongs to the next delivery, not to the message already being built.
       const flushed = pending.splice(0);
-      const owed = await readOwed();
+      const currentSeqs = new Set<number>();
+      for (const notice of flushed) if (notice.row?.bodySeq !== undefined) currentSeqs.add(notice.row.bodySeq);
+      const owed = await readOwed(currentSeqs);
       // A debt with nothing new behind it is still a delivery: otherwise the bodies withheld by the
       // last notice would wait for a settlement that may never come.
       if (flushed.length === 0 && owed.length === 0) return;
@@ -422,11 +491,19 @@ export function createNoticeBuffer(opts: {
       if (plan && plan.text !== '') {
         let accepted: boolean | void;
         try {
+          const meta: NoticeSendMeta = flushed.length === 1
+            ? flushed[0]!.meta ?? { kind: 'settlement' }
+            : {
+              kind: 'batch',
+              allTerminal: flushed.length > 0 && flushed.every((n) => n.meta?.kind === 'terminal'),
+              announcements: flushed.map((n) => n.meta ?? { kind: 'settlement' }),
+            };
           accepted = await opts.send(
             plan.text + rosterLine(verdict),
             mode,
             flushed.length === 1 ? flushed[0]!.card : undefined,
             verdict.wake,
+            meta,
           );
         } catch {
           requeue(flushed);

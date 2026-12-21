@@ -9,6 +9,8 @@ import { existsSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { cordisGet } from '../cordis-services.ts';
 import { CORE_REQUIRED, type CoreClientLike, type CoreEnv, type TerminalInfo } from '../core-client.ts';
+import { terminalControlFromClient, type TerminalControlPort } from '../terminal-runtime.ts';
+import type { NoticeService } from '../notice-service.ts';
 import {
   Semaphore,
   SUBAGENT_OUTPUT_SCHEMA,
@@ -112,6 +114,10 @@ const SUBTREE_UNREACHED =
 
 export interface SubagentDeps {
   client: CoreClientLike;
+  /** The terminal service control port (S2/S17); absent builds one over the client. */
+  terminal?: TerminalControlPort;
+  /** The shared notice service (S18); absent keeps the isolated-mount notice fallback. */
+  notice?: NoticeService;
   env: CoreEnv | null;
   /** Extension entry (index.ts) path — launchLine `-e`. */
   extPath: string;
@@ -492,13 +498,18 @@ export default function subagentPlugin(ctx: Context): void {
    * different repository. Without a repository there is nowhere durable to write, so it stays in
    * memory and the session behaves exactly as it did before the ledger.
    */
-  const ledger = openSettlementLedger({
+  const ledger: SettlementLedger = d.notice?.ledger ?? openSettlementLedger({
     file: settlementLedgerPath(d.getCwd?.() ?? process.cwd(), d.getSessionId()),
   });
+  const control = d.terminal ?? terminalControlFromClient(client);
   /** Point the ledger at the workspace the session actually restored in (a checkpoint may have
    *  moved it). A directory in no repository keeps its records under the agent dir, so the facts
    *  survive there too; no file at all means the session has no id to name one. */
   function ledgerFor(cwd: string): SettlementLedger {
+    if (d.notice) {
+      d.notice.repoint(cwd);
+      return d.notice.ledger;
+    }
     const file = settlementLedgerPath(cwd, d.getSessionId());
     ledger.repoint(file);
     return ledger;
@@ -657,7 +668,7 @@ export default function subagentPlugin(ctx: Context): void {
         }
         writeRecord(entry);
       }
-      await retirePane(client, entry.gen.paneId);
+      await retirePane(control, entry.gen.paneId);
     })();
   }
 
@@ -773,12 +784,14 @@ export default function subagentPlugin(ctx: Context): void {
 
   const session = createSessionIo({
     client,
+    terminal: control,
     getSessionId: d.getSessionId,
     sessionsDir: defaultAgentSessionsDir,
     getTaskIdForPane: (paneId: string) => panes.get(paneId) ?? null,
   });
   const spawn = createSpawner({
     client,
+    terminal: control,
     env,
     runtime,
     git,
@@ -788,6 +801,7 @@ export default function subagentPlugin(ctx: Context): void {
   });
   const pollerHost: PollerHost = {
     client,
+    terminal: control,
     sessionRoot,
     tasks,
     panes,
@@ -816,7 +830,7 @@ export default function subagentPlugin(ctx: Context): void {
   async function readLiveTerminalIds(): Promise<ReadonlySet<string> | null> {
     if (!client.available) return null;
     try {
-      return new Set((await client.listTerminals()).map((terminal) => terminal.id));
+      return new Set((await control.listTerminals()).map((terminal) => terminal.id));
     } catch {
       return null;
     }
@@ -1070,8 +1084,8 @@ export default function subagentPlugin(ctx: Context): void {
     // and retire it here — the row keeps pointing at the generation it had.
     const ready = await waitReady(spawned.paneId, undefined, { keepPane: false });
     if (!ready.ok) {
-      try { await client.kill(spawned.paneId); } catch { /* already gone */ }
-      try { await client.remove(spawned.paneId); } catch { /* core reaps finished terminals */ }
+      try { await control.kill(spawned.paneId); } catch { /* already gone */ }
+      try { await control.remove(spawned.paneId); } catch { /* core reaps finished terminals */ }
       throw new Error(`${ready.message} Task ${entry.taskId} still points at pane ${entry.gen.paneId}.`);
     }
     const previousPaneId = entry.gen.paneId;
@@ -1650,7 +1664,7 @@ export default function subagentPlugin(ctx: Context): void {
     // The core reports what happened to the turn, so the result states it instead of inferring it
     // (spec S17).
     try {
-      const outcome = await client.interrupt(entry.gen.paneId);
+      const outcome = await control.interrupt(entry.gen.paneId);
       // A core that will not say what happened to the turn is not a failure of the interrupt: the
       // request went out. The result says which of the two it is (spec S17 keeps the core the
       // authority on an ending, so nothing here is inferred).
@@ -1680,7 +1694,7 @@ export default function subagentPlugin(ctx: Context): void {
    */  async function interruptBelow(
     entry: TaskEntry,
   ): Promise<{ text: string; interrupted: string[] }> {
-    const below = await interruptSubtree(client, entry.gen.paneId);
+    const below = await interruptSubtree(control, entry.gen.paneId);
     if (below.unverified) {
       return { text: SUBTREE_UNREACHED, interrupted: below.interrupted };
     }
@@ -1762,7 +1776,7 @@ export default function subagentPlugin(ctx: Context): void {
     }
     let below: TerminalInfo[];
     try {
-      below = await client.descendants(entry.gen.paneId);
+      below = await control.descendants(entry.gen.paneId);
     } catch (err) {
       return toolError(
         `Error: could not read the subtree of subagent ${taskRef(entry.gen)} — suspend refused rather `
@@ -1779,12 +1793,12 @@ export default function subagentPlugin(ctx: Context): void {
     const paneId = entry.gen.paneId;
     suspendedPanes.add(paneId);
     try {
-      await client.kill(paneId);
+      await control.kill(paneId);
     } catch (err) {
       suspendedPanes.delete(paneId);
       return toolError(`Error: failed to suspend subagent ${taskRef(entry.gen)}: ${(err as Error).message}`);
     }
-    try { await client.remove(paneId); } catch { /* the pane is already finished; suspend freed the process */ }
+    try { await control.remove(paneId); } catch { /* the pane is already finished; suspend freed the process */ }
     noteObservation(entry.taskId, { paneExists: false, agentStatus: null, lastActivityMs: null });
     return {
       content: [{
@@ -1857,7 +1871,7 @@ export default function subagentPlugin(ctx: Context): void {
     // enumerated and killed bottom-up by piher and confirmed with a fresh snapshot, because the
     // core's cascade returns only the target's terminal and its completion is not observable (the
     // plan's U1). A worker has no descendants, so its retire reads exactly as before.
-    const reap = await reapSubtree(client, entry.gen.paneId);
+    const reap = await reapSubtree(control, entry.gen.paneId);
     // The record survives the pane so the decision is durable: `list` and the refusals answer from it.
     writeRetireRecord(recordCwd, entry);
     // S17: the answer states what the reaping READ, not what it hoped. A cascade's completion is
@@ -1965,6 +1979,7 @@ export default function subagentPlugin(ctx: Context): void {
 
   const spawnAction = createSpawnAction({
     client,
+    terminal: control,
     env,
     subSemaphore,
     tasks,
@@ -1997,6 +2012,7 @@ export default function subagentPlugin(ctx: Context): void {
 
   const outputActionDeps = {
     client,
+    terminal: control,
     resolveEntry: (rawId: string, cwd?: string) => {
       const resolved = resolveSubEntry(rawId, cwd);
       if (!('error' in resolved) && !resolved.foreign) refreshFromRecord(resolved.entry);

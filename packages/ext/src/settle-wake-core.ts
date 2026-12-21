@@ -68,6 +68,9 @@ export interface NoticeWakeInfo {
    *  background, so it never holds the frontier. Absent means blocking — the safe default for
    *  every notice that predates the declaration. */
   blocking: boolean;
+  /** Explicit wake decision for a notice whose own semantics fix it (a terminal exit wakes per
+   *  `blocking`; a check-in never wakes). Absent lets the shared policy decide. */
+  wake?: boolean;
 }
 
 export interface NoticeWakeInput {
@@ -86,6 +89,7 @@ export interface NoticeWakeInput {
  * task of any kind. Everything else waits: it rides the frontier wake, a blocked/failed wake,
  * or the person's own next prompt, whichever comes first. */
 export function planNoticeWake(input: NoticeWakeInput): { wake: boolean } {
+  if (input.info.wake !== undefined) return { wake: input.info.wake };
   if (input.info.kind !== 'settled') return { wake: true };
   if (input.info.blocking && input.barrierPendingAfter === 0) return { wake: true };
   if (input.totalPendingAfter === 0) return { wake: true };

@@ -292,6 +292,8 @@ export interface OwedBody {
   /** The pane / agent id whose report this is. */
   id: string;
   text: string;
+  /** The notice source; absent/`settlement` print the report wording, `terminal` the tail wording. */
+  kind?: 'settlement' | 'terminal';
 }
 
 /**

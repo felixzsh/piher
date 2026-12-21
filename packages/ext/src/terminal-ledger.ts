@@ -13,6 +13,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import { swallow } from './swallow.ts';
 import { repoTasksDir } from './task-store.ts';
+import type { NoticeRow } from './index-notices.ts';
 
 export const TERMINAL_NOTICE_KINDS = ['exit', 'blocked', 'checkin'] as const;
 export type TerminalNoticeKind = (typeof TERMINAL_NOTICE_KINDS)[number];
@@ -32,6 +33,8 @@ export interface TerminalNoticeFact {
   details: Record<string, unknown>;
   /** False stores the notice silently (rides the next turn) instead of waking the master. */
   wake: boolean;
+  /** The row a batch prints for this notice; absent on a fact written before rows were unified. */
+  row?: NoticeRow;
 }
 
 function isKind(value: unknown): value is TerminalNoticeKind {
@@ -48,6 +51,7 @@ export function formatTerminalNoticeFact(fact: TerminalNoticeFact): string {
     content: fact.content,
     details: fact.details,
     wake: fact.wake,
+    ...(fact.row === undefined ? {} : { row: fact.row }),
   });
 }
 
@@ -63,6 +67,9 @@ export function parseTerminalNoticeFact(value: unknown): TerminalNoticeFact | nu
   if (typeof rec.content !== 'string') return null;
   if (rec.details === null || typeof rec.details !== 'object' || Array.isArray(rec.details)) return null;
   if (typeof rec.wake !== 'boolean') return null;
+  const row = rec.row === null || typeof rec.row !== 'object' || Array.isArray(rec.row)
+    ? undefined
+    : rec.row as NoticeRow;
   return {
     seq: rec.seq,
     at: rec.at,
@@ -72,6 +79,7 @@ export function parseTerminalNoticeFact(value: unknown): TerminalNoticeFact | nu
     content: rec.content,
     details: rec.details as Record<string, unknown>,
     wake: rec.wake,
+    ...(row === undefined ? {} : { row }),
   };
 }
 

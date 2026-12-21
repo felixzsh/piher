@@ -3,6 +3,7 @@
  * Nothing here runs on a timer; a task's pane lives until its master retires it or the process ends.
  */
 import type { CoreClientLike, TerminalInfo } from './core-client.ts';
+import type { TerminalControlPort } from './terminal-runtime.ts';
 import { sessionStatePath } from './session-state.ts';
 import {
   isRetired, type TaskEntry, type TaskRow,
@@ -14,11 +15,11 @@ import { readSpawns, readTaskRecord, readTaskView, seedTaskView, TASK_VIEW_NAME 
 /** `terminal.kill` then `terminal.rm` — the app closes the pane, and its tab goes with the last
  *  terminal. A terminal that already exited is not an error, and neither is one core reaped itself. */
 export async function retirePane(
-  client: Pick<CoreClientLike, 'kill' | 'remove'>,
+  control: Pick<TerminalControlPort, 'kill' | 'remove'>,
   paneId: string,
 ): Promise<void> {
-  try { await client.kill(paneId); } catch { /* already exited */ }
-  try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
+  try { await control.kill(paneId); } catch { /* already exited */ }
+  try { await control.remove(paneId); } catch { /* core reaps finished terminals */ }
 }
 
 /** What one reap of a subtree established (S17). */
@@ -64,7 +65,7 @@ const REAP_READS = 3;
  * says so instead.
  */
 export async function reapSubtree(
-  client: Pick<CoreClientLike, 'kill' | 'remove' | 'descendants' | 'listTerminals'>,
+  control: Pick<TerminalControlPort, 'kill' | 'remove' | 'descendants' | 'listTerminals'>,
   paneId: string,
 ): Promise<SubtreeReap> {
   const killed: string[] = [];
@@ -74,11 +75,11 @@ export async function reapSubtree(
   for (let round = 0; round < REAP_READS; round++) {
     let below: TerminalInfo[];
     try {
-      below = await client.descendants(paneId);
+      below = await control.descendants(paneId);
     } catch {
       // Nothing was enumerated, so nothing may be claimed: the target is still retired, and the
       // caller says out loud that what was below it is unknown.
-      await retirePane(client, paneId);
+      await retirePane(control, paneId);
       return { killed, stillRunning: [], emptiedInRead: null, reads, unverified: true };
     }
     reads += 1;
@@ -91,17 +92,17 @@ export async function reapSubtree(
     // still be taking it down, and `retirePane` tolerates a pane that is already gone.
     for (const terminal of below) {
       if (!seen.has(terminal.id)) { seen.add(terminal.id); killed.push(terminal.id); }
-      await retirePane(client, terminal.id);
+      await retirePane(control, terminal.id);
     }
   }
-  await retirePane(client, paneId);
+  await retirePane(control, paneId);
   // The confirmation reads the terminals this reap closed, off one fresh listing: one the core kept
   // is named, and one it took down is gone from it. It never re-walks the subtree, because the
   // target's own exit may take the parent edges the walk needs — a blind read must not pass for a
   // clean tree.
   const ids = new Set(killed);
   try {
-    const listed = await client.listTerminals();
+    const listed = await control.listTerminals();
     const still = listed.filter((terminal) => terminal.state === 'live' && ids.has(terminal.id)).map((terminal) => terminal.id);
     return { killed, stillRunning: still, emptiedInRead, reads, unverified: false };
   } catch {
@@ -115,18 +116,18 @@ export async function reapSubtree(
  * master does not leave its own workers burning tokens behind it.
  */
 export async function interruptSubtree(
-  client: Pick<CoreClientLike, 'interrupt' | 'descendants'>,
+  control: Pick<TerminalControlPort, 'interrupt' | 'descendants'>,
   paneId: string,
 ): Promise<{ interrupted: string[]; unverified: boolean }> {
   let below: TerminalInfo[];
   try {
-    below = await client.descendants(paneId);
+    below = await control.descendants(paneId);
   } catch {
     return { interrupted: [], unverified: true };
   }
   const interrupted = below.map((terminal) => terminal.id);
   for (const id of interrupted) {
-    try { await client.interrupt(id); } catch { /* already finished: nothing to stop */ }
+    try { await control.interrupt(id); } catch { /* already finished: nothing to stop */ }
   }
   return { interrupted, unverified: false };
 }

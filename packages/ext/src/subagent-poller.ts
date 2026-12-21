@@ -6,6 +6,7 @@
  */
 import { Context } from '@deepseek-ai/cordis';
 import type { CoreClientLike, CoreStatus, TerminalInfo } from './core-client.ts';
+import { terminalControlFromClient, type TerminalControlPort } from './terminal-runtime.ts';
 import {
   applyReportedSessionFile, isRetired, isSpent, taskForPane, type TaskEntry, type TaskObservation,
   type SubtreeAccount,
@@ -13,7 +14,7 @@ import {
 import { runtimePolicy, type RuntimePolicy } from './runtime-policy.ts';
 import { formatFailureNotice, formatSettlementNotice, formatSubtreeNote } from './vocab.ts';
 import { settlementCard, type SettlementCard, type SettlementOutcome } from './settlement-card.ts';
-import { planNoticeBatch, type NoticeRow, type NoticeWakeInfo } from './index-notices.ts';
+import { planNoticeBatch, tagNoticeRowSeq, type NoticeRow, type NoticeWakeInfo } from './index-notices.ts';
 import { buildBlockedGateNotice, reportFingerprint } from './subagent-core.ts';
 import { planReportDelivery, readReportDocument, reportDeliveryKey, reportDocName } from './report-documents.ts';
 import { planLedgerReplay, type SettlementEvent, type SettlementEventKind, type SettlementLedger } from './settlement-ledger.ts';
@@ -310,6 +311,8 @@ export async function disposeSessionRoot(root: Context): Promise<void> {
 
 export interface PollerHost {
   client: CoreClientLike;
+  /** The terminal service control port (S2/S17); absent builds one over the client. */
+  terminal?: TerminalControlPort;
   sessionRoot: Context;
   tasks: Map<string, TaskEntry>;
   panes: Map<string, string>;
@@ -396,7 +399,7 @@ function acceptSettlement(
       // this row points at now may be a live one.
       if (row.lifecycle === 'one-shot') {
         if (h.reclaim) h.reclaim(row);
-        else void retirePane(h.client, row.gen.paneId);
+        else void retirePane(h.terminal ?? terminalControlFromClient(h.client), row.gen.paneId);
       }
     }
   }
@@ -434,7 +437,8 @@ export function createPoller(h: PollerHost): Poller {
   const deliveredReports = new Set<string>();
   const now = h.now ?? Date.now;
   const timeoutMs = h.policy?.subagentTimeoutMs ?? runtimePolicy.subagentTimeoutMs;
-  const watch = h.client.watchChildren();
+  const terminal = h.terminal ?? terminalControlFromClient(h.client);
+  const watch = terminal.watchChildren();
 
   /**
    * The card a poller decision draws: a failure carries the same agent and elapsed fields a settle
@@ -470,7 +474,7 @@ export function createPoller(h: PollerHost): Poller {
     if (!info) {
       // Not in the snapshot: a fresh spawn racing its `created` event, or a terminal that is gone.
       try {
-        info = await h.client.getTerminal(paneId);
+        info = await terminal.getTerminal(paneId);
       } catch {
         // An unreachable socket must not be read as a dead terminal — and it is blindness, not work.
         return { state: null, alive: true, turn: null, blind: true, ending: null, statusMsg: null };
@@ -554,6 +558,7 @@ export function createPoller(h: PollerHost): Poller {
       });
       // The file this fact was written to: the acceptance below records its cursor there, and only
       // while the ledger still answers for that file (a notice can wait out a checkout change).
+      tagNoticeRowSeq(input.row, event.seq);
       const epoch = h.ledger.epoch();
       awaitingAccept = true;
       try {
@@ -1104,7 +1109,7 @@ function acceptReplay(h: PollerHost, event: SettlementEvent, epoch: number): voi
       h.writeRecord(row);
       if (row.lifecycle === 'one-shot') {
         if (h.reclaim) h.reclaim(row);
-        else void retirePane(h.client, row.gen.paneId);
+        else void retirePane(h.terminal ?? terminalControlFromClient(h.client), row.gen.paneId);
       }
     }
   }
@@ -1184,20 +1189,17 @@ export async function replaySettlements(h: PollerHost): Promise<number> {
       ? `re-delivered from the piher ledger (seq ${event.seq}, ${taskNote})${reuseNote}: this is its first delivery`
       : `re-delivered from the piher ledger (seq ${event.seq}, ${taskNote}) and it FAILED (${reason})`
         + `${reuseNote}: this is its first delivery`;
-    carried.push({
-      event,
-      content,
-      card,
-      row: {
-        id: event.pane,
-        description: row?.description ?? '',
-        // The row says what the fact was, as the live delivery does: a pane that went is `closed`,
-        // not a failure, and the budget's endings are failures of the wait, not of the task.
-        outcome: event.kind === 'settled' ? 'settled' : event.kind === 'pane-gone' ? 'closed' : 'failed',
-        body: report,
-        note,
-      },
-    });
+    const carriedRow: NoticeRow = {
+      id: event.pane,
+      description: row?.description ?? '',
+      // The row says what the fact was, as the live delivery does: a pane that went is `closed`,
+      // not a failure, and the budget's endings are failures of the wait, not of the task.
+      outcome: event.kind === 'settled' ? 'settled' : event.kind === 'pane-gone' ? 'closed' : 'failed',
+      body: report,
+      note,
+    };
+    tagNoticeRowSeq(carriedRow, event.seq);
+    carried.push({ event, content, card, row: carriedRow });
   }
   const batch = planNoticeBatch(carried.map(({ content, row }) => ({ content, row })));
   if (batch === null || batch.text === '') return 0;

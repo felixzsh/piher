@@ -13,7 +13,7 @@
  */
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { installRenderers } from './renderers.ts';
-import { SETTLEMENT_CUSTOM_TYPE, sendSettlementNotice } from './settlement-card.ts';
+import { SETTLEMENT_CUSTOM_TYPE } from './settlement-card.ts';
 import { createCoreClient } from './core-client.ts';
 import type { DocWatch } from './core-client.ts';
 import { bareSessionId, readSessionFile, readTurnClosing, resolveSessionFileValue } from './session-tail.ts';
@@ -38,7 +38,7 @@ import {
   type DelegationContext,
 } from './delegation-core.ts';
 import { widgetLines } from './tree-view.ts';
-import { createNoticeBuffer } from './index-notices.ts';
+import { createNoticeService } from './notice-service.ts';
 import { createCompactionGate } from './compaction-gate.ts';
 import { installWriteLocks } from './index-locks.ts';
 import { installConfigCommand } from './config-command.ts';
@@ -164,30 +164,19 @@ export default async function (pi: ExtensionAPI) {
   /** True while the agent is in a turn, or after an abort that must not wake a new run. */
   const agentIsBusy = (): boolean => agentActive || lastStopReason === ABORT_STOP_REASON;
 
-  const notices = createNoticeBuffer({
+  const notices = createNoticeService({
+    pi,
+    client,
+    getSessionId: () => sessionId,
+    // The plugins repoint the shared ledger at the session checkout on start/tree.
+    getCwd: () => process.cwd(),
     // pi core rejects prompts while the agent is mid-turn (and drops fire-and-forget sends), so a
-    // settlement landing in that window must stay buffered until the run settles — otherwise the
-    // result is lost with nobody left to retry it.
+    // notice landing in that window stays buffered until the run settles.
     isBusy: agentIsBusy,
-    send: (content, mode, card, wake) => sendSettlementNotice(pi, {
-      content,
-      mode,
-      ...(card ? { card } : {}),
-      cardsRendered,
-      // The wake planner's verdict: false stores the notice without a turn (see settle-wake-core).
-      triggerTurn: wake !== false,
-    }),
-    // The counts behind that verdict, measured by the plugin that owns the rows.
+    cardsRendered,
+    // The counts behind the wake verdict, measured by the plugin that owns the rows.
     pendingCounts: (excludePanes) => subagentPort.current?.pendingWakeCounts?.(excludePanes)
       ?? { barrierPending: 0, totalPending: 0 },
-    // The ledger that records what pi accepted is the subagent plugin's (it writes the facts); the
-    // buffer only knows the batch boundary. While no plugin is mounted there is no cursor to move,
-    // so a batch without a ledger is one step per notice — which is the case with no delivery either.
-    openBatch: () => subagentPort.current?.openDeliveryBatch?.() ?? null,
-    // E14: a body the notice could not carry is a debt the extension pays, not a read the master must
-    // remember to ask for (S27). The port owns the ledger, so the debt and its cursor live there.
-    owedBodies: () => subagentPort.current?.owedBodies?.() ?? Promise.resolve([]),
-    onBodiesDelivered: (seq) => subagentPort.current?.markBodiesDelivered?.(seq),
   });
   const deliverNotice = notices.deliverNotice;
 
@@ -565,6 +554,7 @@ export default async function (pi: ExtensionAPI) {
       extPath: fileURLToPath(import.meta.url),
       port: subagentPort,
       deliverNotice,
+      noticeService: notices,
       getSessionId: () => sessionId,
       // S8/S4: the base every agent name resolves against, and the composed manifest this process holds.
       getAgentBase: () => agentBase,

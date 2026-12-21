@@ -21,6 +21,7 @@ import {
   type SendResult,
   type TerminalInfo,
   type WaitOutcome,
+  type WorkerWatch,
 } from './core-client.ts';
 import { optionValue } from './options.ts';
 import { placementLabelsForCwd } from './space-placement-service.ts';
@@ -166,7 +167,38 @@ export interface TerminalWaitOptions {
   timeoutMs: number;
 }
 
+/** A subagent worker launch: the terminal service creates the pane with the raw argv, no tee and
+ *  no terminal notice watch (the subagent surface owns that pane and its settlement). */
+export interface WorkerLaunchInput {
+  argv: readonly string[];
+  cwd: string;
+  env: Record<string, string>;
+  labels: Record<string, string>;
+}
+
+/**
+ * The terminal service's control port (S2/S17): every module that needs to launch, observe or
+ * drive a terminal goes through this interface, so only `terminal-runtime.ts` calls the core's
+ * terminal RPC methods. A test that has no service mounts the same port over a fake client.
+ */
+export interface TerminalControlPort {
+  launch(input: WorkerLaunchInput): Promise<{ paneId: string; info: TerminalInfo }>;
+  send(id: string, text: string, opts?: { force?: boolean; if?: 'idle' | 'working' }): Promise<SendResult>;
+  keys(id: string, keys: readonly string[]): Promise<void>;
+  interrupt(id: string): Promise<InterruptOutcome>;
+  kill(id: string): Promise<void>;
+  remove(id: string): Promise<void>;
+  descendants(id: string): Promise<TerminalInfo[]>;
+  listTerminals(opts?: { all?: boolean }): Promise<TerminalInfo[]>;
+  getTerminal(id: string): Promise<TerminalInfo | null>;
+  read(id: string, opts?: { lines?: number }): Promise<ReadBuffer>;
+  watchChildren(): WorkerWatch;
+  placementLabels(): Promise<Record<string, string>>;
+}
+
 export interface TerminalService {
+  /** The control port other modules use instead of touching the core client directly. */
+  readonly control: TerminalControlPort;
   run(input: TerminalRunInput): Promise<TerminalRecord>;
   find(raw: unknown): TerminalRecord | null;
   records(): TerminalRecord[];
@@ -190,6 +222,33 @@ export interface TerminalService {
   adopt(): Promise<void>;
   remove(record: TerminalRecord): Promise<void>;
   dispose(): void;
+}
+
+/** The control port over a core client, for isolated mounts and tests without a service. */
+export function terminalControlFromClient(client: CoreClientLike): TerminalControlPort {
+  return {
+    launch: async (input) => {
+      const info = await client.run({
+        argv: [...input.argv],
+        cwd: input.cwd,
+        env: input.env,
+        labels: input.labels,
+        noNotify: true,
+      });
+      return { paneId: info.id, info };
+    },
+    send: (id, text, opts) => client.send(id, text, opts),
+    keys: (id, keys) => client.keys(id, keys),
+    interrupt: (id) => client.interrupt(id),
+    kill: (id) => client.kill(id),
+    remove: (id) => client.remove(id),
+    descendants: (id) => client.descendants(id),
+    listTerminals: (opts) => client.listTerminals(opts),
+    getTerminal: (id) => client.getTerminal(id),
+    read: (id, opts) => client.read(id, opts),
+    watchChildren: () => client.watchChildren(),
+    placementLabels: () => client.placementLabels(),
+  };
 }
 
 export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
@@ -909,7 +968,32 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     }
   }
 
+  const control: TerminalControlPort = {
+    launch: async (input) => {
+      const info = await client.run({
+        argv: [...input.argv],
+        cwd: input.cwd,
+        env: input.env,
+        labels: input.labels,
+        noNotify: true,
+      });
+      return { paneId: info.id, info };
+    },
+    send: (id, text, opts) => client.send(id, text, opts),
+    keys: (id, keys) => client.keys(id, keys),
+    interrupt: (id) => client.interrupt(id),
+    kill: (id) => client.kill(id),
+    remove: (id) => client.remove(id),
+    descendants: (id) => client.descendants(id),
+    listTerminals: (opts) => client.listTerminals(opts),
+    getTerminal: (id) => client.getTerminal(id),
+    read: (id, opts) => client.read(id, opts),
+    watchChildren: () => client.watchChildren(),
+    placementLabels: () => client.placementLabels(),
+  };
+
   return {
+    control,
     run,
     find,
     records: () => [...records.values()],

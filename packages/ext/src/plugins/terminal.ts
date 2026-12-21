@@ -19,29 +19,20 @@ import {
 import { toolError } from '../tool-error.ts';
 import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
 import { HerdrApp } from '../worktree-io.ts';
-import { createTerminalService } from '../terminal-runtime.ts';
-import {
-  openTerminalNoticeLedger,
-  terminalNoticeLedgerPath,
-  type TerminalNoticeFact,
-  type TerminalNoticeKind,
-} from '../terminal-ledger.ts';
+import type { TerminalService } from '../terminal-runtime.ts';
+import { createTerminalLayer } from '../terminal-layer.ts';
+import { createNoticeService, type NoticeService } from '../notice-service.ts';
 import {
   DEFAULT_TIMEOUT_S,
   DEFAULT_WAIT_S,
   MAX_LOG_LINES,
-  TERMINAL_NOTICE_CUSTOM_TYPE,
   clampTimeoutS,
   formatForeignTerminalListLine,
-  formatTerminalBlocked,
-  formatTerminalCheckIn,
   formatTerminalListLine,
-  formatTerminalNotice,
   formatTerminalStatus,
   listedTerminals,
   readLogSlice,
   terminalLogLabel,
-  terminalNoticeDetails,
   type TerminalRecord,
 } from '../terminal-core.ts';
 
@@ -62,6 +53,10 @@ export interface TerminalDeps {
   getSessionId?: () => string;
   /** Checkout the session's notice ledger lives under; default the process cwd. */
   getCwd?: () => string;
+  /** The shared notice service (production mount); absent creates a local one. */
+  notice?: NoticeService;
+  /** The shared terminal service (production mount); absent creates one. */
+  service?: TerminalService;
 }
 
 type ToolParams = Record<string, unknown> | undefined;
@@ -84,7 +79,7 @@ const TERMINAL_DESCRIPTION = [
 const TERMINAL_MANUAL = [
   'terminal manual — `help` returns this.',
   '',
-  'run — program (`argv`, no shell) or shell line (`command`, bash -o pipefail); `name`, `cwd`, `machine` (`machine/t7`; `hc machine ls`), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true wakes; false stores silently, blocked/failed still wake). Placement follows cwd; no space opens no pane and still runs.',
+  'run — program (`argv`, no shell) or shell line (`command`, bash -o pipefail); `name`, `cwd` (default: session cwd locally, machine home remotely), `machine` (`machine/t7`; `hc machine ls`), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true wakes; false stores silently, blocked/failed still wake). Placement follows cwd; no space opens no pane and still runs.',
   '',
   'send — `terminal` + non-empty `text`; pastes/Enter (`enter`; false types raw keys and rejects with `if`). `if` idle|working gates; `force: true` answers a blocked prompt. Reports `started`, never claims an unproven paste.',
   'keys — `terminal` + non-empty `keys` (enter, esc, up, ctrl+c, ...).',
@@ -156,117 +151,17 @@ export default function terminalPlugin(ctx: Context): void {
   const currentSessionId = (): string => d.getSessionId?.() ?? '';
   const currentCwd = (): string => d.getCwd?.() ?? process.cwd();
 
-  /* ── durable notices: append the fact, then send; cursor only after pi accepted ── */
-  const ledger = openTerminalNoticeLedger({
-    file: terminalNoticeLedgerPath(currentCwd(), currentSessionId()),
-  });
-  type NoticeMode = 'steer' | 'followUp';
+  /* ── durable notices: the shared notice service owns the ledger, buffer, wake and budget ── */
   let agentActive = false;
-  let paused = false;
-  let flushing = false;
-  const pending: TerminalNoticeFact[] = [];
-  const pendingSeqs = new Set<number>();
-
-  function sendFact(fact: TerminalNoticeFact, mode: NoticeMode): boolean {
-    try {
-      if (typeof pi.sendMessage === 'function') {
-        pi.sendMessage(
-          { customType: TERMINAL_NOTICE_CUSTOM_TYPE, content: fact.content, display: true, details: fact.details },
-          { deliverAs: mode, triggerTurn: fact.wake },
-        );
-        return true;
-      }
-      if (typeof pi.sendUserMessage === 'function') {
-        // A plain user message cannot store silently: wake rather than lose an unread notice.
-        pi.sendUserMessage(fact.content, { deliverAs: mode, triggerTurn: true });
-        return true;
-      }
-      return false;
-    } catch {
-      // Refused: the fact stays in the ledger and pending, never marked delivered.
-      return false;
-    }
-  }
-
-  async function flushPending(mode: NoticeMode = 'steer'): Promise<void> {
-    if (paused || flushing) return;
-    flushing = true;
-    try {
-      while (!paused && pending.length > 0) {
-        const fact = pending[0]!;
-        if (ledger.isDelivered(fact.seq)) {
-          pending.shift();
-          pendingSeqs.delete(fact.seq);
-          continue;
-        }
-        if (!sendFact(fact, mode)) break;
-        ledger.markDelivered(fact.seq);
-        pending.shift();
-        pendingSeqs.delete(fact.seq);
-      }
-    } finally {
-      flushing = false;
-    }
-  }
-
-  function queueFact(fact: TerminalNoticeFact): void {
-    if (ledger.isDelivered(fact.seq) || ledger.isFactCancelled(fact)) return;
-    if (pendingSeqs.has(fact.seq)) return;
-    pendingSeqs.add(fact.seq);
-    pending.push(fact);
-    if (!agentActive && !paused) void flushPending('steer');
-  }
-
-  function publishNotice(input: {
-    kind: TerminalNoticeKind;
-    terminalId: string;
-    startedAt: number;
-    key: string;
-    content: string;
-    details: Record<string, unknown>;
-    wake: boolean;
-  }): void {
-    if (ledger.isTerminalCancelled(input.terminalId, input.startedAt)) return;
-    const fact = ledger.append({
-      at: Date.now(),
-      kind: input.kind,
-      key: input.key,
-      terminalId: input.terminalId,
-      content: input.content,
-      details: input.details,
-      wake: input.wake,
-    });
-    queueFact(fact);
-  }
-
-  function replayUnread(): void {
-    for (const fact of ledger.events()) {
-      if (!ledger.isDelivered(fact.seq)) queueFact(fact);
-    }
-    if (!agentActive && !paused && pending.length > 0) void flushPending('steer');
-  }
-
-  function repointLedger(cwd: string): void {
-    ledger.repoint(terminalNoticeLedgerPath(cwd, currentSessionId()));
-    pending.length = 0;
-    pendingSeqs.clear();
-  }
-
-  function cancelNoticesFor(record: TerminalRecord): void {
-    const terminalId = record.id;
-    ledger.cancelTerminal(terminalId, record.startedAt);
-    for (let i = pending.length - 1; i >= 0; i -= 1) {
-      if (pending[i]!.terminalId !== terminalId) continue;
-      pendingSeqs.delete(pending[i]!.seq);
-      pending.splice(i, 1);
-    }
-    const doomed = ledger.events()
-      .filter((fact) => fact.terminalId === terminalId && !ledger.isDelivered(fact.seq))
-      .map((fact) => fact.seq);
-    for (const seq of doomed) ledger.cancel(seq);
-  }
-
-  const service = createTerminalService({
+  const notice = d.notice ?? createNoticeService({
+    pi,
+    client,
+    getSessionId: currentSessionId,
+    getCwd: currentCwd,
+    isBusy: () => agentActive,
+  });
+  const service = d.service ?? createTerminalLayer({
+    notice,
     client,
     env,
     appSpaces,
@@ -274,64 +169,6 @@ export default function terminalPlugin(ctx: Context): void {
     ...(d.logDir !== undefined ? { logDir: d.logDir } : {}),
     ...(d.getSessionId !== undefined ? { getSessionId: d.getSessionId } : {}),
     ...(d.getCwd !== undefined ? { getCwd: d.getCwd } : {}),
-    isTerminalCancelled: (id, startedAt) => ledger.isTerminalCancelled(id, startedAt),
-    onExit: (record, tail) => {
-      const failed = record.status === 'failed'
-        || (record.status === 'finished' && (record.exitCode === null || record.exitCode !== 0));
-      const wake = record.blocking || failed;
-      publishNotice({
-        kind: 'exit',
-        terminalId: record.id,
-        startedAt: record.startedAt,
-        key: `exit:${record.id}:${record.startedAt}`,
-        content: formatTerminalNotice(record, tail),
-        details: terminalNoticeDetails(record, record.endedAt ?? Date.now(), false),
-        wake,
-      });
-    },
-    onCheckIn: (record, tail, logBytes) => {
-      publishNotice({
-        kind: 'checkin',
-        terminalId: record.id,
-        startedAt: record.startedAt,
-        key: `checkin:${record.id}:${record.startedAt}`,
-        content: formatTerminalCheckIn(record, Date.now(), tail, logBytes),
-        details: terminalNoticeDetails(record, Date.now(), true),
-        wake: false,
-      });
-    },
-    onBlocked: (record, status) => {
-      const base = `blocked:${record.id}:${record.startedAt}:`;
-      const signature = `${status.kind ?? ''}:${status.msg ?? ''}:${status.app ?? ''}`;
-      const facts = ledger.events().filter((fact) => fact.kind === 'blocked'
-        && fact.terminalId === record.id && fact.key.startsWith(base));
-      const latest = facts[facts.length - 1];
-      if (!status.afterTransition && latest !== undefined) {
-        const rest = latest.key.slice(base.length);
-        const sep = rest.indexOf(':');
-        const latestSignature = sep >= 0 ? rest.slice(sep + 1) : rest;
-        if (latestSignature === signature) {
-          // The same live report observed again after a reload: reuse its durable fact, not a new one.
-          queueFact(latest);
-          return;
-        }
-      }
-      let episode = facts.length + 1;
-      let key = `${base}${episode}:${signature}`;
-      while (ledger.events().some((fact) => fact.key === key)) {
-        episode += 1;
-        key = `${base}${episode}:${signature}`;
-      }
-      publishNotice({
-        kind: 'blocked',
-        terminalId: record.id,
-        startedAt: record.startedAt,
-        key,
-        content: formatTerminalBlocked(record, status),
-        details: { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
-        wake: true,
-      });
-    },
   });
 
   function requireTerminal(raw: unknown): TerminalRecord {
@@ -902,7 +739,7 @@ export default function terminalPlugin(ctx: Context): void {
 
   async function executeKill(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
-    cancelNoticesFor(record);
+    notice.cancelTerminal(record);
     if (record.status !== 'running') {
       return {
         content: [{ type: 'text' as const, text: `${record.handle} was already ${record.status}.` }],
@@ -922,7 +759,7 @@ export default function terminalPlugin(ctx: Context): void {
 
   async function executeRm(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
-    cancelNoticesFor(record);
+    notice.cancelTerminal(record);
     try {
       await service.remove(record);
     } catch (err) {
@@ -975,7 +812,7 @@ export default function terminalPlugin(ctx: Context): void {
       command: Type.Optional(Type.String({ description: '[run] Shell line to run under bash -o pipefail (mutually exclusive with argv)' })),
       argv: Type.Optional(Type.Array(Type.String(), { description: '[run|exec] Program and arguments, run without a shell ([run] mutually exclusive with command)' })),
       name: Type.Optional(Type.String({ description: '[run] Short human-readable name; the handle is <name>@<id>' })),
-      cwd: Type.Optional(Type.String({ description: '[run|exec|file] Working directory (default: session cwd for run, core/machine default otherwise); [list] filter to this directory or below' })),
+      cwd: Type.Optional(Type.String({ description: '[run|exec|file] Working directory (default: session cwd locally, machine home on a remote run; core/machine default otherwise); [list] filter to this directory or below' })),
       machine: Type.Optional(Type.String({ description: '[run|exec|file] Target machine name (see `hc machine ls`); local is the default for run, exec and file require one' })),
       env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run|exec] Environment overrides for the child process' })),
       labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Extra metadata labels on the terminal' })),
@@ -1027,25 +864,29 @@ export default function terminalPlugin(ctx: Context): void {
   const dispose = (): void => service.dispose();
   const startSession = async (eventCtx: unknown): Promise<void> => {
     const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
-    repointLedger(typeof ctxCwd === 'string' && ctxCwd !== '' ? ctxCwd : currentCwd());
+    notice.repoint(typeof ctxCwd === 'string' && ctxCwd !== '' ? ctxCwd : currentCwd());
     await service.adopt();
-    replayUnread();
+    await notice.replayUnreadTerminal();
   };
   scoped.on('session_start', async (_event: unknown, eventCtx: unknown) => { await startSession(eventCtx); });
   scoped.on('session_tree', async (_event: unknown, eventCtx: unknown) => { await startSession(eventCtx); });
-  scoped.on('before_agent_start', async () => { agentActive = true; });
-  scoped.on('turn_start', async () => { agentActive = true; });
-  scoped.on('turn_end', async () => { await flushPending('steer'); });
-  scoped.on('agent_settled', async () => { agentActive = false; await flushPending('followUp'); });
-  scoped.on('session_before_compact', async () => { paused = true; });
-  scoped.on('session_compact', async () => {
-    paused = false;
-    if (!agentActive) await flushPending('followUp');
-  });
-  scoped.on('session_compact_failed', async () => {
-    paused = false;
-    await flushPending('followUp');
-  });
+  // The composition root owns the shared notice service's lifecycle (flush/pause/active). A local
+  // mount (the plugin seam without the root) wires the same events here.
+  if (!d.notice) {
+    scoped.on('before_agent_start', async () => { agentActive = true; });
+    scoped.on('turn_start', async () => { agentActive = true; });
+    scoped.on('turn_end', async () => { await notice.flush('steer'); });
+    scoped.on('agent_settled', async () => { agentActive = false; await notice.flush('followUp'); });
+    scoped.on('session_before_compact', async () => { notice.pause(); });
+    scoped.on('session_compact', async () => {
+      notice.resume();
+      if (!agentActive) await notice.flush('followUp');
+    });
+    scoped.on('session_compact_failed', async () => {
+      notice.resume();
+      await notice.flush('followUp');
+    });
+  }
   scoped.on('session_shutdown', async () => { dispose(); });
   ctx.effect(() => dispose, 'terminal-watchers');
 }

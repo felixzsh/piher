@@ -8,6 +8,8 @@ import { cordisProvide } from './cordis-services.ts';
 import { disposeSessionRoot } from './subagent-poller.ts';
 import terminalPlugin from './plugins/terminal.ts';
 import subagentPlugin from './plugins/subagent.ts';
+import { createTerminalLayer } from './terminal-layer.ts';
+import type { NoticeService } from './notice-service.ts';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
 import type { SubagentPortBox } from './subagent-core.ts';
 import type { RuntimeAgentManifest } from './tool-gate.ts';
@@ -37,6 +39,8 @@ export interface MasterPluginMount {
   getSessionId: () => string;
   /** This session's transcript path; the subagent registry is stored beside it. */
   getSessionFile: () => string | null;
+  /** The one notice service both tools deliver through (S18). */
+  noticeService?: NoticeService;
 }
 
 async function loadEntry(
@@ -64,7 +68,21 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
 
   const surface = new PiSurface(m.pi as unknown as object, cordisApp.ledger);
   cordisProvide(sessionRoot, 'piher.surface', surface);
-  cordisProvide(sessionRoot, 'piher.terminal-deps', { client: m.client, env: m.env, getSessionId: m.getSessionId });
+  const terminalService = m.noticeService
+    ? createTerminalLayer({
+      notice: m.noticeService,
+      client: m.client,
+      env: m.env,
+      getSessionId: m.getSessionId,
+    })
+    : undefined;
+  cordisProvide(sessionRoot, 'piher.terminal-deps', {
+    client: m.client,
+    env: m.env,
+    getSessionId: m.getSessionId,
+    ...(m.noticeService ? { notice: m.noticeService } : {}),
+    ...(terminalService ? { service: terminalService } : {}),
+  });
 
   await loadEntry(sessionRoot, useLoader, './plugins/terminal.ts', terminalPlugin);
 
@@ -76,6 +94,8 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
     sessionRoot,
     port: m.port,
     deliverNotice: m.deliverNotice,
+    ...(m.noticeService ? { notice: m.noticeService } : {}),
+    ...(terminalService ? { terminal: terminalService.control } : {}),
     getSessionId: m.getSessionId,
     getSessionFile: m.getSessionFile,
     getAgentBase: m.getAgentBase,
@@ -84,6 +104,7 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
   await loadEntry(sessionRoot, useLoader, './plugins/subagent.ts', subagentPlugin);
 
   m.pi.on('session_shutdown', () => {
+    terminalService?.dispose();
     void disposeSessionRoot(sessionRoot);
   });
 }

@@ -10,6 +10,7 @@ import { homedir } from 'node:os';
 import { basename, join, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
 import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
+import { terminalControlFromClient, type TerminalControlPort } from './terminal-runtime.ts';
 import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
 import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
@@ -405,6 +406,8 @@ export function taskNotStartedText(opts: {
 
 interface SpawnerHost {
   client: CoreClientLike;
+  /** The terminal service control port (S2/S17); absent builds one over the client. */
+  terminal?: TerminalControlPort;
   env: CoreEnv | null;
   runtime: { nodePath: string; cliPath: string; extPath: string };
   git: GitIo;
@@ -482,6 +485,7 @@ export interface Spawner {
 
 export function createSpawner(h: SpawnerHost): Spawner {
   const readyTimeoutMs = h.readinessTimeoutMs ?? runtimePolicy.readinessTimeoutMs;
+  const control = h.terminal ?? terminalControlFromClient(h.client);
   const placementCtx = { client: h.client, appSpaces: h.appSpaces, appWorkspaces: h.appWorkspaces };
 
   /** S10: the shared space rule, with this spawner's own worker-tab preference. */
@@ -578,8 +582,8 @@ export function createSpawner(h: SpawnerHost): Spawner {
       let result: SendResult | null = null;
       let refusedNotIdle = false;
       try {
-        if (pending === 'send') result = await h.client.send(paneId, text, gate);
-        else await h.client.keys(paneId, ['enter']);
+        if (pending === 'send') result = await control.send(paneId, text, gate);
+        else await control.keys(paneId, ['enter']);
       } catch (err) {
         if (pending === 'send' && isCoreErrorKind(err, 'status_mismatch')) {
           // Nothing was typed, so a fresh send is safe; and the core's status reading is out of step
@@ -630,7 +634,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
    * degrades to "unknown", never "dead" — and to no turn at all, which reads as "no evidence". */
   async function probeChildPane(paneId: string): Promise<{ alive: boolean | null; status: string | null; turn: number | null }> {
     try {
-      const terminal = await h.client.getTerminal(paneId);
+      const terminal = await control.getTerminal(paneId);
       return {
         alive: terminal != null && terminal.state !== 'finished',
         status: terminal?.status ?? null,
@@ -645,7 +649,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
   /** Last visible output, for the failure text only: a screen read never decides anything (spec S16). */
   async function paneTail(paneId: string): Promise<string | null> {
     try {
-      const read = await h.client.read(paneId, { lines: 40 });
+      const read = await control.read(paneId, { lines: 40 });
       return read.text ? read.text.slice(-READY_TAIL_CHARS) : null;
     } catch {
       /* reaped terminal or socket blip: the caller keeps the last cached tail */
@@ -696,7 +700,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
       description: placement.description,
       zone: placement.zone,
     });
-    const placementLabels = await h.client.placementLabels();
+    const placementLabels = await control.placementLabels();
     // A second worker on the same checkout joins the tab the app already made in its space, so a
     // worker and the reviewer that reads it sit side by side instead of in two tabs of one space. A
     // `cwd` space answers from the app's own listing, which already carries its tabs (S3).
@@ -725,21 +729,21 @@ export function createSpawner(h: SpawnerHost): Spawner {
       : placement.visible && !decided
         ? plan.tabId ? { ...placementLabels, 'herdr.tab': plan.tabId } : placementLabels
         : withoutPlacement(placementLabels);
-    const terminal = await h.client.run({
+    const launched = await control.launch({
       argv: [...argv],
       cwd,
       env: childEnvironment(process.env, envOver),
       // The task label travels with the terminal: `resume` and the transcript resolver read it to tell
       // this task's worker from whatever a reused address holds now (spec S18/S26).
       labels: { ...labels, [TASK_LABEL]: placement.taskId },
-      noNotify: true,
     });
-    if (space) return { spaceId: space.spaceId, tabId: space.tabId, paneId: terminal.id, tabName: '' };
-    if (!placement.visible || decided) return { spaceId: '', tabId: '', paneId: terminal.id, tabName: '' };
+    const paneId = launched.paneId;
+    if (space) return { spaceId: space.spaceId, tabId: space.tabId, paneId, tabName: '' };
+    if (!placement.visible || decided) return { spaceId: '', tabId: '', paneId, tabName: '' };
     return {
       spaceId: '',
       tabId: plan.tabId ?? placementLabels['herdr.tab'] ?? '',
-      paneId: terminal.id,
+      paneId,
       tabName: plan.tabName,
     };
   }
@@ -769,7 +773,7 @@ export function createSpawner(h: SpawnerHost): Spawner {
     if (!sessionFile) return null;
     const wanted = bareSessionId(sessionFile);
     try {
-      const terminals = await h.client.listTerminals();
+      const terminals = await control.listTerminals();
       const match = terminals.find((t) => {
         const reported = hresumeReport(t.labels[HRESUME_LABEL]);
         return reported != null && reported.agent === 'pi' && bareSessionId(reported.file) === wanted;
@@ -797,6 +801,8 @@ export function createSpawner(h: SpawnerHost): Spawner {
 
 interface SpawnActionHost {
   client: CoreClientLike;
+  /** The terminal service control port (S2/S17); absent builds one over the client. */
+  terminal?: TerminalControlPort;
   env: CoreEnv | null;
   subSemaphore: Semaphore;
   tasks: Map<string, TaskEntry>;
@@ -845,6 +851,7 @@ export function existingLeadOwner(
 
 export function createSpawnAction(h: SpawnActionHost) {
   const { client, env, git, tasks, panes } = h;
+  const control = h.terminal ?? terminalControlFromClient(client);
   const { resolveSessionFile } = h.session;
   const { spawnPaneInTaskTab, spaceOfCwd, launchParts, waitReady, deliverFirstTask, readinessTimeoutMs } = h.spawn;
   const { startPoller } = h.poller;
@@ -1180,8 +1187,8 @@ export function createSpawnAction(h: SpawnActionHost) {
           tasks.delete(taskId);
           panes.delete(paneId);
           discardCheckout();
-          try { await client.kill(paneId); } catch { /* already gone */ }
-          try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
+          try { await control.kill(paneId); } catch { /* already gone */ }
+          try { await control.remove(paneId); } catch { /* core reaps finished terminals */ }
         } else {
           // A kept row has no settlement to come, and every reclaim path (the tab sweep, the pane
           // sweep, the checkout sweep) waits on `gen.consumedAt`, which only a settlement sets. The
@@ -1226,8 +1233,8 @@ export function createSpawnAction(h: SpawnActionHost) {
         panes.delete(paneId);
         discardCheckout();
         void (async () => {
-          try { await client.kill(paneId); } catch { /* already gone */ }
-          try { await client.remove(paneId); } catch { /* core reaps finished terminals */ }
+          try { await control.kill(paneId); } catch { /* already gone */ }
+          try { await control.remove(paneId); } catch { /* core reaps finished terminals */ }
         })();
       }
       return {

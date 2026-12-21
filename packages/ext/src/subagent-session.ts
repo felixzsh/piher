@@ -9,6 +9,7 @@
  */
 import { accessSync, constants, statSync } from 'node:fs';
 import type { CoreClientLike, CoreStatus, TerminalInfo } from './core-client.ts';
+import { terminalControlFromClient, type TerminalControlPort } from './terminal-runtime.ts';
 import {
   bareSessionId,
   listSessionFiles,
@@ -311,6 +312,8 @@ export function tailOfPaneRead(text: string, lines = OUTPUT_TAIL_LINES, chars = 
 
 export interface SessionIoHost {
   client: CoreClientLike;
+  /** The terminal service control port (S2/S17); absent builds one over the client. */
+  terminal?: TerminalControlPort;
   getSessionId: () => string;
   sessionsDir: () => string;
   /** The task this master's pane index assigns to an address, or null when it knows none. It is the
@@ -387,13 +390,14 @@ class DerivedCache<T> {
 
 export function createSessionIo(h: SessionIoHost): SessionIo {
   const closingCache = new DerivedCache<TurnClosing>();
+  const terminal = h.terminal ?? terminalControlFromClient(h.client);
 
   /** What the terminal at this address reports about the conversation now (spec S18), read from the
    *  core: the only authoritative report a worker makes about its own session. */
   async function readSessionReport(paneId: string): Promise<SessionReport> {
     if (!paneId) return { kind: 'gone' };
     try {
-      return sessionReportOf(await h.client.getTerminal(paneId), h.getTaskIdForPane?.(paneId));
+      return sessionReportOf(await terminal.getTerminal(paneId), h.getTaskIdForPane?.(paneId));
     } catch {
       return { kind: 'unavailable' };
     }
@@ -413,12 +417,12 @@ export function createSessionIo(h: SessionIoHost): SessionIo {
     // `undefined` when the host wires no index: ownership stays undecided instead of becoming 'other'.
     const taskId = h.getTaskIdForPane?.(paneId);
     try {
-      for (const terminal of await h.client.listTerminals({ all: true })) {
-        if (terminal.id === paneId) {
-          paneReport = sessionReportOf(terminal, taskId);
+      for (const listed of await terminal.listTerminals({ all: true })) {
+        if (listed.id === paneId) {
+          paneReport = sessionReportOf(listed, taskId);
           continue;
         }
-        const sessionFile = hresumeSessionFile(terminal.labels[HRESUME_LABEL]);
+        const sessionFile = hresumeSessionFile(listed.labels[HRESUME_LABEL]);
         if (sessionFile) taken.add(bareSessionId(sessionFile));
       }
     } catch {
@@ -490,15 +494,15 @@ export function createSessionIo(h: SessionIoHost): SessionIo {
 
   /** The blocked question text: pi's OSC 7501 reporter carries it as the status message. */
   async function readAskFlag(paneId: string): Promise<string | null> {
-    return readBlockedQuestion(h.client, paneId);
+    return readBlockedQuestion(terminal, paneId);
   }
 
   async function probeAlive(paneId: string, cwd: string): Promise<AliveProbe> {
     const probe: AliveProbe = { paneExists: false, agentStatus: null, lastActivityMs: null };
     try {
-      const terminal = await h.client.getTerminal(paneId);
-      probe.paneExists = terminal != null && terminal.state !== 'finished';
-      probe.agentStatus = terminal?.status ?? null;
+      const info = await terminal.getTerminal(paneId);
+      probe.paneExists = info != null && info.state !== 'finished';
+      probe.agentStatus = info?.status ?? null;
     } catch {
       /* core unavailable: liveness stays unknown (false), never a guessed death */
     }
@@ -573,9 +577,9 @@ interface SubagentOutputRead {
 }
 
 /** Blocked question text: pi's OSC 7501 reporter carries it as the status message. */
-async function readBlockedQuestion(client: CoreClientLike, paneId: string): Promise<string | null> {
+async function readBlockedQuestion(control: Pick<TerminalControlPort, 'getTerminal'>, paneId: string): Promise<string | null> {
   try {
-    const terminal = await client.getTerminal(paneId);
+    const terminal = await control.getTerminal(paneId);
     if (!terminal || terminal.status !== 'blocked') return null;
     const msg = terminal.statusMsg?.trim();
     return msg ? msg : null;
@@ -687,6 +691,8 @@ export async function executeSubagentOutput(
   toolCtx: unknown,
   deps: {
     client: CoreClientLike;
+    /** The terminal service control port (S2/S17); absent builds one over the client. */
+    terminal?: TerminalControlPort;
     resolveEntry: (rawId: string, cwd?: string) => ResolvedTaskEntry;
     outputCursors: Map<string, SubagentOutputCursor>;
     /** Monotonic per-pane read counter shown in the header. */
@@ -708,9 +714,10 @@ export async function executeSubagentOutput(
 
   const entry = resolved.entry;
   const foreign = resolved.foreign;
+  const control = deps.terminal ?? terminalControlFromClient(deps.client);
   let terminalStatus: CoreStatus | null = null;
   try {
-    terminalStatus = (await deps.client.getTerminal(entry.gen.paneId))?.status ?? null;
+    terminalStatus = (await control.getTerminal(entry.gen.paneId))?.status ?? null;
   } catch {
   }
 
@@ -719,11 +726,11 @@ export async function executeSubagentOutput(
     retired: isRetired(entry),
     status: terminalStatus,
   });
-  const askQuestion = terminalStatus === 'blocked' ? await readBlockedQuestion(deps.client, entry.gen.paneId) : null;
+  const askQuestion = terminalStatus === 'blocked' ? await readBlockedQuestion(control, entry.gen.paneId) : null;
 
   let rawRead: SubagentOutputRead;
   try {
-    const read = await deps.client.read(entry.gen.paneId);
+    const read = await control.read(entry.gen.paneId);
     rawRead = { text: read.text, complete: read.complete };
   } catch (err) {
     // The pane is gone (a one-shot's pane is reclaimed at settlement; a person or the core may
