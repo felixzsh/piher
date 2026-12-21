@@ -467,7 +467,9 @@ test('send reports delivery from the core result: started proves it, a paste wit
     assert.match(provenText, /turn began/);
     assert.equal(proven.details?.delivered, true);
     assert.equal(proven.details?.started, true);
-    assert.deepEqual(sends[0], { id: 't16', text: 'hello' });
+    assert.equal(sends[0]?.id, 't16');
+    assert.equal(sends[0]?.text, 'hello');
+    assert.equal(sends[0]?.opts?.if, undefined);
 
     const unproven = await runTerminal(pi, { action: 'send', terminal: 'chat@t16', text: 'again', if: 'idle' });
     const unprovenText = unproven.content.map((block) => block.text).join('\n');
@@ -539,10 +541,13 @@ test('keys presses raw keys and interrupt reports stopped while the terminal sta
 test('wait on an output pattern matches, a timeout stays a check-in, and children wait passes through', withCleanup(async () => {
   const terminals: TerminalInfo[] = [];
   const watchCtl = controlledWatch(() => terminals);
+  const outputRequests: Array<{ id: string; text: string; timeoutMs: number }> = [];
   const waitRequests: Array<{ terminal?: string; children?: 'any' | 'all'; output?: string; timeoutMs: number }> = [];
+  const outputOutcomes = [
+    { matched: true as const },
+    { matched: false as const, reason: 'timeout' as const },
+  ];
   const outcomes = [
-    { terminal: 't18', ended: true, reason: 'output', status: 'working', exitCode: null, turn: 1, from: null, children: [] },
-    { terminal: 't18', ended: false, reason: 'timeout', status: 'working', exitCode: null, turn: 1, from: null, children: [] },
     { terminal: 't18', ended: true, reason: 'status', status: 'idle', exitCode: null, turn: 1, from: null, children: [] },
     {
       terminal: 't0', ended: true, reason: 'children', status: null, exitCode: null, turn: 0, from: null,
@@ -560,6 +565,10 @@ test('wait on an output pattern matches, a timeout stays a check-in, and childre
       getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
       listTerminals: async () => [...terminals],
       watchChildren: () => watchCtl.watch,
+      waitForOutput: async (id, text, timeoutMs) => {
+        outputRequests.push({ id, text, timeoutMs });
+        return outputOutcomes.shift()!;
+      },
       waitTerminal: async (req) => {
         waitRequests.push(req);
         return outcomes.shift()!;
@@ -573,7 +582,7 @@ test('wait on an output pattern matches, a timeout stays a check-in, and childre
     assert.match(matchedText, /READY|matched/);
     assert.equal(matched.details?.matched, true);
     assert.equal(matched.details?.reason, 'output');
-    assert.deepEqual(waitRequests[0], { terminal: 't18', output: 'READY', timeoutMs: 5_000 });
+    assert.deepEqual(outputRequests[0], { id: 't18', text: 'READY', timeoutMs: 5_000 });
 
     const timedOut = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
     const timedOutText = timedOut.content.map((block) => block.text).join('\n');
@@ -586,11 +595,12 @@ test('wait on an output pattern matches, a timeout stays a check-in, and childre
     const idle = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'idle', timeout_s: 5 });
     assert.equal(idle.details?.reason, 'status');
     assert.equal(idle.details?.status, 'idle');
-    assert.equal(waitRequests[2]?.output, undefined);
+    assert.equal(waitRequests[0]?.terminal, 't18');
+    assert.equal(waitRequests[0]?.output, undefined);
 
     const children = await runTerminal(pi, { action: 'wait', children: 'any', timeout_s: 5 });
-    assert.equal(waitRequests[3]?.children, 'any');
-    assert.equal(waitRequests[3]?.terminal, undefined);
+    assert.equal(waitRequests[1]?.children, 'any');
+    assert.equal(waitRequests[1]?.terminal, undefined);
     assert.match(children.content.map((block) => block.text).join('\n'), /t18|children/i);
 
     assert.match(await runTerminalRejects(pi, { action: 'wait', terminal: 'web@t18', until: 'output' }), /output/i);

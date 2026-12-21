@@ -83,6 +83,32 @@ export interface ReadBuffer {
   text: string;
   /** False when part of what was asked for may be missing (a full-screen app read while working). */
   complete: boolean;
+  /** How the text was obtained: screen, history or stitched (read by scrolling a full-screen app). */
+  how?: string | null;
+  /** Why only the screen (working, blocked or error): a full-screen app is not scrolled then. */
+  why?: string | null;
+}
+
+/** `terminal.wait`'s answer for one terminal, children included. */
+export interface WaitOutcome {
+  terminal: string | null;
+  /** False on a check-in timeout: the terminal is still running. */
+  ended: boolean;
+  reason: string;
+  status: string | null;
+  exitCode: number | null;
+  turn: number;
+  from: string | null;
+  children: WaitOutcome[];
+  /** Set when the core could not answer the wait (refusal or transport error). */
+  unavailable?: true;
+}
+
+export interface WaitRequest {
+  terminal?: string;
+  children?: 'any' | 'all';
+  output?: string;
+  timeoutMs: number;
 }
 
 /** `terminal.send`'s own verdict: the core pastes the text and then says whether the program went
@@ -197,6 +223,8 @@ export interface CoreClientLike {
    *  so does a core older than 0.1.22, which ignores the field, so callers keep their own name check. */
   watchDocuments(docs: readonly string[], onDoc: (name: string | null) => void): DocWatch;
   waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult>;
+  /** One `terminal.wait`: exit, idle/status, output pattern or children news; a timeout is a check-in. */
+  waitTerminal(req: WaitRequest): Promise<WaitOutcome>;
   kill(id: string): Promise<void>;
   /** Remove a finished terminal; a missing one is not an error. */
   remove(id: string): Promise<void>;
@@ -336,6 +364,21 @@ export function decodeSendResult(raw: unknown): SendResult {
   };
 }
 
+/** Decode one `WaitResult` and its child results; anything missing stays explicit, never a guess. */
+export function decodeWaitOutcome(raw: unknown): WaitOutcome {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  return {
+    terminal: str(r.terminal),
+    ended: r.ended === true,
+    reason: str(r.reason) ?? 'unknown',
+    status: str(r.status),
+    exitCode: typeof r.exit_code === 'number' ? r.exit_code : null,
+    turn: typeof r.turn === 'number' ? r.turn : 0,
+    from: str(r.from),
+    children: Array.isArray(r.children) ? r.children.map(decodeWaitOutcome) : [],
+  };
+}
+
 /* ── Noop ────────────────────────────────────────────────────────────── */
 
 /** Stand-in outside an hc terminal: queries answer empty, creation throws, labels are a no-op. */
@@ -354,6 +397,9 @@ export class NoopCoreClient implements CoreClientLike {
   watchChildren(): WorkerWatch { return NOOP_WATCH; }
   watchDocuments(): DocWatch { return NOOP_DOC_WATCH; }
   async waitForOutput(): Promise<WaitForOutputResult> { return { matched: false, reason: 'unavailable' }; }
+  async waitTerminal(): Promise<WaitOutcome> {
+    return { terminal: null, ended: false, reason: 'unavailable', status: null, exitCode: null, turn: 0, from: null, children: [], unavailable: true };
+  }
   async kill(): Promise<void> {}
   async remove(): Promise<void> {}
   async docGet(): Promise<null> { return null; }
@@ -891,8 +937,13 @@ export class CoreClient implements CoreClientLike {
       terminal: id,
       caller: this.env.terminalId,
       lines: Math.max(0, Math.floor(opts.lines ?? 0)),
-    })) as { text?: unknown; complete?: unknown } | null;
-    return { text: typeof result?.text === 'string' ? result.text : '', complete: result?.complete !== false };
+    })) as { text?: unknown; complete?: unknown; how?: unknown; why?: unknown } | null;
+    return {
+      text: typeof result?.text === 'string' ? result.text : '',
+      complete: result?.complete !== false,
+      how: str(result?.how),
+      why: str(result?.why),
+    };
   }
 
   watchChildren(): WorkerWatch {
@@ -904,21 +955,40 @@ export class CoreClient implements CoreClientLike {
     return new CoreDocWatch(this.env, docs, onDoc);
   }
 
-  async waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult> {
+  async waitTerminal(req: WaitRequest): Promise<WaitOutcome> {
     try {
-      const result = (await this.request('terminal.wait', {
-        terminal: id,
+      const result = await this.request('terminal.wait', {
+        ...(req.terminal !== undefined ? { terminal: req.terminal } : {}),
+        ...(req.children !== undefined ? { children: req.children } : {}),
+        ...(req.output !== undefined ? { output: req.output } : {}),
         caller: this.env.terminalId,
-        output: text,
-        timeout: Math.max(1, timeoutMs) / 1000,
-      }, timeoutMs + WAIT_SLACK_MS)) as { ended?: boolean; reason?: string } | null;
-      if (result?.reason === 'output') return { matched: true };
-      if (!result || result.ended === false || result.reason === 'timeout') return { matched: false, reason: 'timeout' };
-      return { matched: false, reason: 'unavailable' };
+        timeout: Math.max(1, req.timeoutMs) / 1000,
+      }, req.timeoutMs + WAIT_SLACK_MS);
+      return decodeWaitOutcome(result);
     } catch (err) {
-      if (err instanceof CoreError) return { matched: false, reason: 'unavailable' };
+      if (err instanceof CoreError) {
+        return {
+          terminal: req.terminal ?? null,
+          ended: false,
+          reason: 'unavailable',
+          status: null,
+          exitCode: null,
+          turn: 0,
+          from: null,
+          children: [],
+          unavailable: true,
+        };
+      }
       throw err;
     }
+  }
+
+  async waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult> {
+    const outcome = await this.waitTerminal({ terminal: id, output: text, timeoutMs });
+    if (outcome.unavailable) return { matched: false, reason: 'unavailable' };
+    if (outcome.reason === 'output') return { matched: true };
+    if (outcome.reason === 'timeout' || !outcome.ended) return { matched: false, reason: 'timeout' };
+    return { matched: false, reason: 'unavailable' };
   }
 
   async kill(id: string): Promise<void> {

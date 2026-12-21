@@ -16,6 +16,8 @@ export const META_COMMAND_MAX = 120;
 
 /** A check-in is a glance, not a failure: the terminal keeps running when it fires. */
 export const DEFAULT_TIMEOUT_S = 300;
+/** Seconds one `wait` may block before reporting a check-in and leaving the terminal running. */
+export const DEFAULT_WAIT_S = 180;
 export const MIN_TIMEOUT_S = 5;
 export const MAX_TIMEOUT_S = 3600;
 /** Lines handed to the model in a notice; the rest stays in the log. */
@@ -294,6 +296,27 @@ export function readLogSlice(
   return { ok: true, text: shownLines.join('\n'), total, shown: shownLines.length };
 }
 
+/**
+ * Model-facing notice for a program that reported `blocked`: it waits for input, so the master can
+ * answer with send/keys or leave it to a person. It always wakes, even under `blocking: false`.
+ */
+export function formatTerminalBlocked(
+  record: TerminalRecord,
+  status: { kind?: string | null; msg?: string | null } = {},
+): string {
+  const kind = typeof status.kind === 'string' ? status.kind.trim() : '';
+  const msg = typeof status.msg === 'string' ? status.msg.trim() : '';
+  const detail = [kind, msg].filter((part) => part !== '').join(': ');
+  const lines = [
+    `Terminal ${record.handle} is blocked${detail === '' ? '' : ` (${detail})`} and waits for input.`,
+    `Command: ${record.command}`,
+    `Answer with terminal {action: "send", terminal: "${record.handle}", text: "..."} or `
+      + `terminal {action: "keys", terminal: "${record.handle}", keys: [...]}; `
+      + `a person can attach with \`hc attach ${record.id}\`. The terminal keeps running.`,
+  ];
+  return lines.join('\n');
+}
+
 /** `1m 20s`, `8s`, `1h 04m`: the elapsed time as one readable token. */
 export function formatDuration(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -349,6 +372,16 @@ export function formatTerminalCheckIn(record: TerminalRecord, now: number, tail:
       + `terminal {action: "kill", terminal: "${record.handle}"}.`,
   );
   return lines.join('\n');
+}
+
+/** Characters typed as raw keys when `send` must not submit with Enter. */
+export function keysForText(text: string): string[] {
+  return Array.from(text, (ch) => {
+    if (ch === '\n') return 'enter';
+    if (ch === '\t') return 'tab';
+    if (ch === ' ') return 'space';
+    return ch;
+  });
 }
 
 /** `16:55:14`: the moment a check-in observed the terminal, so a late delivery cannot read as now. */

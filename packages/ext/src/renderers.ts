@@ -94,20 +94,28 @@ function terminalNoticeLines(message: unknown, theme: RenderTheme, expanded: boo
     exitCode?: unknown;
     durationMs?: unknown;
     checkIn?: unknown;
+    blocked?: unknown;
   };
   const content = typeof rec.content === 'string' ? rec.content : '';
   const handle = typeof details.handle === 'string' && details.handle ? details.handle : 'terminal';
   const failed = details.status === 'failed'
     || (details.status === 'finished' && details.exitCode !== 0 && details.exitCode !== null);
   const checkIn = details.checkIn === true;
-  const icon = checkIn ? theme.fg('warning', '⧗') : failed ? theme.fg('error', '✗') : theme.fg('success', '✓');
+  const blocked = details.blocked === true;
+  const icon = checkIn
+    ? theme.fg('warning', '⧗')
+    : blocked
+      ? theme.fg('warning', '!')
+      : failed ? theme.fg('error', '✗') : theme.fg('success', '✓');
   const outcome = checkIn
     ? 'still running'
-    : details.status === 'stopped'
-      ? 'stopped'
-      : failed
-        ? `exit ${String(details.exitCode ?? '?')}`
-        : 'exit 0';
+    : blocked
+      ? 'blocked'
+      : details.status === 'stopped'
+        ? 'stopped'
+        : failed
+          ? `exit ${String(details.exitCode ?? '?')}`
+          : 'exit 0';
   const elapsed = typeof details.durationMs === 'number' && details.durationMs >= 0
     ? ` · ${formatDuration(details.durationMs)}`
     : '';

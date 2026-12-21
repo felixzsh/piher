@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Workspace root for piher, the pi package that runs subagents and background jobs on herdr-core",
+  "description": "Workspace root for piher, the pi package that runs subagents and terminals on herdr-core",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/felixzsh/piher.git"

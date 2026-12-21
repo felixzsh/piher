@@ -10,7 +10,12 @@ import {
   childEnvironment,
   type CoreClientLike,
   type CoreEnv,
+  type CoreStatus,
+  type InterruptOutcome,
+  type ReadBuffer,
+  type SendResult,
   type TerminalInfo,
+  type WaitOutcome,
 } from './core-client.ts';
 import { optionValue } from './options.ts';
 import { placementLabelsForCwd } from './space-placement-service.ts';
@@ -24,6 +29,7 @@ import {
   chooseTail,
   defaultTerminalName,
   encodeTerminalMeta,
+  keysForText,
   planAdoption,
   planTerminalArgv,
   terminalCoreName,
@@ -47,6 +53,10 @@ export interface TerminalRuntimeDeps {
   logDir?: string;
   onExit?: (record: TerminalRecord, tail: string) => void | Promise<void>;
   onCheckIn?: (record: TerminalRecord, tail: string, logBytes: number | null) => void | Promise<void>;
+  onBlocked?: (
+    record: TerminalRecord,
+    status: { kind: string | null; msg: string | null; app: string | null },
+  ) => void | Promise<void>;
 }
 
 export interface TerminalRunInput {
@@ -96,6 +106,27 @@ async function logSize(path: string): Promise<number | null> {
   }
 }
 
+export interface TerminalSendOptions {
+  /** Default true: paste and submit. False types raw keys without Enter (never proven delivery). */
+  enter?: boolean;
+  /** Only type if the program's status is exactly this at the moment of typing. */
+  if?: 'idle' | 'working';
+}
+
+export interface TerminalSendReport {
+  result: SendResult;
+  /** Delivery proven by the core's own result: started true, or a turn that began. */
+  delivered: boolean;
+  /** The turn reported before the send, when it could be read. */
+  previousTurn: number | null;
+}
+
+export interface TerminalWaitOptions {
+  until: 'exit' | 'idle' | 'output';
+  output?: string;
+  timeoutMs: number;
+}
+
 export interface TerminalService {
   run(input: TerminalRunInput): Promise<TerminalRecord>;
   find(raw: unknown): TerminalRecord | null;
@@ -105,6 +136,12 @@ export interface TerminalService {
   tail(record: TerminalRecord, maxLines?: number): Promise<string>;
   readLog(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null>;
   logBytes(record: TerminalRecord): Promise<number | null>;
+  send(record: TerminalRecord, text: string, opts?: TerminalSendOptions): Promise<TerminalSendReport>;
+  keys(record: TerminalRecord, keys: readonly string[]): Promise<void>;
+  screen(record: TerminalRecord, lines: number): Promise<ReadBuffer>;
+  wait(record: TerminalRecord, opts: TerminalWaitOptions): Promise<WaitOutcome>;
+  waitChildren(children: 'any' | 'all', timeoutMs: number): Promise<WaitOutcome>;
+  interrupt(record: TerminalRecord): Promise<InterruptOutcome>;
   kill(record: TerminalRecord): Promise<void>;
   adopt(): Promise<void>;
   dispose(): void;
@@ -115,6 +152,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   const records = new Map<string, TerminalRecord>();
   const watches = new Map<string, { cancel: () => void }>();
   const timers = new Map<string, NodeJS.Timeout>();
+  const lastStatuses = new Map<string, CoreStatus>();
   let sequence = 0;
   const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
   const logDir = d.logDir ?? optionValue('PIHER_TERMINALS_DIR') ?? join(tmpdir(), 'piher-terminals');
@@ -132,6 +170,45 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
 
   function runningCount(): number {
     return [...records.values()].filter((record) => record.status === 'running').length;
+  }
+
+  /** A blocked report is news once per episode: answering it clears the state, a new report notifies again. */
+  async function observeStatus(record: TerminalRecord, info: TerminalInfo): Promise<void> {
+    const previous = lastStatuses.get(record.id);
+    lastStatuses.set(record.id, info.status);
+    if (info.status !== 'blocked' || previous === 'blocked') return;
+    try {
+      await d.onBlocked?.(record, { kind: info.statusKind, msg: info.statusMsg, app: info.statusApp });
+    } catch (err) {
+      swallow('terminal.blocked-notice', err);
+    }
+  }
+
+  function timeoutOutcome(record: TerminalRecord, info: TerminalInfo | null): WaitOutcome {
+    return {
+      terminal: record.id,
+      ended: false,
+      reason: 'timeout',
+      status: info?.status ?? null,
+      exitCode: null,
+      turn: info?.turn ?? 0,
+      from: null,
+      children: [],
+    };
+  }
+
+  function unavailableOutcome(terminal: string | null): WaitOutcome {
+    return {
+      terminal,
+      ended: false,
+      reason: 'unavailable',
+      status: null,
+      exitCode: null,
+      turn: 0,
+      from: null,
+      children: [],
+      unavailable: true,
+    };
   }
 
   async function tailFor(record: TerminalRecord, maxLines: number = NOTICE_TAIL_LINES): Promise<string> {
@@ -155,6 +232,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     record.endedAt = Date.now();
     if (error !== undefined) record.error = error;
     stopWatchers(record.id);
+    lastStatuses.delete(record.id);
     let tail = '';
     try {
       tail = await tailFor(record);
@@ -194,6 +272,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
             await settleTerminal(record, 'finished', info.exitCode);
             return;
           }
+          await observeStatus(record, info);
           const since = watch.version(record.id);
           await watch.changed(record.id, since, HEARTBEAT_MS);
         }
@@ -267,6 +346,34 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       return;
     }
     if (info.state === 'finished') await settleTerminal(record, 'finished', info.exitCode);
+    else await observeStatus(record, info);
+  }
+
+  async function waitExit(record: TerminalRecord, timeoutMs: number): Promise<WaitOutcome> {
+    const watch = client.watchChildren();
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const since = watch.version(record.id);
+      const info = await client.getTerminal(record.id).catch(() => null);
+      if (info === null) return unavailableOutcome(record.id);
+      if (info.state === 'finished') {
+        await settleTerminal(record, 'finished', info.exitCode);
+        return {
+          terminal: record.id,
+          ended: true,
+          reason: 'exit',
+          status: info.status,
+          exitCode: info.exitCode,
+          turn: info.turn,
+          from: null,
+          children: [],
+        };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return timeoutOutcome(record, info);
+      const woke = await watch.changed(record.id, since, remaining);
+      if (!woke) return timeoutOutcome(record, info);
+    }
   }
 
   async function run(input: TerminalRunInput): Promise<TerminalRecord> {
@@ -339,6 +446,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       timeoutS: input.timeoutS,
     };
     records.set(record.id, record);
+    await observeStatus(record, info);
     startWatch(record);
     armCheckIn(record, input.timeoutS);
     return record;
@@ -366,6 +474,47 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     tail: tailFor,
     readLog: (record, mode) => readLogEnd(record.logPath, mode).catch(() => null),
     logBytes: (record) => logSize(record.logPath).catch(() => null),
+    async send(record, text, opts = {}) {
+      if (opts.enter === false) {
+        await client.keys(record.id, keysForText(text));
+        return { result: { started: null, status: null, turn: 0 }, delivered: false, previousTurn: null };
+      }
+      const before = await client.getTerminal(record.id).catch(() => null);
+      const previousTurn = before?.turn ?? null;
+      const result = await client.send(record.id, text, opts.if !== undefined ? { if: opts.if } : {});
+      const turnBegan = previousTurn !== null && result.turn > previousTurn;
+      return { result, delivered: result.started === true || turnBegan, previousTurn };
+    },
+    async keys(record, keys): Promise<void> {
+      await client.keys(record.id, keys);
+    },
+    screen: (record, lines) => client.read(record.id, { lines }),
+    async wait(record, opts): Promise<WaitOutcome> {
+      if (opts.until === 'exit') return waitExit(record, opts.timeoutMs);
+      if (opts.until === 'output') {
+        const result = await client.waitForOutput(record.id, opts.output ?? '', opts.timeoutMs);
+        if (result.matched) {
+          return {
+            terminal: record.id,
+            ended: true,
+            reason: 'output',
+            status: null,
+            exitCode: null,
+            turn: 0,
+            from: null,
+            children: [],
+          };
+        }
+        return result.reason === 'timeout' ? timeoutOutcome(record, null) : unavailableOutcome(record.id);
+      }
+      return client.waitTerminal({ terminal: record.id, timeoutMs: opts.timeoutMs });
+    },
+    waitChildren: (children, timeoutMs) => client.waitTerminal({ children, timeoutMs }),
+    async interrupt(record): Promise<InterruptOutcome> {
+      const outcome = await client.interrupt(record.id);
+      if (outcome === 'exited') await refresh(record);
+      return outcome;
+    },
     async kill(record): Promise<void> {
       if (record.status !== 'running') return;
       // Pause the watch while core kills it, so a finish event cannot turn a user kill into a notice.
@@ -382,6 +531,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       record.status = 'stopped';
       record.endedAt = Date.now();
       record.delivered = true;
+      lastStatuses.delete(record.id);
       stopWatchers(record.id);
       try {
         await client.remove(record.id);
@@ -392,6 +542,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     adopt,
     dispose(): void {
       for (const id of [...records.keys()]) stopWatchers(id);
+      lastStatuses.clear();
     },
   };
 }

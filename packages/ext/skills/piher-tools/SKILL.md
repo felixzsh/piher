@@ -5,8 +5,9 @@ description: >-
   output, list, interrupt, suspend, retire, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
-  contract, and when a background terminal (run, read, status, list, kill, help) beats bash. It also
-  holds the `hc` recipes for the one thing no tool owns: driving a live interactive program.
+  contract, and when a terminal (run, send, keys, read, wait, interrupt, status, list, kill,
+  help) beats bash for background or interactive work. It also says when a person attaches
+  with `hc` and when `bash` beats either tool.
   Load when delegating, following up on, interrupting, suspending, retiring or resuming a worker, when a
   command will outlive the turn, or when a program has to be talked to line by line.
 license: MIT
@@ -201,15 +202,15 @@ checkout back, so the work is one command away rather than lost.
 ## terminal
 
 A command that outlives the turn is a background terminal, not a `bash` call: `bash` blocks the
-whole turn, so nothing else happens until it ends or the harness kills it.
+whole turn, so nothing else happens until it ends or the harness kills it. The same terminal also
+drives a live interactive program: a server, a REPL, a TUI dialog.
 
 `run` starts a shell line (`command`, under `bash -o pipefail`) or an exact program (`argv`, no
 shell parsing) as its own core terminal and returns the `<name>@<id>` handle and a log path at once.
 `name` labels it, `cwd` sets its directory (default the session cwd), `env` overrides environment
 variables and `labels` adds metadata; placement follows `cwd` by the shared space rule, so a cwd in
 no space opens no pane and still runs. When it exits you get **one** notice: outcome, exit code,
-elapsed time, the last lines, and how to read more from the log. The whole output stays in the log,
-so a long build never floods the context.
+elapsed time, the last lines, and how to read more from the log.
 
 - After `run`, keep working or end the turn. Never poll `status` or `read` to wait: the notice
   arrives by itself — it wakes an idle session unless `blocking` is false — and it still arrives after
@@ -217,8 +218,20 @@ so a long build never floods the context.
 - `timeout_s` (default 300) is a **check-in**, not a timeout. The notice says the terminal is still
   running and that it was not stopped. Look once with `read`, then keep waiting or `kill` it. Never
   re-send the command.
-- Read output with `read` (`terminal` handle plus `mode` head/tail, `lines` 1-400, `grep`); do not
-  read the whole log file into context when a bounded slice is enough.
+- `read` takes the `terminal` handle plus `mode` (`screen` for the pane, or `head`/`tail` for the
+  log), `lines` 1-400 and an optional `grep`. A screen read of a working full-screen program says it
+  is incomplete instead of pretending to be the whole history; never read the whole log into context.
+- `send` pastes `text` and submits it (`enter` defaults to true; `if` gates on `idle`/`working`).
+  Delivery is proven only by the core result — `started: true` or a turn that began. If the call
+  says unproven, check with `read`/`wait` before assuming the input arrived; an empty `text` is refused.
+- `keys` presses raw key names (`enter`, `esc`, `up`, `ctrl+c`, ...) for dialogs and TUIs.
+- `wait` blocks on one `terminal` until `exit` (default), `idle`, or an `output` pattern (`until`),
+  or on `children` (`any`/`all`) for the next child news. `timeout_s` is a check-in that leaves the
+  terminal running. Use it for readiness instead of polling or sleeping.
+- `interrupt` presses the stop key and reports `stopped`, `exited` or `still_working`; the terminal
+  stays alive, so clean up with `kill` once its work is done.
+- A program that reports `blocked` produces a notice that wakes you even under `blocking: false`;
+  answer it with `send`/`keys`, or leave it to a person with `hc attach <pane>`.
 - `status` shows one terminal's state, exit code, elapsed time, pane and log, with the last lines.
 - `kill` ends the process tree and sends no notice, because whoever stopped it already knows — and a
   killed terminal leaves `list`. Its log path stays permanent.
@@ -227,31 +240,24 @@ so a long build never floods the context.
   terminal started by another master is never adopted, listed or announced here.
 - `help` returns the full terminal manual.
 - The exit code is the pipeline's: `pipefail` is already set for you.
-
-Use `bash` instead for anything short, interactive, or order-dependent.
-
-## A live program, with `hc`
-
-No piher tool drives a program that is already running. That is `hc`'s job, and `hc --skill` is its
-manual; the four recipes that matter:
-
-```sh
-hc run --bg --name db --cwd . "psql mydb"     # a program that waits for you
-hc send db "BEGIN;"                           # type one line
-hc read db --lines 40                         # read what it answered
-hc interrupt db                              # stop the current job, keep the program
-```
-
-- **After every `send`, read the pane.** `hc send` reports success even when the shell is still
-  collecting input: if the last line is a continuation prompt (`∙`, `>`, `dquote>`, `heredoc>`), the
-  next line is data for it, not a command. Finish the quote/heredoc or `hc interrupt` first.
-- `hc read --lines N` is bounded on purpose: a full-screen program returns only its screen.
-- A program that asks for input is `blocked` in `hc get`; a human can type the answer with
-  `hc attach <t>`, and the agent continues when the program moves on.
 - Prefer a non-interactive flag whenever it exists (`-y`, `--yes`, `--force`, `-c`, `--with-token`);
   typing into a prompt is the fallback, not the default.
-- `hc run --bg <cmd>` + `hc wait <t>` also works for a one-off long command, but `terminal` reports
-  better: it delivers a card, wakes an idle session and keeps the output in a log.
+
+Use `bash` instead for anything short that finishes in seconds.
+
+## A live program
+
+`terminal` owns the interactive recipes that used to live in `hc-shells`; `hc` stays for a person
+attaching to the same pane (`hc attach <t>`), not for an extra agent pathway.
+
+- **After every `send`, read the pane** (`read` with `mode: "screen"`). A shell still collecting
+  input shows a continuation prompt (`∙`, `>`, `dquote>`, `heredoc>`): the next line is data, not a
+  command. Finish the quote/heredoc or `interrupt` first.
+- Readiness is `wait` on an `output` pattern; never poll or sleep for it.
+- A full-screen program read while working reports incompleteness: only its screen is returned, not
+  its scrollback.
+- `interrupt` first, then clean up finished terminals with `kill`; never pipe a long command into
+  `tail`.
 
 ## Agents and configuration
 

@@ -112,7 +112,11 @@ tee their output into a permanent log.
 | Action | What it does |
 |---|---|
 | `run` | Start `command` or `argv` in the background (`name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
-| `read` | A bounded slice of the log: `mode` (`head`/`tail`), `lines` (1-400), `grep` |
+| `send` | Paste `text` and submit (`enter`, `if` gate); reports delivery proved by the core (`started`) or unproven, never claiming a bare paste |
+| `keys` | Press raw key names (`enter`, `esc`, `up`, `ctrl+c`) for dialogs and TUIs |
+| `read` | A bounded `mode` (`screen`/`head`/`tail`) slice of the pane or log: `lines` (1-400), `grep`; reports incompleteness for a working full-screen program |
+| `wait` | Block on one `terminal` until `exit`/`idle`/`output` (`until`, `output`, `timeout_s`), or on `children` (`any`/`all`); a timeout is a check-in and leaves it running |
+| `interrupt` | Press the stop key and report `stopped`/`exited`/`still_working`; the terminal stays alive |
 | `status` | One terminal's state, exit code, elapsed time, pane and log, with the last lines |
 | `list` | This session's terminals, with state, handle, name, elapsed time and log path |
 | `kill` | Kill the terminal's process tree; a killed terminal never notifies and leaves `list` |
@@ -125,7 +129,9 @@ time and check-in budget in labels (`piher.terminal`, `piher.terminal.meta`), so
 core what is still running, re-arms the watch and reports a terminal that exited while nobody was
 listening. The notice is the only thing the model receives: outcome, exit code, elapsed time, the last
 lines and how to read more. `timeout_s` (default 300) produces a **check-in**, not a failure — the
-terminal keeps running and the notice says so first. A settle wakes an idle session; a check-in does not.
+terminal keeps running and the notice says so first. A program that reports `blocked` produces a
+notice that wakes the session even under `blocking: false`, so it can be answered with `send`/`keys`
+or left to a person with `hc attach`. A settle wakes an idle session; a check-in does not.
 
 ## Commands
 

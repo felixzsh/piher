@@ -23,7 +23,7 @@ loads and both tools answer with that install command instead of running anythin
 
 | Surface | Names |
 |---|---|
-| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `read`, `status`, `list`, `kill`, `help`) |
+| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `send`, `keys`, `read`, `wait`, `interrupt`, `status`, `list`, `kill`, `help`) |
 | Commands | `/piher-config`, `/piher-locks` |
 | Skill | `piher-tools` — when to delegate, what a prompt must contain, the answer-or-`BLOCKED:` report contract |
 | Session entries | `piher.delegation`, `piher.settlement`, `piher.terminal-exit`, `piher.config-guide` |

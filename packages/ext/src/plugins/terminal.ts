@@ -19,8 +19,11 @@ import { HerdrApp } from '../worktree-io.ts';
 import { createTerminalService } from '../terminal-runtime.ts';
 import {
   DEFAULT_TIMEOUT_S,
+  DEFAULT_WAIT_S,
+  MAX_LOG_LINES,
   TERMINAL_NOTICE_CUSTOM_TYPE,
   clampTimeoutS,
+  formatTerminalBlocked,
   formatTerminalCheckIn,
   formatTerminalListLine,
   formatTerminalNotice,
@@ -48,38 +51,38 @@ export interface TerminalDeps {
 
 type ToolParams = Record<string, unknown> | undefined;
 
-const TERMINAL_ACTIONS = ['run', 'read', 'status', 'list', 'kill', 'help'] as const;
+const TERMINAL_ACTIONS = ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'status', 'list', 'kill', 'help'] as const;
 type TerminalAction = (typeof TERMINAL_ACTIONS)[number];
 
 /** Sent with every request; the manual behind `help` carries the detail. */
 const TERMINAL_DESCRIPTION = [
-  'Background terminal in herdr-core: run a program or shell line and be told once when it exits.',
-  'Actions (default run): run | read | status | list | kill | help.',
+  'Terminal in herdr-core: run a program or shell line in the background, drive an interactive program, and be told when it exits.',
+  'Actions (default run): run | send | keys | read | wait | interrupt | status | list | kill | help.',
   'run: `command` (shell line under bash -o pipefail) or `argv` (exact program args, no shell), with `name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`; returns the `<name>@<id>` handle and log path at once.',
-  'The exit notice carries the exit code, elapsed time, last lines and log path; keep working or end the turn, never poll or sleep.',
-  'read: a bounded log slice with `terminal`, `mode` (head|tail), `lines` (1-400) and optional `grep`.',
-  'status: state, exit code, elapsed, pane and log; list: this session\'s terminals; kill: end the process tree without a notice.',
-  'A check-in after timeout_s is a glance, not a failure: the terminal keeps running.',
-  'help: the manual.',
+  'send pastes `text` and submits (`enter`, `if`), proving delivery by the core result; keys presses raw `keys`; read returns a bounded log slice (`mode` head|tail) or `mode` screen; wait blocks until `until` exit|idle|output with `output`, or `children` any|all, and `timeout_s`; interrupt presses the stop key and reports the outcome.',
+  'The exit notice carries the exit code, elapsed time, last lines and log path; a blocked program wakes you. Never poll or sleep.',
+  'status: state, exit code, elapsed, pane and log; list: this session\'s terminals; kill: end the process tree without a notice; help: the manual.',
 ].join(' ');
 
 /** Returned by `action: "help"`: the reference text kept out of the per-request description. */
 const TERMINAL_MANUAL = [
   'terminal manual — `help` returns this: what a call needs beyond the description.',
   '',
-  'run — start a program (`argv`, no shell; args run verbatim) or a shell line (`command`, under bash -o pipefail) as its own core terminal; omit `name` and the command names it. `cwd` defaults to the session cwd. `env` overrides the child environment, `labels` adds metadata labels (placement is resolved from cwd by the shared space rule; a cwd in no space opens no pane and still runs). `timeout_s` (default 300, 5-3600) is a check-in, not a timeout. `blocking` (default true) controls whether the exit notice wakes an idle session.',
+  'run — start a program (`argv`, no shell) or shell line (`command`, under bash -o pipefail) as its own core terminal; `name`, `cwd` (default session cwd), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in, not a timeout), `blocking` (default true: exit notice wakes an idle session). Placement follows cwd; a cwd in no space opens no pane and still runs.',
   '',
-  'read — `terminal` plus `mode` (head or tail, default tail), `lines` (1-400, default 100) and an optional `grep` regular expression; returns a bounded log slice and says how many matching lines exist.',
+  'send — `terminal` plus `text` (not empty); pastes and presses Enter (`enter`, default true; false types raw keys without submitting). Optional `if` idle|working gates typing on the program status. Reports whether a turn began (`started`), never claiming a bare paste was delivered.',
   '',
-  'status — `terminal`: state, exit code, elapsed time, pane id, log path and the last output.',
+  'keys — `terminal` plus `keys` (non-empty names: enter, esc, up, ctrl+c, ...): raw keys for dialogs and TUIs.',
   '',
-  'list — this session\'s terminals with state, handle, name, elapsed time and log path; optional `cwd` filters to that directory or below.',
+  'read — `terminal` plus `mode` (screen, head or tail; default tail), `lines` (1-400, default 100), optional `grep` regular expression. screen returns the pane screen (plus history above it) and reports incompleteness for a working full-screen program; head/tail read a bounded log slice and say how many lines match.',
   '',
-  'kill — `terminal`: ends the process tree, sends no notice and leaves `list`; the log path stays permanent.',
+  'wait — one `terminal`, or `children` (any|all) for the caller\'s children. `until` exit (default), idle or output, with `output` pattern for output; `timeout_s` (default 180) is a check-in that leaves the terminal running. Returns on the condition or reports timeout.',
   '',
-  'help — this manual.',
+  'interrupt — `terminal`: presses the stop key and reports stopped, exited or still_working; the terminal stays alive.',
   '',
-  'Handles are `<name>@<id>` as printed by run/list; a bare name or pane id also resolves. A terminal from another session is never adopted, listed or acted on.',
+  'status — `terminal`: state, exit code, elapsed, pane id, log path and last output. list — this session\'s terminals with state, handle, name, elapsed and log path; optional `cwd` filters below it. kill — `terminal`: ends the process tree, sends no notice, leaves list; log path stays. help — this manual.',
+  '',
+  'A program reporting blocked yields a notice that wakes you; answer with send/keys or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves. Another session\'s terminal is never adopted, listed or acted on.',
 ].join('\n');
 
 function stringRecord(value: unknown): Record<string, string> {
@@ -136,6 +139,13 @@ export default function terminalPlugin(ctx: Context): void {
     },
     onCheckIn: (record, tail, logBytes) => {
       sendNotice(formatTerminalCheckIn(record, Date.now(), tail, logBytes), terminalNoticeDetails(record, Date.now(), true), false);
+    },
+    onBlocked: (record, status) => {
+      sendNotice(
+        formatTerminalBlocked(record, status),
+        { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
+        true,
+      );
     },
   });
 
@@ -198,8 +208,47 @@ export default function terminalPlugin(ctx: Context): void {
   async function executeRead(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
     const mode = params?.mode === undefined ? 'tail' : params.mode;
-    if (mode !== 'head' && mode !== 'tail') {
-      return fail(`unknown mode "${String(mode)}" (valid: head, tail)`);
+    if (mode !== 'screen' && mode !== 'head' && mode !== 'tail') {
+      return fail(`unknown mode "${String(mode)}" (valid: screen, head, tail)`);
+    }
+    if (mode === 'screen') {
+      const requested = typeof params?.lines === 'number' && Number.isFinite(params.lines) ? Math.floor(params.lines) : 100;
+      const lines = Math.min(MAX_LOG_LINES, Math.max(1, requested));
+      let buffer;
+      try {
+        buffer = await service.screen(record, lines);
+      } catch (err) {
+        return fail(coreUnavailableHint(err) ?? `screen read failed: ${errText(err)}`);
+      }
+      let body = buffer.text;
+      let filtered: { total: number; shown: number } | null = null;
+      if (typeof params?.grep === 'string' && params.grep.trim() !== '') {
+        const slice = readLogSlice(buffer.text, { mode: 'tail', lines, grep: params.grep });
+        if (!slice.ok) return fail(slice.error);
+        body = slice.text;
+        filtered = { total: slice.total, shown: slice.shown };
+      }
+      const header = `${record.handle} · screen${buffer.complete ? '' : ' · incomplete'} · ${record.logPath}`;
+      const incomplete = buffer.complete
+        ? null
+        : `incomplete: showing only the screen (${buffer.why ?? buffer.how ?? 'not scrollable'}); history is not included.`;
+      const shownText = body.trim() === ''
+        ? (filtered !== null ? '(no matching screen lines)' : '(empty screen)')
+        : body;
+      const text = [header, ...(incomplete !== null ? [incomplete] : []), shownText].join('\n');
+      return {
+        content: [{ type: 'text' as const, text }],
+        details: {
+          handle: record.handle,
+          mode: 'screen',
+          complete: buffer.complete,
+          how: buffer.how ?? null,
+          why: buffer.why ?? null,
+          lines,
+          ...(filtered !== null ? filtered : {}),
+          logPath: record.logPath,
+        },
+      };
     }
     const text = await service.readLog(record, mode);
     if (text === null) {
@@ -221,6 +270,190 @@ export default function terminalPlugin(ctx: Context): void {
     return {
       content: [{ type: 'text' as const, text: `${header}\n${slice.text}` }],
       details: { handle: record.handle, total: slice.total, shown: slice.shown, logPath: record.logPath },
+    };
+  }
+
+  async function executeSend(params: ToolParams) {
+    const record = requireTerminal(params?.terminal);
+    const text = params?.text;
+    if (typeof text !== 'string' || text.trim() === '') return fail('send needs non-empty text');
+    if (params?.if !== undefined && params.if !== 'idle' && params.if !== 'working') {
+      return fail(`unknown if "${String(params.if)}" (valid: idle, working)`);
+    }
+    const enter = params?.enter !== false;
+    let report;
+    try {
+      report = await service.send(record, text, {
+        enter,
+        ...(params?.if === 'idle' || params?.if === 'working' ? { if: params.if } : {}),
+      });
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `send failed: ${errText(err)}`);
+    }
+    const result = report.result;
+    const facts = `started: ${result.started === null ? 'null' : String(result.started)}, status: ${result.status ?? 'null'}, turn: ${result.turn}`;
+    let line: string;
+    if (report.delivered) {
+      const how = result.started === true ? 'a turn began' : `a turn began (turn ${report.previousTurn} -> ${result.turn})`;
+      line = `sent to ${record.handle}: ${how} (${facts}).`;
+    } else if (!enter) {
+      line = `typed into ${record.handle} without Enter: delivery is unproven (${facts}).`;
+    } else {
+      line = `sent to ${record.handle}, but delivery is unproven: the core did not report a started turn (${facts}); check with read or wait before assuming it arrived.`;
+    }
+    return {
+      content: [{ type: 'text' as const, text: line }],
+      details: {
+        handle: record.handle,
+        delivered: report.delivered,
+        started: result.started,
+        status: result.status,
+        turn: result.turn,
+      },
+    };
+  }
+
+  async function executeKeys(params: ToolParams) {
+    const record = requireTerminal(params?.terminal);
+    const keys = params?.keys;
+    if (!Array.isArray(keys) || keys.length === 0 || keys.some((key) => typeof key !== 'string' || key === '')) {
+      return fail('keys must be a non-empty array of key names');
+    }
+    try {
+      await service.keys(record, keys as string[]);
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `keys failed: ${errText(err)}`);
+    }
+    return {
+      content: [{ type: 'text' as const, text: `pressed ${keys.join(', ')} on ${record.handle}.` }],
+      details: { handle: record.handle, keys: [...keys] },
+    };
+  }
+
+  function formatWait(handle: string, outcome: Awaited<ReturnType<typeof service.wait>>, until: string, output?: string): {
+    content: Array<{ type: 'text'; text: string }>;
+    details: Record<string, unknown>;
+  } {
+    const base = {
+      handle,
+      until,
+      ended: outcome.ended,
+      reason: outcome.reason,
+      status: outcome.status,
+      exitCode: outcome.exitCode,
+      turn: outcome.turn,
+    };
+    if (outcome.reason === 'output') {
+      return {
+        content: [{ type: 'text', text: `wait on ${handle} matched output "${output ?? ''}" (reason: output).` }],
+        details: { ...base, matched: true },
+      };
+    }
+    if (outcome.reason === 'timeout' || !outcome.ended) {
+      return {
+        content: [{ type: 'text', text: `wait on ${handle} timed out (check-in): the terminal is still running (status: ${outcome.status ?? 'unknown'}).` }],
+        details: { ...base, matched: false, timeout: true },
+      };
+    }
+    if (outcome.reason === 'exit') {
+      return {
+        content: [{ type: 'text', text: `wait on ${handle} ended: exited with code ${outcome.exitCode ?? 'unknown'}.` }],
+        details: { ...base, matched: false },
+      };
+    }
+    return {
+      content: [{ type: 'text', text: `wait on ${handle} ended (reason: ${outcome.reason}${outcome.status !== null ? `, status: ${outcome.status}` : ''}).` }],
+      details: { ...base, matched: false },
+    };
+  }
+
+  async function executeWait(params: ToolParams) {
+    const rawUntil = params?.until;
+    if (rawUntil !== undefined && rawUntil !== 'exit' && rawUntil !== 'idle' && rawUntil !== 'output') {
+      return fail(`unknown until "${String(rawUntil)}" (valid: exit, idle, output)`);
+    }
+    if (params?.children !== undefined && params.children !== 'any' && params.children !== 'all') {
+      return fail(`unknown children "${String(params.children)}" (valid: any, all)`);
+    }
+    const timeoutS = clampTimeoutS(
+      params?.timeout_s,
+      DEFAULT_WAIT_S,
+      { ...(policy.minTimeoutS !== undefined ? { min: policy.minTimeoutS } : {}), ...(policy.maxTimeoutS !== undefined ? { max: policy.maxTimeoutS } : {}) },
+    );
+    const timeoutMs = timeoutS * 1000;
+    if (params?.children === 'any' || params?.children === 'all') {
+      let outcome;
+      try {
+        outcome = await service.waitChildren(params.children, timeoutMs);
+      } catch (err) {
+        return fail(coreUnavailableHint(err) ?? `wait failed: ${errText(err)}`);
+      }
+      if (outcome.unavailable) return fail('wait failed: the core could not wait on children');
+      const lines = [
+        outcome.reason === 'timeout' || !outcome.ended
+          ? `children wait (${params.children}) timed out (check-in); children keep running.`
+          : `children wait (${params.children}) ended (reason: ${outcome.reason}).`,
+      ];
+      for (const child of outcome.children) {
+        const detail = child.exitCode !== null
+          ? ` (exit ${child.exitCode})`
+          : child.status !== null ? ` (${child.status})` : '';
+        lines.push(`- ${child.terminal ?? 'child'}: ${child.reason}${detail}`);
+      }
+      return {
+        content: [{ type: 'text' as const, text: lines.join('\n') }],
+        details: {
+          children: params.children,
+          ended: outcome.ended,
+          reason: outcome.reason,
+          timeout: outcome.reason === 'timeout' || !outcome.ended,
+          childResults: outcome.children.map((child) => ({
+            terminal: child.terminal,
+            reason: child.reason,
+            status: child.status,
+            exitCode: child.exitCode,
+          })),
+        },
+      };
+    }
+    const record = requireTerminal(params?.terminal);
+    const pattern = typeof params?.output === 'string' ? params.output : '';
+    const until = rawUntil ?? (pattern.trim() !== '' ? 'output' : 'exit');
+    if (until === 'output' && pattern.trim() === '') {
+      return fail('wait until output requires a non-empty output pattern');
+    }
+    let outcome;
+    try {
+      outcome = await service.wait(record, {
+        until,
+        ...(until === 'output' ? { output: pattern } : {}),
+        timeoutMs,
+      });
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `wait failed: ${errText(err)}`);
+    }
+    if (outcome.unavailable) return fail(`wait failed: the core could not wait on ${record.handle}`);
+    return formatWait(record.handle, outcome, until, pattern);
+  }
+
+  async function executeInterrupt(params: ToolParams) {
+    const record = requireTerminal(params?.terminal);
+    let outcome;
+    try {
+      outcome = await service.interrupt(record);
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `interrupt failed: ${errText(err)}`);
+    }
+    const line = outcome === 'stopped'
+      ? `interrupt stopped ${record.handle}; the terminal is still alive.`
+      : outcome === 'exited'
+        ? `${record.handle} exited after interrupt.`
+        : outcome === 'still_working'
+          ? `${record.handle} is still_working after interrupt.`
+          : `interrupt on ${record.handle} reported unknown.`;
+    return {
+      content: [{ type: 'text' as const, text: line }],
+      details: { handle: record.handle, outcome, status: record.status },
     };
   }
 
@@ -285,10 +518,11 @@ export default function terminalPlugin(ctx: Context): void {
     name: 'terminal',
     label: 'Terminal',
     description: TERMINAL_DESCRIPTION,
-    promptSnippet: 'terminal: run a background program or shell line in herdr-core and be told once when it exits.',
+    promptSnippet: 'terminal: run a background program or shell line, drive an interactive one, and be told when it exits.',
     promptGuidelines: [
       'Prefer terminal over bash for anything slow or of unknown duration (builds, test suites, CI, installs, deploys, servers, migrations); keep bash for short commands that finish in seconds.',
       'After run, continue other work or end the turn: never poll status or read to wait for the end.',
+      'For an interactive program: wait on an output pattern to be ready, send text only when it is idle, read mode screen to see the pane, interrupt to stop the current job without killing it.',
       'When a check-in arrives the terminal is still running: look once with read, then keep waiting or kill it — never re-send the command.',
       'Read output with read (mode head/tail, lines 1-400, grep); do not read the whole log file into context.',
       'kill ends the process tree and sends no notice; the log path stays permanent.',
@@ -296,7 +530,11 @@ export default function terminalPlugin(ctx: Context): void {
     parameters: Type.Object({
       action: Type.Optional(Type.Union([
         Type.Literal('run'),
+        Type.Literal('send'),
+        Type.Literal('keys'),
         Type.Literal('read'),
+        Type.Literal('wait'),
+        Type.Literal('interrupt'),
         Type.Literal('status'),
         Type.Literal('list'),
         Type.Literal('kill'),
@@ -308,18 +546,29 @@ export default function terminalPlugin(ctx: Context): void {
       cwd: Type.Optional(Type.String({ description: '[run] Working directory (default: the session cwd); [list] filter to this directory or below' })),
       env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Environment overrides for the child process' })),
       labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Extra metadata labels on the terminal' })),
-      timeout_s: Type.Optional(Type.Number({ description: '[run] Check in if still running after this many seconds (default 300, 5-3600)' })),
+      timeout_s: Type.Optional(Type.Number({ description: '[run|wait] Check in if still running after this many seconds (default 300 for run, 180 for wait)' })),
       blocking: Type.Optional(Type.Boolean({ description: '[run] Whether the exit notice wakes an idle session (default true)' })),
-      terminal: Type.Optional(Type.String({ description: '[read|status|kill] Handle <name>@<id>, bare name or pane id as printed by run/list' })),
-      mode: Type.Optional(Type.Union([Type.Literal('head'), Type.Literal('tail')], { description: '[read] Read from the start or the end of the log (default tail)' })),
+      terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill] Handle <name>@<id>, bare name or pane id as printed by run/list' })),
+      text: Type.Optional(Type.String({ description: '[send] Text to paste into the terminal (must not be empty)' })),
+      enter: Type.Optional(Type.Boolean({ description: '[send] Press Enter after pasting (default true)' })),
+      if: Type.Optional(Type.Union([Type.Literal('idle'), Type.Literal('working')], { description: '[send] Only type if the program status is exactly this' })),
+      keys: Type.Optional(Type.Array(Type.String(), { description: '[keys] Raw key names (enter, esc, up, ctrl+c, ...)' })),
+      mode: Type.Optional(Type.Union([Type.Literal('screen'), Type.Literal('head'), Type.Literal('tail')], { description: '[read] Screen, or the start or end of the log (default tail)' })),
       lines: Type.Optional(Type.Number({ description: '[read] How many lines to return (1-400, default 100)' })),
       grep: Type.Optional(Type.String({ description: '[read] Keep only lines matching this regular expression' })),
+      until: Type.Optional(Type.Union([Type.Literal('exit'), Type.Literal('idle'), Type.Literal('output')], { description: '[wait] Condition to wait for (default exit, or output when output is given)' })),
+      output: Type.Optional(Type.String({ description: '[wait] Output pattern to match when until is output' })),
+      children: Type.Optional(Type.Union([Type.Literal('any'), Type.Literal('all')], { description: '[wait] Wait on the caller\'s children instead of one terminal' })),
     }),
     async execute(_tc: string, params: ToolParams, _sig: AbortSignal | undefined, _upd: unknown, toolCtx: unknown) {
       const action = (typeof params?.action === 'string' ? params.action : 'run') as TerminalAction;
       switch (action) {
         case 'run': return executeRun(params, toolCtx);
+        case 'send': return executeSend(params);
+        case 'keys': return executeKeys(params);
         case 'read': return executeRead(params);
+        case 'wait': return executeWait(params);
+        case 'interrupt': return executeInterrupt(params);
         case 'status': return executeStatus(params);
         case 'list': return executeList(params, toolCtx);
         case 'kill': return executeKill(params);
