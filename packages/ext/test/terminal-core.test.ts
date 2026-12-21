@@ -16,6 +16,7 @@ import {
   defaultTerminalName,
   encodeTerminalMeta,
   formatDuration,
+  formatForeignTerminalListLine,
   formatTerminalBlocked,
   formatTerminalCheckIn,
   formatTerminalListLine,
@@ -23,7 +24,9 @@ import {
   formatTerminalStatus,
   listedTerminals,
   machineFromAddress,
+  ownsTerminal,
   planAdoption,
+  planForeignTerminals,
   planTerminalArgv,
   readLogSlice,
   shellQuote,
@@ -380,4 +383,56 @@ test('a list line says where a terminal ran when it is outside the session check
   assert.doesNotMatch(inside, /in \/work/, 'same checkout: no noise');
   const outside = formatTerminalListLine(terminal({ id: 't2', handle: 'deploy@t2', name: 'deploy', cwd: '/work/other' }), 81_000, '/work/piher');
   assert.match(outside, /· in \/work\/other/, 'another project says so');
+});
+
+test('terminal metadata carries its owner session and degrades when absent', () => {
+  const meta = { name: 'build', log: '/tmp/l.log', started: 1_000, timeout: 300, command: 'make', blocking: true, owner: 'sess-a' };
+  assert.deepEqual(decodeTerminalMeta(encodeTerminalMeta(meta)), meta);
+  const without = encodeTerminalMeta({ ...meta, owner: undefined });
+  assert.equal(decodeTerminalMeta(without)?.owner, undefined);
+});
+
+test('ownership: owner label decides, parent lineage is the fallback, workers never belong to terminal', () => {
+  const now = 100_000;
+  const withOwner = (owner: string, parent: string | null, id = 't-own') => ({
+    id, parent, cwd: '/repo', state: 'live' as const, exitCode: null,
+    labels: {
+      [TERMINAL_LABEL_KEY]: '1',
+      [TERMINAL_META_LABEL]: encodeTerminalMeta({ name: 'job', log: '', started: now - 1_000, timeout: 300, command: 'make', blocking: true, owner }),
+    },
+  });
+  // A remote terminal has no local parent: only its owner label can claim it.
+  assert.equal(ownsTerminal(withOwner('sess-a', null), { parent: 't0', sessionId: 'sess-a' }), true);
+  assert.equal(ownsTerminal(withOwner('sess-b', 't0'), { parent: 't0', sessionId: 'sess-a' }), false);
+  const label = { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: encodeTerminalMeta({ name: 'x', log: '', started: now, timeout: 300, command: 'x', blocking: true }) };
+  assert.equal(ownsTerminal({ parent: 't0', labels: label }, { parent: 't0' }), true, 'older label falls back to parent');
+  assert.equal(ownsTerminal({ parent: 'tOTHER', labels: label }, { parent: 't0' }), false);
+  const worker = { parent: 't0', labels: { ...label, 'piher.task': 'task-1' } };
+  assert.equal(ownsTerminal(worker, { parent: 't0' }), false);
+});
+
+test('adoption excludes other sessions and worker terminals, and keeps a remote one by its owner label', () => {
+  const now = 100_000;
+  const meta = (owner: string) => encodeTerminalMeta({ name: 'job', log: '', started: now - 1_000, timeout: 300, command: 'make', blocking: true, owner });
+  const plans = planAdoption([
+    { id: 't-remote', parent: null, cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-a') } },
+    { id: 't-foreign', parent: 't0', cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-b') } },
+    { id: 't-worker', parent: 't0', cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', 'piher.task': 'task-9', [TERMINAL_META_LABEL]: meta('sess-a') } },
+  ], new Set(), now, { parent: 't0', sessionId: 'sess-a' });
+  assert.deepEqual(plans.map((plan) => plan.terminal.id), ['t-remote']);
+});
+
+test('foreign listing shows only other sessions\' live piher terminals, marked read-only', () => {
+  const now = 100_000;
+  const meta = (owner: string, over: Record<string, unknown> = {}) => encodeTerminalMeta({ name: 'job', log: '/tmp/j.log', started: now - 2_000, timeout: 300, command: 'make', blocking: true, owner, ...over });
+  const rows = planForeignTerminals([
+    { id: 't-foreign', parent: 'tOTHER', cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-b') } },
+    { id: 't-remote', parent: null, cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-b', { name: 'remote' }) } },
+    { id: 't-finished', parent: 'tOTHER', cwd: '/repo', state: 'finished', exitCode: 0, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-b') } },
+    { id: 't-worker', parent: 'tOTHER', cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', 'piher.task': 'task-1', [TERMINAL_META_LABEL]: meta('sess-b') } },
+    { id: 't-own', parent: 't0', cwd: '/repo', state: 'live', exitCode: null, labels: { [TERMINAL_LABEL_KEY]: '1', [TERMINAL_META_LABEL]: meta('sess-a') } },
+    { id: 't-plain', parent: null, cwd: '/repo', state: 'live', exitCode: null, labels: {} },
+  ], new Set(), { parent: 't0', sessionId: 'sess-a' }, now);
+  assert.deepEqual(rows.map((row) => row.id), ['t-foreign', 't-remote']);
+  assert.match(formatForeignTerminalListLine(rows[0]!, now, '/repo'), /^\[otra sesión\] job@t-foreign · running/);
 });
