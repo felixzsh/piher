@@ -55,4 +55,5 @@ policy above and the verification seams S22. A rejected item becomes a new `S#` 
 ## Log
 
 P1 done: `78d5568` (range `c8345b1..78d5568`; correction `30e9364..78d5568` after full review REJECT on adoption `{all:true}` and delivered-record expiry, plus `docs/INSTALL.md` and kill rollback), Review: full initial + light correction APPROVE, TDD: on (red `cc41dc2`), `npm test` 736/736 green (~19 s, parent on `78d5568`), Route: delegated.
+P2 done: `f97c0bc` (range `d862850..f97c0bc`; correction `043b3d1..f97c0bc` after full review REJECT on blocked send force, wait outcome mapping, event observation and blocked dedupe), Review: full initial + light correction APPROVE, TDD: on (red `80096f8`, correction red `98cc76e`), `npm test` 749/749 green (~17 s, parent on `f97c0bc`), Route: delegated.
 
