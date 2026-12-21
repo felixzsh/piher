@@ -1827,8 +1827,8 @@ test('wait children hides subagent worker panes from content and details', withC
     client: {
       placementLabels: async () => ({}),
       listTerminals: async () => [
-        terminalInfo({ id: 'tW', labels: { 'piher.task': 'task-1' } }),
-        terminalInfo({ id: 'tC', labels: {} }),
+        terminalInfo({ id: 'tW', parent: 't0', labels: { 'piher.task': 'task-1' } }),
+        terminalInfo({ id: 'tC', parent: 't0', labels: {} }),
       ],
       watchChildren: () => controlledWatch(() => []).watch,
       waitTerminal: async () => ({
@@ -1899,7 +1899,8 @@ test('kill clears labels before remove so a failed remove never re-notifies on r
   try {
     await runTerminal(firstPi, { action: 'run', command: 'sleep 30', name: 'doomed', cwd: '/repo' });
     await waitFor(() => watchCtl.waiting() >= 1);
-    await runTerminal(firstPi, { action: 'kill', terminal: 'doomed@t80' });
+    const rejected = await runTerminalRejects(firstPi, { action: 'kill', terminal: 'doomed@t80' });
+    assert.match(rejected, /remove failed/);
     assert.equal(terminals[0]!.labels[TERMINAL_LABEL_KEY], undefined, 'the marker is cleared even when remove fails');
     assert.equal(terminals[0]!.labels[TERMINAL_META_LABEL], undefined);
     assert.equal(noticeMessages(firstPi).length, 0);
@@ -1969,6 +1970,277 @@ test('rm clears labels before remove so a failed remove never re-notifies on rel
     await fire(secondPi, 'session_start', {}, { cwd: dir.path });
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(noticeMessages(secondPi).length, 0, 'the removed pane with cleared labels is not adopted');
+  } finally {
+    await second.root.fiber.dispose();
+  }
+}));
+
+test('wait children never puts worker panes in the wait condition', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const childrenWaits: Array<'any' | 'all'> = [];
+  const worker = terminalInfo({
+    id: 'tW', parent: 't0', cwd: '/repo', state: 'live', status: 'working',
+    labels: { 'piher.task': 'task-1' },
+  });
+  const owned = terminalInfo({ id: 'tC', parent: 't0', cwd: '/repo', state: 'live', status: 'idle', labels: {} });
+  terminals.push(worker, owned);
+  const workerOutcome: WaitOutcome = {
+    terminal: 'tW', ended: true, reason: 'exit', status: null, exitCode: 1, turn: 1, from: null, children: [],
+  };
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      listTerminals: async () => terminals.map((terminal) => ({ ...terminal, labels: { ...terminal.labels } })),
+      watchChildren: () => watchCtl.watch,
+      waitTerminal: async (req) => {
+        if (req.children) {
+          childrenWaits.push(req.children);
+          return {
+            terminal: 't0', ended: true, reason: 'children', status: null, exitCode: null, turn: 0, from: null,
+            children: [workerOutcome],
+          };
+        }
+        return {
+          terminal: req.terminal ?? null, ended: false, reason: 'timeout', status: 'working',
+          exitCode: null, turn: 0, from: null, children: [],
+        };
+      },
+    },
+  });
+  try {
+    const all = await runTerminal(pi, { action: 'wait', children: 'all', timeout_s: 5 });
+    assert.deepEqual(childrenWaits, [], 'the core children wait is not used while a worker child exists');
+    assert.equal(all.details?.ended, true, 'the owned idle child means all are stopped');
+    const allText = all.content.map((block) => block.text).join('\n');
+    assert.doesNotMatch(allText, /tW/);
+    assert.match(allText, /- tC: status/);
+    const allChildren = (all.details as { childResults?: Array<{ terminal: string | null }> }).childResults ?? [];
+    assert.deepEqual(allChildren.map((child) => child.terminal), ['tC']);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('wait children any resolves on an owned child change, not a worker exit', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  let childrenWaitCalls = 0;
+  const worker = terminalInfo({
+    id: 'tW', parent: 't0', cwd: '/repo', state: 'live', status: 'working',
+    labels: { 'piher.task': 'task-1' },
+  });
+  const owned = terminalInfo({ id: 'tC', parent: 't0', cwd: '/repo', state: 'live', status: 'working', labels: {} });
+  terminals.push(worker, owned);
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      listTerminals: async () => terminals.map((terminal) => ({ ...terminal, labels: { ...terminal.labels } })),
+      watchChildren: () => watchCtl.watch,
+      waitTerminal: async (req) => {
+        if (req.children) {
+          childrenWaitCalls += 1;
+          return {
+            terminal: 't0', ended: true, reason: 'children', status: null, exitCode: null, turn: 0, from: null,
+            children: [{ terminal: 'tW', ended: true, reason: 'exit', status: null, exitCode: 1, turn: 1, from: null, children: [] }],
+          };
+        }
+        return {
+          terminal: req.terminal ?? null, ended: false, reason: 'timeout', status: 'working',
+          exitCode: null, turn: 0, from: null, children: [],
+        };
+      },
+    },
+  });
+  try {
+    const pending = runTerminal(pi, { action: 'wait', children: 'any', timeout_s: 5 });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[1] = { ...terminals[1]!, state: 'finished', status: 'idle', exitCode: 0 };
+    watchCtl.bump();
+    const result = await pending;
+    assert.equal(childrenWaitCalls, 0, 'a worker exit never satisfies children any');
+    assert.equal(result.details?.ended, true);
+    const text = result.content.map((block) => block.text).join('\n');
+    assert.match(text, /- tC: exit \(exit 0\)/);
+    assert.doesNotMatch(text, /tW/);
+    const childResults = (result.details as { childResults?: Array<{ terminal: string | null }> }).childResults ?? [];
+    assert.deepEqual(childResults.map((child) => child.terminal), ['tC']);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('wait children refuses when child listing fails instead of returning unfiltered workers', withCleanup(async () => {
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      listTerminals: async () => { throw new Error('list failed'); },
+      watchChildren: () => controlledWatch(() => []).watch,
+      waitTerminal: async () => ({
+        terminal: 't0', ended: true, reason: 'children', status: null, exitCode: null, turn: 0, from: null,
+        children: [{ terminal: 'tW', ended: true, reason: 'exit', status: null, exitCode: 1, turn: 1, from: null, children: [] }],
+      }),
+    },
+  });
+  try {
+    const rejected = await runTerminalRejects(pi, { action: 'wait', children: 'any', timeout_s: 5 });
+    assert.match(rejected, /could not list children/i);
+    assert.doesNotMatch(rejected, /tW/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('rm with a failed remove cancels an unread notice so replay does not deliver it', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-rm-cancel');
+  const session = 'sess-rm-cancel';
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      const info = terminalInfo({ id: 't82', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    setLabels: async (labels: Record<string, string | null>, terminalId?: string) => {
+      const target = terminals.find((terminal) => terminal.id === terminalId);
+      if (!target) return;
+      for (const [key, value] of Object.entries(labels)) {
+        if (value === null) delete target.labels[key];
+        else target.labels[key] = value;
+      }
+    },
+    remove: async () => { throw new Error('core remove failed'); },
+  };
+  const deps = { getSessionId: () => session, getCwd: () => dir.path };
+  const firstPi = fakePi();
+  const refuse = (): never => { throw new Error('host refused'); };
+  firstPi.sendMessage = refuse;
+  firstPi.sendUserMessage = refuse;
+  const first = await mountTerminal({ pi: firstPi, client, deps });
+  try {
+    await runTerminal(firstPi, { action: 'run', command: 'exit 0', name: 'unread', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, state: 'finished', exitCode: 0 };
+    watchCtl.bump();
+    await waitFor(() => terminals[0]!.labels[TERMINAL_LABEL_KEY] === undefined);
+    const rejected = await runTerminalRejects(firstPi, { action: 'rm', terminal: 'unread@t82' });
+    assert.match(rejected, /rm failed/);
+  } finally {
+    await first.root.fiber.dispose();
+  }
+  const secondPi = fakePi();
+  const second = await mountTerminal({ pi: secondPi, client, deps });
+  try {
+    await fire(secondPi, 'session_start', {}, { cwd: dir.path });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(noticeMessages(secondPi).length, 0, 'the cancelled notice is not replayed after reload');
+  } finally {
+    await second.root.fiber.dispose();
+  }
+}));
+
+test('a kill whose label clear fails reports it and is never adopted after reload', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-kill-clear-fail');
+  const session = 'sess-kill-clear-fail';
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      const info = terminalInfo({ id: 't83', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    kill: async (id: string) => {
+      const target = terminals.find((terminal) => terminal.id === id);
+      if (target) {
+        target.state = 'finished';
+        target.exitCode = 137;
+      }
+    },
+    setLabels: async () => { throw new Error('label clear refused'); },
+    remove: async () => {},
+  };
+  const deps = { getSessionId: () => session, getCwd: () => dir.path };
+  const firstPi = fakePi();
+  const first = await mountTerminal({ pi: firstPi, client, deps });
+  try {
+    await runTerminal(firstPi, { action: 'run', command: 'sleep 30', name: 'stuck', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    const rejected = await runTerminalRejects(firstPi, { action: 'kill', terminal: 'stuck@t83' });
+    assert.match(rejected, /kill failed/);
+    assert.match(rejected, /label|ownership/i);
+    assert.equal(terminals[0]!.labels[TERMINAL_LABEL_KEY], '1', 'the labels really stayed on the pane');
+  } finally {
+    await first.root.fiber.dispose();
+  }
+  const secondPi = fakePi();
+  const second = await mountTerminal({ pi: secondPi, client, deps });
+  try {
+    await fire(secondPi, 'session_start', {}, { cwd: dir.path });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(noticeMessages(secondPi).length, 0, 'durable cancellation prevents an exit notice');
+    const list = await runTerminal(secondPi, { action: 'list' });
+    assert.doesNotMatch(list.content.map((block) => block.text).join('\n'), /stuck@t83/);
+  } finally {
+    await second.root.fiber.dispose();
+  }
+}));
+
+test('an rm whose label clear fails reports it and is never adopted after reload', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-rm-clear-fail');
+  const session = 'sess-rm-clear-fail';
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      const info = terminalInfo({ id: 't84', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    kill: async (id: string) => {
+      const target = terminals.find((terminal) => terminal.id === id);
+      if (target) {
+        target.state = 'finished';
+        target.exitCode = 137;
+      }
+    },
+    setLabels: async () => { throw new Error('label clear refused'); },
+    remove: async () => {},
+  };
+  const deps = { getSessionId: () => session, getCwd: () => dir.path };
+  const firstPi = fakePi();
+  const first = await mountTerminal({ pi: firstPi, client, deps });
+  try {
+    await runTerminal(firstPi, { action: 'run', command: 'sleep 30', name: 'stuck-rm', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    const rejected = await runTerminalRejects(firstPi, { action: 'rm', terminal: 'stuck-rm@t84' });
+    assert.match(rejected, /rm failed/);
+    assert.match(rejected, /label|ownership/i);
+    assert.equal(terminals[0]!.labels[TERMINAL_LABEL_KEY], '1', 'the labels really stayed on the pane');
+  } finally {
+    await first.root.fiber.dispose();
+  }
+  const secondPi = fakePi();
+  const second = await mountTerminal({ pi: secondPi, client, deps });
+  try {
+    await fire(secondPi, 'session_start', {}, { cwd: dir.path });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(noticeMessages(secondPi).length, 0, 'durable cancellation prevents an exit notice');
+    const list = await runTerminal(secondPi, { action: 'list' });
+    assert.doesNotMatch(list.content.map((block) => block.text).join('\n'), /stuck-rm@t84/);
   } finally {
     await second.root.fiber.dispose();
   }

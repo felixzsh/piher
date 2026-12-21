@@ -61,6 +61,7 @@ test('terminal ledger cursor: absent, torn or foreign reads 0; cancelled seqs ar
   assert.deepEqual(parseTerminalNoticeCursorFile('{"version":1,"deliveredSeq":2,"cancelled":[4,9]}'), {
     deliveredSeq: 2,
     cancelled: [4, 9],
+    cancelledTerminals: [],
   });
 });
 
