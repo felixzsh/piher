@@ -191,6 +191,73 @@ test('kill/remove tolerate a terminal that is already gone', async () => {
   });
 });
 
+test('machines: run on, machine.exec, file.* and terminal.put wire shapes and decoding', async () => {
+  await withCore((c) => {
+    if (c.method === 'terminal.run') return { result: terminal({ address: 'rohan/t7' }) };
+    if (c.method === 'machine.exec') {
+      return {
+        result: {
+          stdout: Buffer.from('out\n').toString('base64'),
+          stderr: Buffer.from('err\n').toString('base64'),
+          code: 3, signal: null, ms: 12, truncated: false, timed_out: false,
+        },
+      };
+    }
+    if (c.method === 'file.read') return { result: { text: 'alpha\n', first: 1, last: 1, lines: 1 } };
+    if (c.method === 'file.write') return { result: { path: '/w/a.txt', bytes: 6 } };
+    if (c.method === 'file.edit') return { result: { path: '/w/a.txt', bytes: 7 } };
+    if (c.method === 'terminal.put') return { result: { path: '/remote/drop/a.txt', bytes: 6 } };
+    return { result: {} };
+  }, async (client, calls) => {
+    const remote = await client.run({ argv: ['pi'], on: 'rohan' });
+    assert.equal(remote.id, 'rohan/t7');
+    assert.equal(calls[0]!.params.on, 'rohan');
+
+    const exec = await client.machineExec({
+      on: 'rohan', argv: ['sh', '-c', 'printf out'], cwd: '/w', env: { A: '1' }, timeout: 12,
+    });
+    assert.deepEqual(exec, {
+      stdout: 'out\n', stderr: 'err\n', code: 3, signal: null, truncated: false, timedOut: false, ms: 12,
+    });
+    assert.deepEqual(calls[1]!.params, {
+      on: 'rohan', argv: ['sh', '-c', 'printf out'], cwd: '/w', env: { A: '1' }, timeout: 12,
+    });
+
+    const read = await client.fileRead({ on: 'rohan', path: 'a.txt', cwd: '/w', offset: 1, limit: 5 });
+    assert.deepEqual(read, { text: 'alpha\n', first: 1, last: 1, lines: 1 });
+    assert.deepEqual(calls[2]!.params, { on: 'rohan', path: 'a.txt', cwd: '/w', offset: 1, limit: 5 });
+
+    const written = await client.fileWrite({ on: 'rohan', path: 'a.txt', cwd: '/w', data: 'alpha\n' });
+    assert.deepEqual(written, { path: '/w/a.txt', bytes: 6 });
+    assert.deepEqual(calls[3]!.params, {
+      on: 'rohan', path: 'a.txt', cwd: '/w', data: Buffer.from('alpha\n').toString('base64'),
+    });
+
+    const edited = await client.fileEdit({
+      on: 'rohan', path: 'a.txt', cwd: '/w', edits: [{ old: 'alpha', new: 'beta' }],
+    });
+    assert.deepEqual(edited, { path: '/w/a.txt', bytes: 7 });
+    assert.deepEqual(calls[4]!.params, {
+      on: 'rohan', path: 'a.txt', cwd: '/w', edits: [{ old: 'alpha', new: 'beta' }],
+    });
+
+    const put = await client.putFile('rohan/t7', 'a.txt', Buffer.from('payload'));
+    assert.deepEqual(put, { path: '/remote/drop/a.txt', bytes: 6 });
+    assert.deepEqual(calls[5]!.params, {
+      terminal: 'rohan/t7', name: 'a.txt', data: Buffer.from('payload').toString('base64'),
+    });
+  });
+});
+
+test('machine_unknown reaches the caller as a CoreError kind', async () => {
+  await withCore(() => ({ error: { kind: 'machine_unknown', message: 'unknown machine "ghost"' } }), async (client) => {
+    await assert.rejects(
+      client.machineExec({ on: 'ghost', argv: ['true'] }),
+      (err: unknown) => err instanceof CoreError && err.kind === 'machine_unknown',
+    );
+  });
+});
+
 test('coreUnavailableHint: transport failures get a hint, domain errors do not', () => {
   assert.match(coreUnavailableHint(new Error('connect ENOENT /s.sock')) ?? '', /herdr-core unreachable/);
   assert.equal(coreUnavailableHint(new CoreError('terminal.get', 'not_found', 'x', null)), null);
@@ -246,6 +313,7 @@ test('contract: every request piher sends names a real method, known params, and
     await client.listTerminals({ labels: { a: 'b' }, all: true });
     await client.run({ argv: ['pi'], cwd: '/w', env: { A: '1' }, labels: { a: 'b' }, name: 'w', noNotify: true });
     await client.run({ line: 'echo hi', parent: null });
+    await client.run({ argv: ['pi'], on: 'rohan' });
     await client.send('t2', 'hi', { force: true });
     // The `if` gate: readiness and the paste in one request (spec S14). Its param name is the core's.
     await client.send('t2', 'hi', { if: 'idle' });
@@ -255,6 +323,11 @@ test('contract: every request piher sends names a real method, known params, and
     await client.waitTerminal({ terminal: 't2', output: 'x', timeoutMs: 1000 });
     await client.kill('t2');
     await client.remove('t2');
+    await client.machineExec({ on: 'rohan', argv: ['true'], cwd: '/w', env: { A: '1' }, timeout: 5 });
+    await client.fileRead({ on: 'rohan', path: 'a', cwd: '/w', offset: 1, limit: 2 });
+    await client.fileWrite({ on: 'rohan', path: 'a', cwd: '/w', data: 'x' });
+    await client.fileEdit({ on: 'rohan', path: 'a', cwd: '/w', edits: [{ old: 'x', new: 'y' }] });
+    await client.putFile('rohan/t7', 'a', Buffer.from('x'));
     assert.deepEqual(await client.docGet('piher.rep.t2'), { value: null, version: 0 });
     assert.equal(await client.docSet('piher.rep.t2', { taskId: 'task-1', turn: 1 }, 0), 1);
     await client.serverVersion();

@@ -317,6 +317,25 @@ test('agent manifest deny returns terminate for the whole batch', withCleanup(as
   assert.match(verdict.reason ?? '', /bash/);
 }));
 
+test('a worker manifest denying terminal and subagent terminates the batch', withCleanup(async (cleanup) => {
+  const pi = await mountIndex(cleanup, 'worker', {
+    PIHER_AGENT_MANIFEST: JSON.stringify({
+      agent: 'worker', version: '1.0.0', tools: ['read', 'terminal'],
+      permissions: { terminal: 'deny', subagent: 'deny' }, unknownTools: 'deny',
+    }),
+  });
+  for (const toolName of ['terminal', 'subagent']) {
+    const verdicts: unknown[] = [];
+    for (const handler of pi.listeners.get('tool_call') ?? []) {
+      verdicts.push(await handler({ toolName }));
+    }
+    const verdict = verdicts[0] as { block?: boolean; terminate?: boolean; reason?: string };
+    assert.equal(verdict.block, true, `${toolName} is denied`);
+    assert.equal(verdict.terminate, true, `${toolName} denial terminates the batch`);
+    assert.match(verdict.reason ?? '', new RegExp(toolName));
+  }
+}));
+
 /* ── session lifecycle ──────────────────────────────────────────── */
 
 test('index session lifecycle: a session start leaves no state behind on shutdown', withCleanup(async (cleanup) => {

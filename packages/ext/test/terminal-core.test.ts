@@ -22,6 +22,7 @@ import {
   formatTerminalNotice,
   formatTerminalStatus,
   listedTerminals,
+  machineFromAddress,
   planAdoption,
   planTerminalArgv,
   readLogSlice,
@@ -33,6 +34,7 @@ import {
   terminalNoticeDetails,
   terminalOutcome,
   terminalSlug,
+  unknownMachineMessage,
   type TerminalRecord,
 } from '../src/terminal-core.ts';
 
@@ -103,6 +105,21 @@ test('argv runs the exact program arguments with no shell parsing and still tees
   assert.equal(argv[5], 'piher-terminal');
   assert.equal(argv[6], '/tmp/l.log');
   assert.deepEqual(argv.slice(7), ['bun', 'dev', '--flag']);
+});
+
+test('a remote address names its machine and a remote plan ensures the log directory', () => {
+  assert.equal(machineFromAddress('rohan/t7'), 'rohan');
+  assert.equal(machineFromAddress('t7'), null);
+  assert.equal(machineFromAddress(''), null);
+  assert.match(unknownMachineMessage('ghost'), /unknown machine "ghost"/);
+  assert.match(unknownMachineMessage('ghost'), /hc machine ls/);
+  const remote = planTerminalArgv({ command: 'echo hi' }, '/tmp/piher-terminals/x.log', { ensureLogDir: true });
+  assert.match(remote[4]!, /mkdir -p/);
+  assert.match(remote[4]!, /\/tmp\/piher-terminals/);
+  assert.match(remote[4]!, /tee -a '\/tmp\/piher-terminals\/x\.log'/);
+  const remoteArgv = planTerminalArgv({ argv: ['echo', 'hi'] }, '/tmp/piher-terminals/x.log', { ensureLogDir: true });
+  assert.match(remoteArgv[4]!, /mkdir -p/);
+  assert.match(remoteArgv[4]!, /"\$@"/);
 });
 
 test('the check-in seconds are clamped, and a garbled value falls back to the default', () => {

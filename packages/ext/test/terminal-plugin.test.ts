@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
   TERMINAL_LABEL_KEY,
   TERMINAL_META_LABEL,
@@ -1001,14 +1002,237 @@ test('refusals: bad handles, ambiguous run input, unknown actions, and help carr
     assert.match(await runTerminalRejects(pi, { action: 'read', terminal: 'ghost' }), /^unknown terminal "ghost" \(see action list\)$/);
     assert.match(await runTerminalRejects(pi, { action: 'run', command: 'echo hi', argv: ['echo', 'hi'] }), /exactly one of command .* or argv/);
     assert.match(await runTerminalRejects(pi, { action: 'run' }), /exactly one of command .* or argv/);
-    assert.match(await runTerminalRejects(pi, { action: 'zap' }), /unknown action "zap" \(valid: run, send, keys, read, wait, interrupt, status, list, kill, help\)/);
+    assert.match(await runTerminalRejects(pi, { action: 'zap' }), /unknown action "zap" \(valid: run, send, keys, read, wait, interrupt, exec, file, put, status, list, kill, help\)/);
     assert.match(await runTerminalRejects(pi, { action: 'wait' }), /terminal|children/i);
     assert.match(await runTerminalRejects(pi, { action: 'wait', until: 'later' }), /until|terminal|children/i);
     const help = await runTerminal(pi, { action: 'help' });
     const manual = help.content.map((block) => block.text).join('\n');
-    for (const word of ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'status', 'list', 'kill', 'help', 'command', 'argv', 'name', 'cwd', 'env', 'labels', 'timeout_s', 'blocking', 'terminal', 'mode', 'lines', 'grep', 'text', 'enter', 'if', 'force', 'until', 'output', 'children']) {
+    for (const word of ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'exec', 'file', 'put', 'status', 'list', 'kill', 'help', 'command', 'argv', 'name', 'cwd', 'env', 'labels', 'timeout_s', 'blocking', 'terminal', 'mode', 'lines', 'grep', 'text', 'enter', 'if', 'force', 'until', 'output', 'children', 'machine', 'op', 'path', 'offset', 'limit', 'data', 'edits']) {
       assert.match(manual, new RegExp(`\\b${word}\\b`), `manual names ${word}`);
     }
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('machine run addresses the terminal machine/t7 and resolves it by its remote address', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const runs: RunOptions[] = [];
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        runs.push(opts);
+        const info = terminalInfo({
+          id: 'rohan/t7',
+          name: opts.name ?? null,
+          cwd: opts.cwd ?? '/repo',
+          labels: { ...opts.labels },
+          parent: 't0',
+        });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+    },
+  });
+  try {
+    const started = await runTerminal(pi, { action: 'run', command: 'echo hi', name: 'probe', machine: 'rohan', cwd: '/repo' });
+    const text = started.content.map((block) => block.text).join('\n');
+    assert.equal(runs[0]!.on, 'rohan');
+    assert.equal(started.details?.handle, 'probe@rohan/t7');
+    assert.match(text, /probe@rohan\/t7 started/);
+    assert.match(text, /rohan\/t7/);
+    const status = await runTerminal(pi, { action: 'status', terminal: 'rohan/t7' });
+    const statusText = status.content.map((block) => block.text).join('\n');
+    assert.match(statusText, /terminal: probe@rohan\/t7/);
+    assert.match(statusText, /machine: rohan/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('an unknown machine is refused naming hc machine ls', withCleanup(async () => {
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      watchChildren: () => controlledWatch(() => []).watch,
+      run: async () => {
+        throw new CoreError('terminal.run', 'machine_unknown', 'unknown machine "ghost"', 'machines: rohan');
+      },
+      machineExec: async () => {
+        throw new CoreError('machine.exec', 'machine_unknown', 'unknown machine "ghost"', 'machines: rohan');
+      },
+    },
+  });
+  try {
+    const runErr = await runTerminalRejects(pi, { action: 'run', command: 'echo hi', machine: 'ghost' });
+    assert.match(runErr, /unknown machine "ghost"/);
+    assert.match(runErr, /hc machine ls/);
+    const execErr = await runTerminalRejects(pi, { action: 'exec', argv: ['echo', 'hi'], machine: 'ghost' });
+    assert.match(execErr, /unknown machine "ghost"/);
+    assert.match(execErr, /hc machine ls/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('exec returns stdout and exit code without creating a terminal', withCleanup(async () => {
+  const calls: unknown[] = [];
+  let ranTerminal = false;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      watchChildren: () => controlledWatch(() => []).watch,
+      run: async () => {
+        ranTerminal = true;
+        return terminalInfo();
+      },
+      machineExec: async (opts) => {
+        calls.push(opts);
+        return { stdout: 'hello\n', stderr: 'warn\n', code: 7, signal: null, truncated: false, timedOut: false, ms: 12 };
+      },
+    },
+  });
+  try {
+    const result = await runTerminal(pi, {
+      action: 'exec',
+      argv: ['sh', '-c', 'echo hello'],
+      machine: 'rohan',
+      cwd: '/repo',
+      env: { A: '1' },
+      timeout_s: 30,
+    });
+    const text = result.content.map((block) => block.text).join('\n');
+    assert.match(text, /hello/);
+    assert.match(text, /exit code 7/);
+    assert.equal(result.details?.exitCode, 7);
+    assert.equal(result.details?.stdout, 'hello\n');
+    assert.equal(result.details?.stderr, 'warn\n');
+    assert.deepEqual(calls[0], {
+      on: 'rohan', argv: ['sh', '-c', 'echo hello'], cwd: '/repo', env: { A: '1' }, timeout: 30,
+    });
+    assert.equal(ranTerminal, false, 'exec creates no terminal');
+    const localErr = await runTerminalRejects(pi, { action: 'exec', argv: ['echo', 'hi'] });
+    assert.match(localErr, /bash/);
+    assert.equal(calls.length, 1, 'a local exec never reaches the core');
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('file round-trips write/read/edit on a machine and an absent old text writes nothing', withCleanup(async () => {
+  const files = new Map<string, string>();
+  const key = (opts: { on: string; path: string; cwd?: string }) => `${opts.on}:${opts.cwd ?? ''}:${opts.path}`;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      watchChildren: () => controlledWatch(() => []).watch,
+      fileRead: async (opts) => {
+        const body = files.get(key(opts)) ?? '';
+        const all = body === '' ? [] : body.replace(/\n$/, '').split('\n');
+        const from = opts.offset ?? 1;
+        const slice = all.slice(from - 1, opts.limit === undefined ? undefined : from - 1 + opts.limit);
+        return {
+          text: slice.length === 0 ? '' : `${slice.join('\n')}\n`,
+          first: slice.length === 0 ? 0 : from,
+          last: slice.length === 0 ? 0 : from + slice.length - 1,
+          lines: all.length,
+        };
+      },
+      fileWrite: async (opts) => {
+        files.set(key(opts), opts.data);
+        return { path: opts.path, bytes: Buffer.byteLength(opts.data) };
+      },
+      fileEdit: async (opts) => {
+        const before = files.get(key(opts)) ?? '';
+        let next = before;
+        for (const edit of opts.edits) {
+          const count = before.split(edit.old).length - 1;
+          if (edit.old === '' || count !== 1) {
+            throw new CoreError('file.edit', 'conflict', `old text not found once: ${edit.old}`, '');
+          }
+          next = next.replace(edit.old, edit.new);
+        }
+        files.set(key(opts), next);
+        return { path: opts.path, bytes: Buffer.byteLength(next) };
+      },
+    },
+  });
+  try {
+    const written = await runTerminal(pi, {
+      action: 'file', op: 'write', machine: 'rohan', cwd: '/w', path: 'notes.txt', data: 'alpha\nbeta\n',
+    });
+    assert.match(written.content[0]!.text, /wrote 11 bytes to notes\.txt on rohan/);
+    assert.equal(files.get('rohan:/w:notes.txt'), 'alpha\nbeta\n');
+    const read = await runTerminal(pi, { action: 'file', op: 'read', machine: 'rohan', cwd: '/w', path: 'notes.txt' });
+    assert.equal(read.content.map((block) => block.text).join(''), 'alpha\nbeta\n');
+    assert.equal(read.details?.lines, 2);
+    await runTerminal(pi, {
+      action: 'file', op: 'edit', machine: 'rohan', cwd: '/w', path: 'notes.txt', edits: [{ old: 'beta', new: 'gamma' }],
+    });
+    const edited = await runTerminal(pi, { action: 'file', op: 'read', machine: 'rohan', cwd: '/w', path: 'notes.txt' });
+    assert.equal(edited.content.map((block) => block.text).join(''), 'alpha\ngamma\n');
+    const refused = await runTerminalRejects(pi, {
+      action: 'file', op: 'edit', machine: 'rohan', cwd: '/w', path: 'notes.txt', edits: [{ old: 'absent', new: 'x' }],
+    });
+    assert.match(refused, /old text not found once/);
+    assert.equal(files.get('rohan:/w:notes.txt'), 'alpha\ngamma\n', 'absent old text writes nothing');
+    for (const op of ['read', 'write', 'edit'] as const) {
+      const params = op === 'read'
+        ? { action: 'file', op, path: 'x' }
+        : op === 'write'
+          ? { action: 'file', op, path: 'x', data: 'd' }
+          : { action: 'file', op, path: 'x', edits: [{ old: 'a', new: 'b' }] };
+      const err = await runTerminalRejects(pi, params);
+      assert.match(err, /read/);
+      assert.match(err, /write/);
+      assert.match(err, /edit/);
+    }
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('put sends a local file to a terminal on a machine and reports where it landed', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('put');
+  const local = resolve(dir.path, 'upload.txt');
+  await writeFile(local, 'payload\n');
+  const putCalls: Array<{ terminal: string; name: string; data: string }> = [];
+  const terminals: TerminalInfo[] = [];
+  let nextLocal = 8;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const id = opts.on === 'rohan' ? 'rohan/t7' : `t${nextLocal++}`;
+        const info = terminalInfo({ id, name: opts.name ?? null, cwd: opts.cwd ?? '/repo', labels: { ...opts.labels } });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => controlledWatch(() => []).watch,
+      putFile: async (terminal, name, data) => {
+        putCalls.push({ terminal, name, data: data.toString('utf8') });
+        return { path: `/remote/drop/${name}`, bytes: data.length };
+      },
+    },
+  });
+  try {
+    const remoteRun = await runTerminal(pi, { action: 'run', command: 'sleep 1', name: 'bag', machine: 'rohan', cwd: '/repo' });
+    const sent = await runTerminal(pi, { action: 'put', terminal: String(remoteRun.details?.handle), path: local });
+    assert.match(sent.content[0]!.text, /\/remote\/drop\/upload\.txt/);
+    assert.equal(sent.details?.path, '/remote/drop/upload.txt');
+    assert.equal(sent.details?.bytes, 8);
+    assert.deepEqual(putCalls, [{ terminal: 'rohan/t7', name: 'upload.txt', data: 'payload\n' }]);
+    const localRun = await runTerminal(pi, { action: 'run', command: 'sleep 1', name: 'here', cwd: '/repo' });
+    const refused = await runTerminalRejects(pi, { action: 'put', terminal: String(localRun.details?.handle), path: local });
+    assert.match(refused, /local terminal/i);
+    assert.equal(putCalls.length, 1, 'a local terminal never reaches the core');
   } finally {
     await root.fiber.dispose();
   }
