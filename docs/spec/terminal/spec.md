@@ -100,6 +100,13 @@ migrar nada con tal de dar con el mejor diseno que se acerque a la vision de lo 
   `terminal` (outlives the turn, interactive, server, machine), when `subagent` (delegation), and the
   recipes `hc-shells` used to hold — readiness by `wait` on output, never poll, never pipe the long
   command into `tail`, `interrupt` then clean up, remove finished terminals.
+- **S23.** `terminal run` exposes the three run flags S5 names that do not disturb ownership: `keep`
+  (the core recovers the terminal in place after a crash/restart; its labels survive so adoption still
+  finds it), `rm` (the core removes the pane after it exits; the log path stays permanent) and
+  `notify: false` (no ledger fact and no notice — true fire-and-forget, unlike `blocking: false`, which
+  still records a notice silently). `outlive-parent` is withdrawn from the surface: durable work belongs
+  to the parent/master session, and a terminal outliving its owning session would be an unowned orphan
+  (N8).
 
 ## Subagent and unification
 
@@ -153,6 +160,8 @@ migrar nada con tal de dar con el mejor diseno que se acerque a la vision de lo 
 - **N6.** No raw pane dump as default output; reads stay bounded and name the log path.
 - **N7.** No slot/`locked-run` reimplementation: the workspace's external helper keeps that job and agents
   invoke it through `bash` or `terminal`.
+- **N8.** No `outlive-parent`: durable or long-lived work is launched by the parent/master session, never
+  by a worker that may end first (a terminal outliving its owning session is an unowned orphan).
 
 ## Assumptions and open questions
 
