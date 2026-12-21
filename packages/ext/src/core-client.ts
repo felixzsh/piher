@@ -67,10 +67,70 @@ export interface RunOptions {
   env?: Record<string, string>;
   labels?: Record<string, string>;
   name?: string;
+  /** Run it on another machine (see `hc machine ls`); its address is `machine/t7`. */
+  on?: string;
   /** Default: this terminal is the parent; `null` = no parent. */
   parent?: string | null;
   /** Keep core's `<hc from=…>` notes out of the parent's PTY (D45: PTY input is for humans). */
   noNotify?: boolean;
+}
+
+export interface MachineExecOptions {
+  on: string;
+  argv: readonly string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Seconds before it and everything it started are ended (core default 60, at most 600). */
+  timeout?: number;
+}
+
+export interface ExecResult {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+  signal: number | null;
+  truncated: boolean;
+  timedOut: boolean;
+  ms: number;
+}
+
+export interface FileReadOptions {
+  on: string;
+  path: string;
+  cwd?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export interface FileReadResult {
+  text: string;
+  first: number;
+  last: number;
+  lines: number;
+}
+
+export interface FileWriteOptions {
+  on: string;
+  path: string;
+  cwd?: string;
+  data: string;
+}
+
+export interface FileEditOptions {
+  on: string;
+  path: string;
+  cwd?: string;
+  edits: ReadonlyArray<{ old: string; new: string }>;
+}
+
+export interface FileResult {
+  path: string;
+  bytes: number;
+}
+
+export interface PutResult {
+  path: string;
+  bytes: number;
 }
 
 export interface ReadBuffer {
@@ -223,6 +283,13 @@ export interface CoreClientLike {
   kill(id: string): Promise<void>;
   /** Remove a finished terminal; a missing one is not an error. */
   remove(id: string): Promise<void>;
+  /** Run one program with no terminal on a machine; returns its output and exit code. */
+  machineExec(opts: MachineExecOptions): Promise<ExecResult>;
+  fileRead(opts: FileReadOptions): Promise<FileReadResult>;
+  fileWrite(opts: FileWriteOptions): Promise<FileResult>;
+  fileEdit(opts: FileEditOptions): Promise<FileResult>;
+  /** Send a local file's bytes beside a terminal (on its machine); returns where it landed. */
+  putFile(terminal: string, name: string, data: Buffer): Promise<PutResult>;
   /** Read a core-global JSON document and its version (version 0 = never written). Null when there
    *  is no core to read from. */
   docGet(name: string): Promise<{ value: unknown; version: number } | null>;
@@ -396,6 +463,11 @@ export class NoopCoreClient implements CoreClientLike {
   }
   async kill(): Promise<void> {}
   async remove(): Promise<void> {}
+  async machineExec(): Promise<ExecResult> { throw new Error(`exec on a machine: ${CORE_REQUIRED}`); }
+  async fileRead(): Promise<FileReadResult> { throw new Error(`file on a machine: ${CORE_REQUIRED}`); }
+  async fileWrite(): Promise<FileResult> { throw new Error(`file on a machine: ${CORE_REQUIRED}`); }
+  async fileEdit(): Promise<FileResult> { throw new Error(`file on a machine: ${CORE_REQUIRED}`); }
+  async putFile(): Promise<PutResult> { throw new Error(`put on a machine: ${CORE_REQUIRED}`); }
   async docGet(): Promise<null> { return null; }
   async docSet(): Promise<number> { throw new Error(`subagents and terminals: ${CORE_REQUIRED}`); }
   async serverVersion(): Promise<null> { return null; }
@@ -899,10 +971,12 @@ export class CoreClient implements CoreClientLike {
       ...(opts.env ? { env: opts.env } : {}),
       ...(opts.labels ? { labels: opts.labels } : {}),
       ...(opts.name ? { name: opts.name } : {}),
+      ...(opts.on ? { on: opts.on } : {}),
       ...(opts.noNotify ? { no_notify: true } : {}),
     };
     if (opts.parent === null) params.no_parent = true;
-    else params.parent = opts.parent ?? this.env.terminalId;
+    else if (opts.parent !== undefined) params.parent = opts.parent;
+    else if (!opts.on) params.parent = this.env.terminalId;
     return decodeTerminal(await this.request('terminal.run', params));
   }
 
@@ -994,6 +1068,80 @@ export class CoreClient implements CoreClientLike {
       if (isCoreErrorKind(err, 'not_found')) return;
       throw err;
     }
+  }
+
+  async machineExec(opts: MachineExecOptions): Promise<ExecResult> {
+    const timeoutMs = Math.max(15_000, (opts.timeout ?? 60) * 1000 + WAIT_SLACK_MS);
+    const result = (await this.request('machine.exec', {
+      on: opts.on,
+      argv: [...opts.argv],
+      ...(opts.cwd !== undefined && opts.cwd !== '' ? { cwd: opts.cwd } : {}),
+      ...(opts.env !== undefined && Object.keys(opts.env).length > 0 ? { env: opts.env } : {}),
+      ...(opts.timeout !== undefined ? { timeout: opts.timeout } : {}),
+    }, timeoutMs)) as Record<string, unknown> | null;
+    return {
+      stdout: Buffer.from(typeof result?.stdout === 'string' ? result.stdout : '', 'base64').toString('utf8'),
+      stderr: Buffer.from(typeof result?.stderr === 'string' ? result.stderr : '', 'base64').toString('utf8'),
+      code: typeof result?.code === 'number' ? result.code : null,
+      signal: typeof result?.signal === 'number' ? result.signal : null,
+      truncated: result?.truncated === true,
+      timedOut: result?.timed_out === true,
+      ms: typeof result?.ms === 'number' ? result.ms : 0,
+    };
+  }
+
+  async fileRead(opts: FileReadOptions): Promise<FileReadResult> {
+    const result = (await this.request('file.read', {
+      on: opts.on,
+      path: opts.path,
+      ...(opts.cwd !== undefined && opts.cwd !== '' ? { cwd: opts.cwd } : {}),
+      ...(opts.offset !== undefined ? { offset: opts.offset } : {}),
+      ...(opts.limit !== undefined ? { limit: opts.limit } : {}),
+    })) as Record<string, unknown> | null;
+    return {
+      text: typeof result?.text === 'string' ? result.text : '',
+      first: typeof result?.first === 'number' ? result.first : 0,
+      last: typeof result?.last === 'number' ? result.last : 0,
+      lines: typeof result?.lines === 'number' ? result.lines : 0,
+    };
+  }
+
+  async fileWrite(opts: FileWriteOptions): Promise<FileResult> {
+    const result = (await this.request('file.write', {
+      on: opts.on,
+      path: opts.path,
+      ...(opts.cwd !== undefined && opts.cwd !== '' ? { cwd: opts.cwd } : {}),
+      data: Buffer.from(opts.data, 'utf8').toString('base64'),
+    })) as Record<string, unknown> | null;
+    return {
+      path: typeof result?.path === 'string' ? result.path : '',
+      bytes: typeof result?.bytes === 'number' ? result.bytes : 0,
+    };
+  }
+
+  async fileEdit(opts: FileEditOptions): Promise<FileResult> {
+    const result = (await this.request('file.edit', {
+      on: opts.on,
+      path: opts.path,
+      ...(opts.cwd !== undefined && opts.cwd !== '' ? { cwd: opts.cwd } : {}),
+      edits: opts.edits.map((edit) => ({ old: edit.old, new: edit.new })),
+    })) as Record<string, unknown> | null;
+    return {
+      path: typeof result?.path === 'string' ? result.path : '',
+      bytes: typeof result?.bytes === 'number' ? result.bytes : 0,
+    };
+  }
+
+  async putFile(terminal: string, name: string, data: Buffer): Promise<PutResult> {
+    const result = (await this.request('terminal.put', {
+      terminal,
+      name,
+      data: Buffer.from(data).toString('base64'),
+    }, 30_000)) as Record<string, unknown> | null;
+    return {
+      path: typeof result?.path === 'string' ? result.path : '',
+      bytes: typeof result?.bytes === 'number' ? result.bytes : 0,
+    };
   }
 
   async docGet(name: string): Promise<{ value: unknown; version: number } | null> {

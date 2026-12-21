@@ -212,6 +212,7 @@ test('machines: run on, machine.exec, file.* and terminal.put wire shapes and de
     const remote = await client.run({ argv: ['pi'], on: 'rohan' });
     assert.equal(remote.id, 'rohan/t7');
     assert.equal(calls[0]!.params.on, 'rohan');
+    assert.equal('parent' in calls[0]!.params, false, 'the core defaults a remote terminal parent to the caller');
 
     const exec = await client.machineExec({
       on: 'rohan', argv: ['sh', '-c', 'printf out'], cwd: '/w', env: { A: '1' }, timeout: 12,

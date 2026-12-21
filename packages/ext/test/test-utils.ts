@@ -324,6 +324,11 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
     }),
     kill: noop,
     remove: noop,
+    machineExec: async () => ({ stdout: '', stderr: '', code: 0, signal: null, truncated: false, timedOut: false, ms: 0 }),
+    fileRead: async () => ({ text: '', first: 0, last: 0, lines: 0 }),
+    fileWrite: async () => ({ path: '', bytes: 0 }),
+    fileEdit: async () => ({ path: '', bytes: 0 }),
+    putFile: async () => ({ path: '', bytes: 0 }),
     docGet: async (name) => docs.get(name) ?? { value: null, version: 0 },
     docSet: async (name, value, version) => {
       const current = docs.get(name)?.version ?? 0;
