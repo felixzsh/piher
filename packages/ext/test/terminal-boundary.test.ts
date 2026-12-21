@@ -15,10 +15,12 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const SRC = resolve(repoRoot, 'packages/ext/src');
 
-/** Core terminal launch/control methods. Observation and documents are not in this set. */
-const LAUNCH_CONTROL = [
+/** Core terminal launch, control and observation methods. Documents are not in this set. */
+const TERMINAL_METHODS = [
   'run', 'send', 'keys', 'interrupt', 'kill', 'remove', 'waitTerminal',
   'machineExec', 'fileRead', 'fileWrite', 'fileEdit', 'putFile',
+  'getTerminal', 'listTerminals', 'watchChildren', 'read', 'descendants',
+  'placementLabels', 'setLabels',
 ] as const;
 
 /** The one module allowed to call them, plus the transport that implements them. */
@@ -41,8 +43,8 @@ function stripComments(text: string): string {
     .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
 }
 
-test('terminal boundary: only the terminal service calls core launch/control methods', () => {
-  const methods = LAUNCH_CONTROL.join('|');
+test('terminal boundary: only the terminal service calls core launch/control/observation methods', () => {
+  const methods = TERMINAL_METHODS.join('|');
   // A receiver that is a core client: `client`, `h.client`, `deps.client`, `ctx.client`, or any
   // `*.client`. Calls on the service's control port use `control.<method>` and are not matched.
   const call = new RegExp(
