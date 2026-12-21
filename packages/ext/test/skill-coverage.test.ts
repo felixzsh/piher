@@ -227,6 +227,17 @@ test('piher-tools SKILL.md names every action and every parameter', () => {
   }
 });
 
+test('piher-tools SKILL.md frontmatter names every action of both tools', () => {
+  const skill = read(SKILL);
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(skill)?.[1];
+  assert.ok(frontmatter, 'SKILL.md has YAML frontmatter');
+  const missing = [
+    ...truth().actions.filter((a) => !names(frontmatter, a)).map((a) => `subagent action "${a}"`),
+    ...terminalTruth().actions.filter((a) => !names(frontmatter, a)).map((a) => `terminal action "${a}"`),
+  ];
+  assert.deepEqual(missing, [], `SKILL.md frontmatter omits ${missing.join(', ')}`);
+});
+
 /* ── terminal: the same truth contract for the second tool ── */
 
 test('terminal schema scan: action union, parameter object and non-empty texts', () => {
