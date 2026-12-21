@@ -144,6 +144,39 @@ test('waitForOutput: output → matched, check-in → timeout, a core refusal �
   });
 });
 
+test('waitTerminal: idle/status, output, children and refusals decode to one shape', async () => {
+  const answers: Answer[] = [
+    { result: { terminal: 't2', ended: true, reason: 'status', status: 'idle', turn: 2, children: [] } },
+    { result: { terminal: 't2', ended: true, reason: 'output', status: 'working', turn: 2, children: [] } },
+    {
+      result: {
+        terminal: 't0', ended: false, reason: 'timeout', status: 'working', turn: 1,
+        children: [{ terminal: 't2', ended: true, reason: 'exit', exit_code: 3, status: null, turn: 1, children: [] }],
+      },
+    },
+    { error: { kind: 'finished', message: 'over' } },
+  ];
+  await withCore(() => answers.shift()!, async (client, calls) => {
+    assert.deepEqual(await client.waitTerminal({ terminal: 't2', timeoutMs: 1000 }), {
+      terminal: 't2', ended: true, reason: 'status', status: 'idle', exitCode: null, turn: 2, from: null, children: [],
+    });
+    assert.deepEqual(await client.waitTerminal({ terminal: 't2', output: 'READY', timeoutMs: 1000 }), {
+      terminal: 't2', ended: true, reason: 'output', status: 'working', exitCode: null, turn: 2, from: null, children: [],
+    });
+    assert.equal(calls[1]!.params.output, 'READY');
+    assert.deepEqual(await client.waitTerminal({ children: 'any', timeoutMs: 1000 }), {
+      terminal: 't0', ended: false, reason: 'timeout', status: 'working', exitCode: null, turn: 1, from: null,
+      children: [{ terminal: 't2', ended: true, reason: 'exit', status: null, exitCode: 3, turn: 1, from: null, children: [] }],
+    });
+    assert.equal(calls[2]!.params.children, 'any');
+    assert.equal('terminal' in calls[2]!.params, false);
+    const unavailable = await client.waitTerminal({ terminal: 't2', timeoutMs: 1000 });
+    assert.equal(unavailable.reason, 'unavailable');
+    assert.equal(unavailable.unavailable, true);
+    assert.equal(unavailable.ended, false);
+  });
+});
+
 test('setLabels removes with an empty value and never throws; run defaults the parent to this terminal', async () => {
   await withCore((c) => (c.method === 'terminal.label' ? { error: { kind: 'not_found', message: 'gone' } } : { result: terminal() }),
     async (client, calls) => {

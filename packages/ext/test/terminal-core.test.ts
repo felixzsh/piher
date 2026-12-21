@@ -16,6 +16,7 @@ import {
   defaultTerminalName,
   encodeTerminalMeta,
   formatDuration,
+  formatTerminalBlocked,
   formatTerminalCheckIn,
   formatTerminalListLine,
   formatTerminalNotice,
@@ -186,6 +187,17 @@ test('a failed terminal names its exit code and one without output says so', () 
 test('a terminal that never started reports why, not an exit code', () => {
   const failed = formatTerminalNotice(terminal({ status: 'failed', exitCode: null, error: 'spawn EACCES' }), '');
   assert.match(failed, /could not start: spawn EACCES/);
+});
+
+test('a blocked notice says it waits for input and how to answer it', () => {
+  const notice = formatTerminalBlocked(terminal({ status: 'running', exitCode: null, endedAt: null }), { kind: 'question', msg: 'Ship?' });
+  assert.match(notice, /Terminal build-release@t7 is blocked \(question: Ship\?\)/);
+  assert.match(notice, /action: "send", terminal: "build-release@t7"/);
+  assert.match(notice, /action: "keys", terminal: "build-release@t7"/);
+  assert.match(notice, /hc attach t7/);
+  assert.match(notice, /keeps running/);
+  const bare = formatTerminalBlocked(terminal({ status: 'running', exitCode: null, endedAt: null }));
+  assert.match(bare, /is blocked and waits for input/);
 });
 
 test('a check-in says the terminal is alive first, so it cannot be read as a failure', () => {
