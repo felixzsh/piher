@@ -53,6 +53,8 @@ export interface TerminalRecord {
   /** The notice reached pi; the terminal stays listed until killed/removed. */
   delivered: boolean;
   blocking: boolean;
+  /** False: fire-and-forget — no ledger fact and no notice or wake. */
+  notify: boolean;
   timeoutS: number;
   error?: string;
 }
@@ -188,6 +190,8 @@ export interface TerminalMeta {
   timeout: number;
   command: string;
   blocking: boolean;
+  /** False: fire-and-forget; absent means true (labels written before notify existed). */
+  notify?: boolean;
   /** The session that started it; absent on a label written before ownership was recorded. */
   owner?: string;
 }
@@ -203,6 +207,7 @@ export function encodeTerminalMeta(meta: TerminalMeta): string {
     t: meta.timeout,
     c: command,
     b: meta.blocking,
+    ...(meta.notify === false ? { f: false } : {}),
     ...(typeof meta.owner === 'string' && meta.owner !== '' ? { o: meta.owner } : {}),
   });
 }
@@ -224,6 +229,7 @@ export function decodeTerminalMeta(raw: unknown): TerminalMeta | null {
   const command = typeof rec.c === 'string' ? rec.c : '';
   const name = typeof rec.n === 'string' ? rec.n : '';
   const blocking = rec.b === false ? false : true;
+  const notify = rec.f === false ? false : true;
   const owner = typeof rec.o === 'string' && rec.o !== '' ? rec.o : undefined;
   return {
     name,
@@ -232,6 +238,7 @@ export function decodeTerminalMeta(raw: unknown): TerminalMeta | null {
     timeout,
     command,
     blocking,
+    notify,
     ...(owner === undefined ? {} : { owner }),
   };
 }
@@ -303,6 +310,7 @@ function recordFromTerminal(terminal: AdoptableTerminal, now: number): TerminalR
     checkInSent: elapsed >= timeout * 1000,
     delivered: false,
     blocking: meta?.blocking ?? true,
+    notify: meta?.notify !== false,
     timeoutS: timeout,
   };
 }

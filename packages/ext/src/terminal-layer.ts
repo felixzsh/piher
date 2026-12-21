@@ -65,6 +65,7 @@ export function createTerminalLayer(d: TerminalLayerDeps): TerminalService {
     ...(d.getCwd !== undefined ? { getCwd: d.getCwd } : {}),
     isTerminalCancelled: (id, startedAt) => notice.isTerminalCancelled(id, startedAt),
     onExit: (record, tail) => {
+      if (!record.notify) return;
       const failed = record.status === 'failed'
         || (record.status === 'finished' && (record.exitCode === null || record.exitCode !== 0));
       const wake = record.blocking || failed;
@@ -82,6 +83,7 @@ export function createTerminalLayer(d: TerminalLayerDeps): TerminalService {
       });
     },
     onCheckIn: (record, tail, logBytes) => {
+      if (!record.notify) return;
       const now = Date.now();
       const body = tail.trim() === '' ? null : tail;
       const key = `checkin:${record.id}:${record.startedAt}`;
@@ -103,6 +105,7 @@ export function createTerminalLayer(d: TerminalLayerDeps): TerminalService {
       });
     },
     onBlocked: (record, status) => {
+      if (!record.notify) return;
       const base = `blocked:${record.id}:${record.startedAt}:`;
       const signature = `${status.kind ?? ''}:${status.msg ?? ''}:${status.app ?? ''}`;
       const facts = notice.ledger.terminalEvents().filter((fact) => fact.kind === 'blocked'

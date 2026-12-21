@@ -73,6 +73,10 @@ export interface RunOptions {
   parent?: string | null;
   /** Keep core's `<hc from=…>` notes out of the parent's PTY (D45: PTY input is for humans). */
   noNotify?: boolean;
+  /** Recover the terminal in place after a core crash/restart; labels survive. */
+  keep?: boolean;
+  /** Remove the pane right after it exits; the log path stays permanent. */
+  rm?: boolean;
 }
 
 export interface MachineExecOptions {
@@ -977,6 +981,8 @@ export class CoreClient implements CoreClientLike {
       ...(opts.name ? { name: opts.name } : {}),
       ...(opts.on ? { on: opts.on } : {}),
       ...(opts.noNotify ? { no_notify: true } : {}),
+      ...(opts.keep ? { keep: true } : {}),
+      ...(opts.rm ? { rm: true } : {}),
     };
     if (opts.parent === null) params.no_parent = true;
     else if (opts.parent !== undefined) params.parent = opts.parent;

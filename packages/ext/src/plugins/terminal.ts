@@ -68,10 +68,10 @@ type TerminalAction = (typeof TERMINAL_ACTIONS)[number];
 const TERMINAL_DESCRIPTION = [
   'Terminal in herdr-core: background programs, interactive control, and machine hands.',
   'Actions (default run): run | send | keys | read | wait | interrupt | exec | file | put | status | list | kill | rm | help.',
-  'run: `command` (bash -o pipefail) or `argv`, with `name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`; returns `<name>@<id>` and log path.',
-  'send pastes `text` (`enter`, `if`, `force`); keys presses raw `keys`; read a bounded log (`mode` head|tail) or screen; wait `until` exit|idle|output (`output`, `children`); interrupt the stop key.',
+  'run: `command` or `argv`, with `name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`, `keep`, `rm`, `notify`; returns `<name>@<id>` and log.',
+  'send pastes `text` (`enter`, `if`, `force`); keys presses raw `keys`; read bounded log (`mode` head|tail) or screen; wait `until` exit|idle|output (`output`, `children`); interrupt the stop key.',
   'exec on a `machine` returns stdout and code with no terminal; file reads/writes/edits via `op`; put sends a local `path` to a terminal on a machine. Local exec/file/put are refused.',
-  'The exit notice carries code, elapsed, last lines and log path; blocking:false stores it silently, while blocked or failed runs wake. Never poll or sleep.',
+  'The exit notice carries code, elapsed, last lines and log path; blocking:false stores it silently, while blocked or failed runs wake; notify:false writes no ledger fact or notice/wake. Never poll or sleep.',
   'status: state, code, pane, log; list: own terminals (all adds other sessions\' live ones, marked, read-only); kill/rm: end/remove, no notice; help: manual.',
 ].join(' ');
 
@@ -79,7 +79,7 @@ const TERMINAL_DESCRIPTION = [
 const TERMINAL_MANUAL = [
   'terminal manual — `help` returns this.',
   '',
-  'run — program (`argv`, no shell) or shell line (`command`, bash -o pipefail); `name`, `cwd` (default: session cwd locally, machine home remotely), `machine` (`machine/t7`; `hc machine ls`), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true wakes; false stores silently, blocked/failed still wake). Placement follows cwd; no space opens no pane and still runs.',
+  'run — program (`argv`, no shell) or shell line (`command`, bash -o pipefail); `name`, `cwd` (default: session cwd locally, machine home remotely), `machine` (`machine/t7`; `hc machine ls`), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true wakes; false stores silently, blocked/failed still wake), `keep` (core recovers it in place after a crash/restart; labels survive so adoption finds it), `rm` (core removes the pane on exit; log stays), `notify` (default true; false writes no ledger fact and no notice or wake). Placement follows cwd; no space opens no pane and still runs.',
   '',
   'send — `terminal` + non-empty `text`; pastes/Enter (`enter`; false types raw keys and rejects with `if`). `if` idle|working gates; `force: true` answers a blocked prompt. Reports `started`, never claims an unproven paste.',
   'keys — `terminal` + non-empty `keys` (enter, esc, up, ctrl+c, ...).',
@@ -202,6 +202,9 @@ export default function terminalPlugin(ctx: Context): void {
       { ...(policy.minTimeoutS !== undefined ? { min: policy.minTimeoutS } : {}), ...(policy.maxTimeoutS !== undefined ? { max: policy.maxTimeoutS } : {}) },
     );
     const blocking = params?.blocking !== false;
+    const keep = params?.keep === true;
+    const rm = params?.rm === true;
+    const notify = params?.notify !== false;
     let record: TerminalRecord;
     try {
       record = await service.run({
@@ -214,6 +217,9 @@ export default function terminalPlugin(ctx: Context): void {
         labels: stringRecord(params?.labels),
         timeoutS,
         blocking,
+        keep,
+        rm,
+        notify,
       });
     } catch (err) {
       return fail(coreUnavailableHint(err) ?? `failed to start the terminal: ${errText(err)}`);
@@ -221,8 +227,13 @@ export default function terminalPlugin(ctx: Context): void {
     const text = [
       `terminal ${record.handle} started (pane ${record.id}${record.machine !== null ? ` on ${record.machine}` : ''}).`,
       `log: ${terminalLogLabel(record)}`,
-      'You will be told once when it exits (exit code, last lines, log path). Keep working or end your turn.',
-      `A check-in arrives after ${record.timeoutS}s if it is still running; the terminal keeps running.`,
+      notify
+        ? 'You will be told once when it exits (exit code, last lines, log path). Keep working or end your turn.'
+        : 'notify:false — no notice, check-in or wake will be sent; inspect it with status/read while it exists.',
+      ...(notify
+        ? [`A check-in arrives after ${record.timeoutS}s if it is still running; the terminal keeps running.`]
+        : []),
+      ...(rm ? ['Core removes the pane on exit; the log path stays permanent.'] : []),
     ].join('\n');
     return {
       content: [{ type: 'text' as const, text }],
@@ -818,6 +829,15 @@ export default function terminalPlugin(ctx: Context): void {
       labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Extra metadata labels on the terminal' })),
       timeout_s: Type.Optional(Type.Number({ description: '[run|wait|exec] Check in after this many seconds for run/wait; timeout for exec (default 60, max 600)' })),
       blocking: Type.Optional(Type.Boolean({ description: '[run] Whether the exit notice wakes an idle session (default true)' })),
+      keep: Type.Optional(Type.Boolean({
+        description: '[run] Recover the terminal in place after a core crash/restart; labels survive for adoption',
+      })),
+      rm: Type.Optional(Type.Boolean({
+        description: '[run] Remove the pane right after it exits; the log path stays permanent',
+      })),
+      notify: Type.Optional(Type.Boolean({
+        description: '[run] Send exit, check-in and blocked notices (default true); false writes no ledger fact and no notice or wake',
+      })),
       terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill|rm|put] Handle <name>@<id> or remote address machine/t7 as printed by run/list' })),
       all: Type.Optional(Type.Boolean({ description: '[list] Include other sessions\' live terminals, marked [otra sesión] and read-only' })),
       text: Type.Optional(Type.String({ description: '[send] Text to paste into the terminal (must not be empty)' })),

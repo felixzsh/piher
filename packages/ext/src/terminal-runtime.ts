@@ -93,6 +93,9 @@ export interface TerminalRunInput {
   labels?: Record<string, string>;
   timeoutS: number;
   blocking: boolean;
+  keep?: boolean;
+  rm?: boolean;
+  notify?: boolean;
 }
 
 export interface TerminalExecInput {
@@ -575,6 +578,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       }
     }
     const startedAt = Date.now();
+    const notify = input.notify !== false;
     const planned = planTerminalArgv(
       command !== undefined ? { command } : { argv: argv! },
       logPath,
@@ -592,6 +596,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
         timeout: input.timeoutS,
         command: display,
         blocking: input.blocking,
+        notify,
         ...(sessionId() !== '' ? { owner: sessionId() } : {}),
       }),
     };
@@ -607,6 +612,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
         labels,
         name: coreName,
         ...(machine !== null ? { on: machine } : {}),
+        ...(input.keep === true ? { keep: true } : {}),
+        ...(input.rm === true ? { rm: true } : {}),
         // The notice comes through pi's message API, never as a note typed into the master's PTY.
         noNotify: true,
       });
@@ -628,6 +635,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       checkInSent: false,
       delivered: false,
       blocking: input.blocking,
+      notify,
       timeoutS: input.timeoutS,
     };
     records.set(record.id, record);

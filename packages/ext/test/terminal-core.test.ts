@@ -57,6 +57,7 @@ function terminal(overrides: Partial<TerminalRecord> = {}): TerminalRecord {
     checkInSent: false,
     delivered: false,
     blocking: true,
+    notify: true,
     timeoutS: 300,
     ...overrides,
   };
@@ -288,16 +289,23 @@ test('the notice falls back to the pane when the log was never written', () => {
 });
 
 test('terminal metadata roundtrips, clips a long command and degrades tolerantly', () => {
-  const meta = { name: 'build release', log: '/tmp/l.log', started: 1_000, timeout: 300, command: 'cargo build', blocking: true };
+  const meta = {
+    name: 'build release', log: '/tmp/l.log', started: 1_000, timeout: 300, command: 'cargo build',
+    blocking: true, notify: true,
+  };
   assert.deepEqual(decodeTerminalMeta(encodeTerminalMeta(meta)), meta);
   assert.equal(decodeTerminalMeta(encodeTerminalMeta({ ...meta, blocking: false }))!.blocking, false);
+  assert.equal(decodeTerminalMeta(encodeTerminalMeta({ ...meta, notify: false }))!.notify, false);
+  assert.equal(decodeTerminalMeta(encodeTerminalMeta({ ...meta, notify: true }))!.notify, true);
   const long = encodeTerminalMeta({ ...meta, command: 'x'.repeat(400) });
   assert.ok(long.length < 400 + 120, 'the label stays metadata-sized');
   assert.match(decodeTerminalMeta(long)!.command, /…$/);
   assert.equal(decodeTerminalMeta(undefined), null);
   assert.equal(decodeTerminalMeta('not json'), null);
   assert.equal(decodeTerminalMeta('[1,2]'), null);
-  assert.deepEqual(decodeTerminalMeta('{}'), { name: '', log: '', started: 0, timeout: 0, command: '', blocking: true });
+  assert.deepEqual(decodeTerminalMeta('{}'), {
+    name: '', log: '', started: 0, timeout: 0, command: '', blocking: true, notify: true,
+  });
 });
 
 test('adoption picks up a live terminal with its remaining check-in budget', () => {
@@ -386,7 +394,10 @@ test('a list line says where a terminal ran when it is outside the session check
 });
 
 test('terminal metadata carries its owner session and degrades when absent', () => {
-  const meta = { name: 'build', log: '/tmp/l.log', started: 1_000, timeout: 300, command: 'make', blocking: true, owner: 'sess-a' };
+  const meta = {
+    name: 'build', log: '/tmp/l.log', started: 1_000, timeout: 300, command: 'make', blocking: true,
+    notify: true, owner: 'sess-a',
+  };
   assert.deepEqual(decodeTerminalMeta(encodeTerminalMeta(meta)), meta);
   const without = encodeTerminalMeta({ ...meta, owner: undefined });
   assert.equal(decodeTerminalMeta(without)?.owner, undefined);

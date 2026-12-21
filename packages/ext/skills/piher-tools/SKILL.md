@@ -11,7 +11,7 @@ description: >-
   interrupt then clean up, and machines. It also says when a person attaches with `hc` and
   when `bash` beats either tool.
   Load when delegating, following up on, interrupting, suspending, retiring or resuming a worker, when a
-  command will outlive the turn, or when a program has to be talked to line by line.
+  command will run past the turn, or when a program has to be talked to line by line.
 license: MIT
 ---
 
@@ -203,7 +203,7 @@ checkout back, so the work is one command away rather than lost.
 
 ## terminal
 
-A command that outlives the turn is a background terminal, not a `bash` call: `bash` blocks the
+A command that runs past the turn is a background terminal, not a `bash` call: `bash` blocks the
 whole turn, so nothing else happens until it ends or the harness kills it. The same terminal also
 drives a live interactive program: a server, a REPL, a TUI dialog.
 
@@ -212,8 +212,12 @@ shell parsing) as its own core terminal and returns the `<name>@<id>` handle and
 `name` labels it, `cwd` sets its directory (default the session cwd locally, the machine's home
 on a remote run), `env` overrides environment
 variables and `labels` adds metadata; placement follows `cwd` by the shared space rule, so a cwd in
-no space opens no pane and still runs. When it exits you get **one** notice: outcome, exit code,
-elapsed time, the last lines, and how to read more from the log.
+no space opens no pane and still runs. `keep` has core recover it in place after a crash or restart
+(labels survive, so adoption still finds it); `rm` has core remove the pane on exit while the log path
+stays permanent; `notify: false` is true fire-and-forget: no ledger fact and no notice or wake
+(check-in, blocked or exit), while `blocking: false` still records a silent notice. When it exits you
+get **one** notice: outcome, exit code, elapsed time, the last lines, and how to read more from the
+log.
 
 - After `run`, keep working or end the turn. Never poll `status` or `read` to wait: the notice
   arrives by itself — it wakes an idle session unless `blocking` is false, which stores it silently for

@@ -116,7 +116,7 @@ tee their output into a permanent log.
 
 | Action | What it does |
 |---|---|
-| `run` | Start `command` or `argv` in the background (`name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
+| `run` | Start `command` or `argv` in the background (`name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`, `keep`, `rm`, `notify`); returns the `<name>@<id>` handle and log path at once |
 | `send` | Paste `text` and submit (`enter`, `if` gate, `force` to answer a blocked program); reports delivery proved by the core (`started`) or unproven, never claiming a bare paste |
 | `keys` | Press raw key names (`enter`, `esc`, `up`, `ctrl+c`) for dialogs and TUIs |
 | `read` | A bounded `mode` (`screen`/`head`/`tail`) slice of the pane or log: `lines` (1-400), `grep`; reports incompleteness for a working full-screen program |
@@ -144,6 +144,10 @@ unread notice is delivered once after a reload, compaction or crash. The notice 
 the only thing the model receives: outcome, exit code, elapsed time, the last lines and how to read
 more. `blocking` (default true) controls whether an exit notice wakes an idle session; `blocking:
 false` stores it silently for the next turn, while a blocked program or a failed run still wakes.
+`keep` has core recover the terminal in place after a crash or restart (labels survive, so adoption
+finds it); `rm` has core remove the pane on exit while the log path stays permanent; `notify: false`
+writes no ledger fact and no notice or wake (exit, check-in or blocked), while still appearing in
+`list`, `status` and `read` while it exists — unlike `blocking: false`, which records a silent notice.
 `timeout_s` (default 300) produces a **check-in**, not a failure — the terminal keeps running, the
 notice says so first, and a check-in never wakes. A program that reports `blocked` produces a
 notice that wakes the session even under `blocking: false`, so it can be answered with `send` (`force: true`)
