@@ -1,0 +1,56 @@
+# Plan — one terminal layer: `terminal` replaces `bg_job`, `subagent` moves on top
+
+spec: `docs/spec/terminal/spec.md` · contracts: `docs/spec/terminal/contracts.md` · design record:
+`docs/spec/terminal/design.md`
+
+base: `master` @ `847f9ff` · push: **no** · parallel: **no** (one checkout, phases sequential) ·
+red-at-end: **not allowed** (a phase that leaves the suite red is not accepted)
+
+Delivery policy and verification seams (S22) confirmed by the user before P1, together with the spec and
+this split: base `master`, no push, no parallel phases, every phase boundary green; seams are unit
+planners, the plugin seam (`mountTerminal`/`runTerminal`, `mountSubagent`/`runSubagent`) and real-core
+integration. Nothing here is provisional; `spec-loop` starts from this file alone.
+
+checks (once, run at every phase boundary):
+
+```sh
+npm test                                                                       # from the repo root: tsc --noEmit + the whole suite
+rg -n "bg_job|bg-job" packages/ext/src packages/ext/skills packages/ext/README.md README.md packages/ext/package.json   # must be empty at the end
+```
+
+## Non-goals
+
+- No migration or compatibility shim for old `bg_job` state (spec N1): old ids, labels and logs are not
+  read.
+- No `hc` CLI replacement, no core or machine management, no model-facing `events`/`label` actions (N2,
+  N3).
+- No local `exec`/`file` pathway duplicating `bash`/`read`/`write`/`edit` (S8, A3).
+- No slot/`locked-run` reimplementation (N7).
+- No new delegation features, worktree or placement semantics (N4); no new UI beyond the terminal notice
+  card (N5); no raw pane dump as default output (N6).
+
+## Unknowns
+
+None technical: the core RPC already carries `terminal.run` (`on`, `wait`, `timeout`, `keep`,
+`outlive_parent`, `rm`), `terminal.wait` (`output`, `children`), `terminal.send`, `terminal.keys`,
+`terminal.read`, `terminal.interrupt`, `terminal.keep`, `terminal.put`, `file.read/write/edit` and
+`machine.exec/list` (`hc schema`); `core-client` is what must grow to expose them.
+
+A1–A4 are confirmed by the user and written as requirements: `list` defaults to this session's terminals
+with an opt-in `all`; manifests decide who sees `terminal` (master, worker-default, lead and worker enable
+it; workers keep `subagent` denied); `terminal` is the only background-command tool and carries the
+`bg_job` capability, with `bg_job` removed completely; machines are in scope. Still open: the delivery
+policy above and the verification seams S22. A rejected item becomes a new `S#` before P1.
+
+## Phases
+
+| Phase | Outcome (one line) | Acceptance (can fail) | TDD | blocked_by |
+| --- | --- | --- | --- | --- |
+| P1 | `terminal` replaces `bg_job` for background work: a master runs a program or shell line with `terminal run`, reads a bounded log, lists it, stops it, and gets one exit notice with its code; the registered set is `{terminal, subagent}`; a run's pane is placed by the shared space rule | a plugin-seam test boots the composition root, runs a command exiting 3, and asserts one notice carries exit 3 and its last lines, `read` returns the log slice, `list` shows the handle, `kill` notifies nothing, and the registered tool names equal `['subagent','terminal']` with no `bg_job` action; a run whose cwd is inside a space carries that space's placement labels, a cwd in no space opens no pane and still runs; a check-in leaves the run alive | on · `npm test` | none |
+| P2 | interactive control: `send` proves delivery by the core's result, `keys` presses raw keys, `read` returns screen/history bounded, `wait` returns on exit/idle/output pattern, `interrupt` stops without killing, and a `blocked` program yields a notice | a scripted program on the plugin seam: a `send` whose paste never starts a turn is reported as unproven, `wait` on an output pattern matches, `interrupt` returns `stopped` with the terminal alive, a `blocked` status produces a notice, and `read` on a working full-screen program reports incompleteness | on · `npm test` | P1 |
+| P3 | machines and remote hands: `run`, `exec`, `file`, `put` accept a target machine, a remote terminal is addressed `machine/t7`, an unknown machine is refused naming `hc machine ls`, local `exec`/`file`/`put` are refused naming the built-in tool, and a manifest denying `terminal` terminates the batch | an integration test against a configured machine (or the local machine configured under a name) runs a command and reads a file through `machine/…` returning output and exit code; `exec` returns stdout and code with no terminal created; `file` round-trips read/write/edit and an `edit` whose old text is absent writes nothing; `put` reports the landed path; a local target refusal names `bash`/`read`/`write`/`edit`; a denied `terminal` call terminates | on · `npm test` | P1 |
+| P4 | durability, ownership and wake: an unread terminal notice is re-delivered once after a reload or compaction; a reload adopts live terminals by label; `blocking` controls wake; `list` shows this session's terminals by default and other sessions' live ones only under `all`, marked and read-only | plugin tests: run → reload → one notice delivered; a notice left unread across a compaction arrives once; a terminal started by another session is absent from `list` by default, appears marked `[otra sesión]` under `all`, and is refused by `send`/`kill`/`rm`; `blocking:false` stores silently while a blocked or failed run wakes; a killed or removed terminal never notifies | on · `npm test` | P2 |
+| P5 | `subagent` runs on the terminal service and the old surface is gone: one module owns terminal launch/control, settlement contract unchanged, notices unified, docs/skill/decisions describe two tools | the suite is green with the existing `subagent` integration tests unchanged; a boundary test asserts only the terminal service calls core launch/control methods; a batch holding a settlement and a terminal notice prints both rows; the final `rg` sweep is empty and `docs/decisions.md` marks D99 and S10 superseded | on · `npm test` | P2, P4 |
+
+## Log
+
