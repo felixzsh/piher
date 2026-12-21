@@ -75,10 +75,16 @@ export interface NoticeCursorFile {
   bodySeq: number;
   cancelled: number[];
   cancelledTerminals: string[];
+  /** Individual facts accepted above the contiguous prefix (out-of-order acceptance). */
+  accepted: number[];
+  /** Individual facts whose body obligation was settled above the body cursor. */
+  bodiesPaid: number[];
 }
 
 export function parseNoticeCursor(text: string): NoticeCursorFile {
-  const none: NoticeCursorFile = { deliveredSeq: 0, bodySeq: 0, cancelled: [], cancelledTerminals: [] };
+  const none: NoticeCursorFile = {
+    deliveredSeq: 0, bodySeq: 0, cancelled: [], cancelledTerminals: [], accepted: [], bodiesPaid: [],
+  };
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return none;
@@ -94,7 +100,14 @@ export function parseNoticeCursor(text: string): NoticeCursorFile {
     const cancelledTerminals = Array.isArray(rec.cancelledTerminals)
       ? rec.cancelledTerminals.filter((value): value is string => typeof value === 'string' && value !== '')
       : [];
-    return { deliveredSeq, bodySeq, cancelled, cancelledTerminals };
+    const seqs = (value: unknown): number[] => Array.isArray(value)
+      ? value.filter((entry): entry is number => typeof entry === 'number' && Number.isInteger(entry) && entry > 0)
+      : [];
+    return {
+      deliveredSeq, bodySeq, cancelled, cancelledTerminals,
+      accepted: seqs(rec.accepted),
+      bodiesPaid: seqs(rec.bodiesPaid),
+    };
   } catch {
     return none;
   }
@@ -109,8 +122,15 @@ export interface NoticeLedger extends SettlementLedger {
   terminalEvents(): readonly TerminalNoticeFact[];
   /** Record one terminal notice fact, idempotent by its dedupe `key`. */
   appendTerminal(input: Omit<TerminalNoticeFact, 'seq'>): TerminalNoticeFact;
-  /** Whether a seq (of either source) is delivered or cancelled. */
+  /** Whether a seq (of either source) is delivered or cancelled, including a fact accepted above
+   *  an earlier unread fact. */
   isDelivered(seq: number): boolean;
+  /** Whether a seq was explicitly cancelled (a killed or removed terminal never notifies). */
+  isCancelled(seq: number): boolean;
+  /** Whether a fact's body obligation is settled, whether by the prefix or out-of-order. */
+  isBodyDelivered(seq: number): boolean;
+  /** Mark the prefix and/or individual facts whose body obligation a delivery settled. */
+  markBodiesDelivered(seq: number, bodySeqs?: readonly number[]): void;
   /** Suppress a fact permanently (a killed or removed terminal never notifies), even above a gap. */
   cancel(seq: number): void;
   /** Suppress a terminal identity across reloads: never adopted and never notified again. */
@@ -128,6 +148,12 @@ function writeCursor(file: string, value: NoticeCursorFile): void {
     const cancelled = [...value.cancelled].filter((seq) => seq > value.deliveredSeq).sort((a, b) => a - b);
     if (cancelled.length > 0) doc.cancelled = cancelled;
     if (value.cancelledTerminals.length > 0) doc.cancelledTerminals = [...value.cancelledTerminals].sort();
+    const accepted = [...value.accepted]
+      .filter((seq) => seq > value.deliveredSeq && !cancelled.includes(seq))
+      .sort((a, b) => a - b);
+    if (accepted.length > 0) doc.accepted = accepted;
+    const bodiesPaid = [...value.bodiesPaid].filter((seq) => seq > value.bodySeq).sort((a, b) => a - b);
+    if (bodiesPaid.length > 0) doc.bodiesPaid = bodiesPaid;
     writeFileSync(tmp, `${JSON.stringify(doc)}\n`);
     renameSync(tmp, file);
   } catch (err) {
@@ -154,6 +180,7 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
   const accepted = new Set<number>();
   const cancelled = new Set<number>();
   const cancelledTerminals = new Set<string>();
+  const bodiesPaid = new Set<number>();
   const settlementByKey = new Map<string, SettlementEvent>();
   const terminalByKey = new Map<string, TerminalNoticeFact>();
   let epochValue = 0;
@@ -166,6 +193,8 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
       bodySeq: bodies,
       cancelled: [...cancelled].filter((seq) => seq > delivered),
       cancelledTerminals: [...cancelledTerminals],
+      accepted: [...accepted].filter((seq) => seq > delivered),
+      bodiesPaid: [...bodiesPaid].filter((seq) => seq > bodies),
     };
   }
 
@@ -202,6 +231,8 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     bodies = 0;
     cancelled.clear();
     cancelledTerminals.clear();
+    accepted.clear();
+    bodiesPaid.clear();
     if (cursorFile !== null) {
       try {
         const cursor = parseNoticeCursor(readFileSync(cursorFile, 'utf8'));
@@ -210,15 +241,22 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
         bodies = cursor.bodySeq > 0 ? cursor.bodySeq : delivered;
         for (const seq of cursor.cancelled) cancelled.add(seq);
         for (const identity of cursor.cancelledTerminals) cancelledTerminals.add(identity);
+        for (const seq of cursor.accepted) accepted.add(seq);
+        for (const seq of cursor.bodiesPaid) bodiesPaid.add(seq);
       } catch (err) {
         swallow('notice-ledger.read-cursor', err);
       }
     }
     delivered = Math.min(delivered, lastSeq);
     bodies = Math.min(bodies, delivered);
-    accepted.clear();
     cursorDirty = false;
     for (const seq of [...cancelled]) if (seq <= delivered || seq > lastSeq) cancelled.delete(seq);
+    for (const seq of [...accepted]) {
+      if (seq <= delivered || seq > lastSeq || cancelled.has(seq)) accepted.delete(seq);
+    }
+    for (const seq of [...bodiesPaid]) {
+      if (seq <= bodies || seq > lastSeq || cancelled.has(seq)) bodiesPaid.delete(seq);
+    }
     settlementByKey.clear();
     terminalByKey.clear();
     for (const event of settlements) {
@@ -290,7 +328,9 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     sourceBytes: () => loadedBytes,
     torn: () => loadedTorn,
     deliveredSeq: () => delivered,
-    isDelivered: (seq) => seq <= delivered || cancelled.has(seq),
+    isDelivered: (seq) => seq <= delivered || accepted.has(seq) || cancelled.has(seq),
+    isCancelled: (seq) => cancelled.has(seq),
+    isBodyDelivered: (seq) => seq <= bodies || bodiesPaid.has(seq),
     append: appendSettlement,
     appendTerminal,
     markDelivered(seq, epoch) {
@@ -306,18 +346,34 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
         if (delivery && !accepted.has(fact.seq) && !cancelled.has(fact.seq)) break;
         next = fact.seq;
       }
-      if (next <= delivered) return;
-      delivered = next;
-      for (const seq of [...cancelled]) if (seq <= delivered) cancelled.delete(seq);
+      if (next > delivered) {
+        delivered = next;
+        for (const seq of [...cancelled]) if (seq <= delivered) cancelled.delete(seq);
+        for (const seq of [...accepted]) if (seq <= delivered) accepted.delete(seq);
+      }
       if (batches > 0) cursorDirty = true;
       else persistNow();
     },
     bodiesDeliveredSeq: () => bodies,
-    markBodiesDelivered(seq) {
+    markBodiesDelivered(seq, bodySeqs) {
       if (!Number.isInteger(seq) || seq < 1) return;
+      let changed = false;
+      if (bodySeqs !== undefined) {
+        for (const bodySeq of bodySeqs) {
+          if (!Number.isInteger(bodySeq) || bodySeq < 1) continue;
+          if (bodySeq <= bodies || bodySeq <= delivered) continue;
+          if (bodiesPaid.has(bodySeq)) continue;
+          bodiesPaid.add(bodySeq);
+          changed = true;
+        }
+      }
       const next = Math.min(Math.max(bodies, seq), delivered);
-      if (next <= bodies) return;
-      bodies = next;
+      if (next > bodies) {
+        bodies = next;
+        for (const paid of [...bodiesPaid]) if (paid <= bodies) bodiesPaid.delete(paid);
+        changed = true;
+      }
+      if (!changed) return;
       if (batches > 0) cursorDirty = true;
       else persistNow();
     },
@@ -337,6 +393,8 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     cancel(seq) {
       if (!Number.isInteger(seq) || seq < 1 || seq <= delivered || cancelled.has(seq)) return;
       cancelled.add(seq);
+      accepted.delete(seq);
+      bodiesPaid.delete(seq);
       persistNow();
     },
     cancelTerminal(terminalId, startedAt) {

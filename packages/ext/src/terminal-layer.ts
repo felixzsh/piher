@@ -30,12 +30,13 @@ export interface TerminalLayerDeps {
 
 function terminalRow(
   record: TerminalRecord,
+  key: string,
   outcome: NoticeRow['outcome'],
   body: string | null,
   note: string,
 ): NoticeRow {
   return {
-    id: record.handle,
+    id: `${record.handle}#${key}`,
     description: record.command || record.name,
     outcome,
     body,
@@ -68,30 +69,33 @@ export function createTerminalLayer(d: TerminalLayerDeps): TerminalService {
         || (record.status === 'finished' && (record.exitCode === null || record.exitCode !== 0));
       const wake = record.blocking || failed;
       const body = tail.trim() === '' ? null : tail;
+      const key = `exit:${record.id}:${record.startedAt}`;
       notice.publishTerminal({
         kind: 'exit',
         terminalId: record.id,
         startedAt: record.startedAt,
-        key: `exit:${record.id}:${record.startedAt}`,
+        key,
         content: formatTerminalNotice(record, tail),
         details: terminalNoticeDetails(record, record.endedAt ?? Date.now(), false),
         wake,
-        row: terminalRow(record, record.status === 'failed' ? 'failed' : 'exited', body, readMoreNote(record)),
+        row: terminalRow(record, key, record.status === 'failed' ? 'failed' : 'exited', body, readMoreNote(record)),
       });
     },
     onCheckIn: (record, tail, logBytes) => {
       const now = Date.now();
       const body = tail.trim() === '' ? null : tail;
+      const key = `checkin:${record.id}:${record.startedAt}`;
       notice.publishTerminal({
         kind: 'checkin',
         terminalId: record.id,
         startedAt: record.startedAt,
-        key: `checkin:${record.id}:${record.startedAt}`,
+        key,
         content: formatTerminalCheckIn(record, now, tail, logBytes),
         details: terminalNoticeDetails(record, now, true),
         wake: false,
         row: terminalRow(
           record,
+          key,
           'check-in',
           body,
           `${readMoreNote(record)} — it was not stopped and keeps running`,
@@ -139,6 +143,7 @@ export function createTerminalLayer(d: TerminalLayerDeps): TerminalService {
         wake: true,
         row: terminalRow(
           record,
+          key,
           'blocked',
           null,
           `${readMoreNote(record)}; answer with terminal {action: "send", force: true, terminal: "${record.handle}"} `

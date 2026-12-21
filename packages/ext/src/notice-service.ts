@@ -25,7 +25,7 @@ import { planOwedBodies, type OwedBody } from './settlement-ledger.ts';
 import { readReportDocument } from './report-documents.ts';
 import { sendSettlementNotice, type SettlementCard } from './settlement-card.ts';
 import { TERMINAL_NOTICE_CUSTOM_TYPE } from './terminal-core.ts';
-import type { TerminalNoticeKind } from './terminal-ledger.ts';
+import type { TerminalNoticeFact, TerminalNoticeKind } from './terminal-ledger.ts';
 
 export type NoticePiDeliverMode = 'steer' | 'followUp';
 
@@ -125,6 +125,7 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
     const bodySeq = ledger.bodiesDeliveredSeq();
     const owed: OwedBody[] = [];
     for (const event of planOwedBodies({ events: ledger.events(), bodySeq })) {
+      if (ledger.isBodyDelivered(event.seq)) continue;
       const read = await readReportDocument(opts.client, event.pane);
       owed.push({
         seq: event.seq,
@@ -137,6 +138,7 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
     }
     for (const fact of ledger.terminalEvents()) {
       if (fact.seq <= bodySeq) continue;
+      if (ledger.isCancelled(fact.seq) || ledger.isFactCancelled(fact) || ledger.isBodyDelivered(fact.seq)) continue;
       const body = fact.row?.body;
       if (body == null) continue;
       owed.push({
@@ -206,8 +208,10 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
     ...(opts.pendingCounts ? { pendingCounts: opts.pendingCounts } : {}),
     openBatch: () => ledger.openBatch(),
     owedBodies,
-    onBodiesDelivered: (seq) => ledger.markBodiesDelivered(seq),
+    onBodiesDelivered: (seq, bodySeqs) => ledger.markBodiesDelivered(seq, bodySeqs),
   });
+  /** Terminal facts already handed to the buffer (queued or in flight): one fact is one notice. */
+  const queuedTerminals = new Set<number>();
 
   function wakeInfoFor(wake: boolean, kind: TerminalNoticeKind): NoticeWakeInfo {
     return {
@@ -224,6 +228,26 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
       terminalId: input.terminalId,
       startedAt: input.startedAt,
     };
+  }
+
+  async function enqueueTerminalFact(fact: TerminalNoticeFact, startedAt: number): Promise<boolean> {
+    if (ledger.isDelivered(fact.seq) || ledger.isFactCancelled(fact) || queuedTerminals.has(fact.seq)) return false;
+    queuedTerminals.add(fact.seq);
+    if (fact.row) {
+      fact.row = { ...fact.row, source: 'terminal' };
+      tagNoticeRowSeq(fact.row, fact.seq);
+    }
+    const epoch = ledger.epoch();
+    await buffer.deliverNotice(
+      fact.content,
+      fact.terminalId,
+      null,
+      () => ledger.markDelivered(fact.seq, epoch),
+      fact.row,
+      wakeInfoFor(fact.wake, fact.kind),
+      terminalMeta({ terminalId: fact.terminalId, startedAt, details: fact.details }),
+    );
+    return true;
   }
 
   const service: NoticeService = {
@@ -253,19 +277,7 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
       });
       if (ledger.isTerminalCancelled(input.terminalId, input.startedAt)) return fact;
       if (ledger.isDelivered(fact.seq) || ledger.isFactCancelled(fact)) return fact;
-      if (fact.row) {
-        fact.row = { ...fact.row, source: 'terminal' };
-        tagNoticeRowSeq(fact.row, fact.seq);
-      }
-      void buffer.deliverNotice(
-        fact.content,
-        fact.terminalId,
-        null,
-        () => ledger.markDelivered(fact.seq),
-        fact.row,
-        wakeInfoFor(fact.wake, fact.kind),
-        terminalMeta({ terminalId: fact.terminalId, startedAt: input.startedAt, details: fact.details }),
-      ).catch((err: unknown) => {
+      void enqueueTerminalFact(fact, input.startedAt).catch((err: unknown) => {
         console.error(`piher: terminal notice delivery failed: ${(err as Error)?.message ?? err}`);
       });
       return fact;
@@ -273,36 +285,30 @@ export function createNoticeService(opts: NoticeServiceDeps): NoticeService {
     async replayUnreadTerminal() {
       const wasPaused = buffer.paused();
       if (!wasPaused) buffer.pause();
+      let queued = 0;
       for (const fact of ledger.terminalEvents()) {
         if (ledger.isDelivered(fact.seq) || ledger.isFactCancelled(fact)) continue;
-        if (fact.row) {
-          fact.row = { ...fact.row, source: 'terminal' };
-          tagNoticeRowSeq(fact.row, fact.seq);
-        }
-        await buffer.deliverNotice(
-          fact.content,
-          fact.terminalId,
-          null,
-          () => ledger.markDelivered(fact.seq),
-          fact.row,
-          wakeInfoFor(fact.wake, fact.kind),
-          terminalMeta({ terminalId: fact.terminalId, startedAt: 0, details: fact.details }),
-        );
+        if (await enqueueTerminalFact(fact, 0)) queued += 1;
       }
       if (!wasPaused) buffer.resume();
-      if (!opts.isBusy() && !buffer.paused()) await buffer.flush('followUp');
+      if (queued > 0 && !opts.isBusy() && !buffer.paused()) {
+        await buffer.flush('followUp', { sources: ['terminal'] });
+      }
     },
     cancelTerminal(record) {
       ledger.cancelTerminal(record.id, record.startedAt);
       buffer.dropPending((entry) => entry.meta?.kind === 'terminal' && entry.meta.terminalId === record.id);
       for (const fact of ledger.terminalEvents()) {
-        if (fact.terminalId !== record.id || ledger.isDelivered(fact.seq)) continue;
+        if (fact.terminalId !== record.id) continue;
+        queuedTerminals.delete(fact.seq);
+        if (ledger.isDelivered(fact.seq)) continue;
         ledger.cancel(fact.seq);
       }
     },
     isTerminalCancelled: (terminalId, startedAt) => ledger.isTerminalCancelled(terminalId, startedAt),
     repoint(cwd) {
       ledger.repoint(noticeLedgerPath(cwd ?? getCwd(), opts.getSessionId()));
+      queuedTerminals.clear();
       buffer.dropPending((entry) => entry.meta?.kind === 'terminal');
     },
     flush: (mode) => buffer.flush(mode),

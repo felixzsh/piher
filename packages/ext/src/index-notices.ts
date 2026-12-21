@@ -85,6 +85,8 @@ export interface NoticeBatchPlan {
   inlineBytes: number;
   /** The last owed seq this delivery carried: the body cursor may advance to it, and no further. */
   bodiesThrough?: number;
+  /** Every notice seq whose body obligation this delivery settled (in arrival order). */
+  bodySeqs: number[];
   /** What this delivery says about the report text it could not carry. The buffer passes the last one
    *  back in, so a delivery that repeats it adds no line. */
   withholding: WithholdingState;
@@ -179,6 +181,7 @@ export function planNoticeBatch(
       inline,
       withheld,
       inlineBytes: bytes,
+      bodySeqs: row?.bodySeq !== undefined ? [row.bodySeq] : [],
       withholding: NOTHING_HELD,
       ...(row?.bodySeq !== undefined ? { bodiesThrough: row.bodySeq } : {}),
     };
@@ -193,6 +196,7 @@ export function planNoticeBatch(
   /** Once a body fails to fit, every later body waits: the cursor is a prefix, not a set. */
   let sealed = false;
   let bodiesThrough: number | undefined;
+  const bodySeqs: number[] = [];
   const owedBytes = owed.map((body) => Buffer.byteLength(body.text, 'utf8'));
   for (const [i, body] of owed.entries()) {
     const bytes = owedBytes[i] as number;
@@ -203,6 +207,7 @@ export function planNoticeBatch(
     spent += bytes;
     blocks.push(formatOwedBody(body));
     bodiesThrough = body.seq;
+    bodySeqs.push(body.seq);
   }
   for (const notice of notices) {
     const row = notice.row;
@@ -239,6 +244,7 @@ export function planNoticeBatch(
     if (row.body !== null && !inline.includes(row.id)) { prefixOpen = false; continue; }
     if (!prefixOpen) break;
     if (bodiesThrough === undefined || row.bodySeq > bodiesThrough) bodiesThrough = row.bodySeq;
+    bodySeqs.push(row.bodySeq);
   }
   /** Every withheld body is promised: a later delivery can always carry it, alone if need be. */
   const promised = [...withheld].sort();
@@ -253,6 +259,7 @@ export function planNoticeBatch(
     inline,
     withheld,
     inlineBytes: spent,
+    bodySeqs,
     withholding: state,
     ...(bodiesThrough === undefined ? {} : { bodiesThrough }),
   };
@@ -278,6 +285,11 @@ export interface NoticeBatchMeta {
 
 export type NoticeSendMeta = NoticeDeliveryMeta | NoticeBatchMeta;
 
+export interface NoticeFlushOptions {
+  /** Flush only notices and owed bodies of these sources, leaving the rest queued. */
+  sources?: readonly NoticeSource[];
+}
+
 export interface NoticeBuffer {
   /** Hand one notice over. Resolving means the buffer has it — buffered while busy, or handed to pi.
    *  `row` is what a batch needs to keep this settlement legible once the batch is a list of rows.
@@ -292,7 +304,7 @@ export interface NoticeBuffer {
     wake?: NoticeWakeInfo,
     meta?: NoticeDeliveryMeta,
   ): Promise<void>;
-  flush(mode: NoticeSendMode): Promise<void>;
+  flush(mode: NoticeSendMode, options?: NoticeFlushOptions): Promise<void>;
   /** Drop buffered notices that have not been delivered yet (a terminal killed or removed). */
   dropPending(predicate: (entry: { paneId?: string; meta?: NoticeDeliveryMeta }) => boolean): void;
   /** E8: hold everything, including a flush, until the compaction's cut is done. A settlement that
@@ -330,8 +342,9 @@ export function createNoticeBuffer(opts: {
   /** E14: the bodies still owed from earlier deliveries, oldest first. The buffer carries what fits
    *  and leaves the rest queued — a withheld body is delivered, never fetched by the master. */
   owedBodies?: () => Promise<readonly OwedBody[]>;
-  /** After pi took the message: advance the body cursor to the last owed body that travelled. */
-  onBodiesDelivered?: (seq: number) => void;
+  /** After pi took the message: advance the body cursor to the last owed body that travelled, and
+   *  record the individual facts whose body obligation this delivery settled. */
+  onBodiesDelivered?: (seq: number, bodySeqs?: readonly number[]) => void;
 }): NoticeBuffer {
   const bodyBudget = opts.bodyBudgetBytes ?? noticeBodyBudgetBytes();
   type PendingNotice = {
@@ -385,7 +398,7 @@ export function createNoticeBuffer(opts: {
   const settleBodies = (plan: NoticeBatchPlan | null): void => {
     if (plan?.bodiesThrough === undefined) return;
     try {
-      opts.onBodiesDelivered?.(plan.bodiesThrough);
+      opts.onBodiesDelivered?.(plan.bodiesThrough, plan.bodySeqs);
     } catch (err) {
       console.error(`piher: body cursor advance failed: ${(err as Error)?.message ?? err}`);
     }
@@ -418,7 +431,9 @@ export function createNoticeBuffer(opts: {
         ...(meta ? { meta } : {}),
       };
       if (paused || opts.isBusy()) {
-        pending.push(notice);
+        if (notice.row?.bodySeq === undefined || !pending.some((entry) => entry.row?.bodySeq === notice.row?.bodySeq)) {
+          pending.push(notice);
+        }
         return;
       }
       // Even a lone notice is planned: under the per-delivery budget it is byte for byte what it
@@ -464,15 +479,33 @@ export function createNoticeBuffer(opts: {
         }
       }
     },
-    async flush(mode) {
+    async flush(mode, options) {
       // A flush inside a compaction would put the batch into the prefix being summarized (E8).
       if (paused) return;
       // Take the batch synchronously, before any await: a notice that arrives while this send is in
       // flight belongs to the next delivery, not to the message already being built.
-      const flushed = pending.splice(0);
+      const scoped = options?.sources;
+      const sourceOf = (entry: PendingNotice): NoticeSource =>
+        (entry.meta?.kind === 'terminal' ? 'terminal' : 'settlement');
+      let flushed: PendingNotice[];
+      if (scoped === undefined) {
+        flushed = pending.splice(0);
+      } else {
+        flushed = [];
+        const kept: PendingNotice[] = [];
+        for (const entry of pending) {
+          if (scoped.includes(sourceOf(entry))) flushed.push(entry);
+          else kept.push(entry);
+        }
+        pending.length = 0;
+        pending.push(...kept);
+      }
       const currentSeqs = new Set<number>();
       for (const notice of flushed) if (notice.row?.bodySeq !== undefined) currentSeqs.add(notice.row.bodySeq);
-      const owed = await readOwed(currentSeqs);
+      const allOwed = await readOwed(currentSeqs);
+      const owed = scoped === undefined
+        ? allOwed
+        : allOwed.filter((body) => scoped.includes(body.kind ?? 'settlement'));
       // A debt with nothing new behind it is still a delivery: otherwise the bodies withheld by the
       // last notice would wait for a settlement that may never come.
       if (flushed.length === 0 && owed.length === 0) return;
