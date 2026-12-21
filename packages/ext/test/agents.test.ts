@@ -169,7 +169,7 @@ test('the shipped root agent declares `delegate`, and an untouched catalog still
   // A3 held with the spec's first reading (workers only) and still holds with this one: the root's
   // own behaviour is unchanged, because nothing else in the catalog declares `delegate`.
   // The declaration changes nothing about what the root can do today: same tools, same stance.
-  assert.deepEqual(manifest.tools, ['bash', 'bg_job', 'edit', 'glob', 'grep', 'pwsh', 'read', 'subagent', 'web_search', 'write']);
+  assert.deepEqual(manifest.tools, ['bash', 'edit', 'glob', 'grep', 'pwsh', 'read', 'subagent', 'terminal', 'web_search', 'write']);
   assert.equal(manifest.unknownTools, 'allow');
   assert.equal(agent.lifecycle, undefined, 'a persistent root: the depth work never gives an agent a lifetime');
   // Every other shipped agent stays a worker, so upgrading grants nobody a new capability (A3).
@@ -280,8 +280,8 @@ test('bundled manifests: loadable for both built-ins, and worker mirrors master 
     assert.equal(agent.name, name); assert.match(agent.version, /^\d+\.\d+\.\d+$/, name);
     assert.equal(agent.model, undefined, `${name} leaves model routing to the process default`);
   }
-  // D83 inheritance: worker-default.tools ≡ master.tools − subagent − bg_job, pinned against drift.
-  const EXCLUDED = ['subagent', 'bg_job'];
+  // D83 inheritance: worker-default.tools ≡ master.tools − subagent, pinned against drift; terminal stays a worker tool.
+  const EXCLUDED = ['subagent'];
   const master = loadAgentConfig('master');
   const worker = loadAgentConfig('worker-default');
   assert.deepEqual(
@@ -290,10 +290,12 @@ test('bundled manifests: loadable for both built-ins, and worker mirrors master 
   );
   for (const family of EXCLUDED) assert.equal(worker.manifest.rules?.[family], 'deny', `${family} stays denied under unknownTools=allow`);
   // Placement of the tool families the bundled master really carries (never a fixture-only name):
-  // the two herdr families, pwsh and web search must not drift out of the bundled file.
-  for (const need of ['subagent', 'bg_job', 'pwsh', 'web_search']) {
+  // the two herdr tools, pwsh and web search must not drift out of the bundled file.
+  for (const need of ['subagent', 'terminal', 'pwsh', 'web_search']) {
     assert.ok(master.manifest.tools.includes(need), `tool placement: ${need}`);
   }
+  assert.ok(worker.manifest.tools.includes('terminal'), 'worker-default allows terminal');
+  assert.notEqual(worker.manifest.rules?.terminal, 'deny', 'and does not deny it');
   assert.equal(master.manifest.unknownTools, 'allow'); assert.equal(worker.manifest.unknownTools, 'allow');
 });
 

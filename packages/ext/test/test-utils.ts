@@ -10,6 +10,8 @@ import { PiSurface } from '../src/pi-surface.ts';
 import type { DisposeLedger } from '../src/ledger.ts';
 import subagentPlugin from '../src/plugins/subagent.ts';
 import type { SubagentDeps } from '../src/plugins/subagent.ts';
+import terminalPlugin from '../src/plugins/terminal.ts';
+import type { TerminalDeps } from '../src/plugins/terminal.ts';
 import { emptySubagentPortBox, type SubagentPortBox } from '../src/subagent-core.ts';
 import type { TaskEntry, TaskRow } from '../src/task-row.ts';
 import { writeTaskRecord, writeTaskView } from '../src/task-store.ts';
@@ -445,7 +447,7 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
     // and resolves agent names at its own base, exactly as index.ts provides them. A test that wants a
     // narrower caller or a different base says so through `deps`.
     getSelfManifest: () => ({
-      agent: 'master', tools: ['subagent'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
+      agent: 'master', tools: ['subagent', 'terminal'], permissions: { '*': 'allow' }, unknownTools: 'allow', delegate: {},
     }),
     getAgentBase: () => process.cwd(),
     ...(opts.tasks?.length ? { initialTasks: opts.tasks } : {}),
@@ -462,6 +464,54 @@ export async function mountSubagent(opts: SubagentMountOptions = {}): Promise<Su
     await fire(pi, 'session_start', {}, {});
   }
   return { root, pi, port, client };
+}
+
+export interface TerminalMountOptions {
+  pi?: FakePi;
+  client?: Partial<CoreClientLike>;
+  ledger?: DisposeLedger;
+  deps?: Partial<TerminalDeps>;
+}
+
+export type TerminalMount = { root: Context; pi: FakePi; client: CoreClientLike };
+
+/** Mounts the terminal plugin against fakes, wiring the same deps index.ts provides. */
+export async function mountTerminal(opts: TerminalMountOptions = {}): Promise<TerminalMount> {
+  const pi = opts.pi ?? fakePi();
+  const client = fakeCore(opts.client);
+  const root = new Context();
+  cordisProvide(root, 'piher.surface', new PiSurface(pi as unknown as object, opts.ledger));
+  cordisProvide(root, 'piher.terminal-deps', {
+    client,
+    env: { socketPath: '/tmp/hc-test.sock', terminalId: 't0' },
+    appSpaces: { list: async () => null },
+    appWorkspaces: { spacesOf: async () => null },
+    ...opts.deps,
+  });
+  await root.plugin(terminalPlugin);
+  return { root, pi, client };
+}
+
+/** Runs the terminal tool with a call id and an optional cwd context. */
+export function runTerminal(
+  pi: FakePi,
+  params: Record<string, unknown>,
+  cwd?: string,
+): Promise<{ content: Array<{ text: string }>; details?: Record<string, unknown> }> {
+  const execute = pi.tools.get('terminal')!.execute!;
+  return execute('tc', params, undefined, undefined, cwd === undefined ? undefined : { cwd }) as Promise<{
+    content: Array<{ text: string }>;
+    details?: Record<string, unknown>;
+  }>;
+}
+
+export async function runTerminalRejects(pi: FakePi, params: Record<string, unknown>, cwd?: string): Promise<string> {
+  try {
+    await runTerminal(pi, params, cwd);
+  } catch (err) {
+    return (err as Error).message;
+  }
+  throw new Error('expected the terminal tool to fail');
 }
 
 /** Runs the subagent tool with a call id and an optional cwd context. */

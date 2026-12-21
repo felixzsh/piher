@@ -57,7 +57,7 @@ async function mountIndex(
 test('index mount surface: worker and bare pi mount no core plugin', async (t) => {
   for (const mode of ['worker', 'bare'] as const) await t.test(mode, withCleanup(async (cleanup) => {
     const pi = await mountIndex(cleanup, mode);
-    for (const tool of ['subagent', 'bg_job', 'list_agents', 'terminal_open']) assert.ok(!pi.tools.has(tool), `${mode} must not register ${tool}`);
+    for (const tool of ['subagent', 'terminal', 'list_agents', 'terminal_open']) assert.ok(!pi.tools.has(tool), `${mode} must not register ${tool}`);
     assert.ok(!pi.commands.has('piher-tree'), `${mode} has no delegation tree to show`);
     assert.ok(!pi.commands.has('locks'), 'write locks need a core terminal');
     assert.ok(!pi.commands.has('dashboard'), '/dashboard is gone');
@@ -73,10 +73,10 @@ test('index mount surface: worker and bare pi mount no core plugin', async (t) =
   }));
 });
 
-test('index core master: mounts subagent, bg_job and two commands', withCleanup(async (cleanup) => {
+test('index core master: mounts subagent, terminal and two commands', withCleanup(async (cleanup) => {
   const pi = await mountIndex(cleanup, 'master');
   try {
-    for (const tool of ['subagent', 'bg_job']) assert.ok(pi.tools.has(tool), `core master mounts ${tool}`);
+    for (const tool of ['subagent', 'terminal']) assert.ok(pi.tools.has(tool), `core master mounts ${tool}`);
     assert.deepEqual([...pi.commands.keys()].sort(),
       ['piher-config', 'piher-locks'],
       'the master mounts exactly the two piher commands: no delegation tree, no manifest switch');
@@ -116,7 +116,7 @@ test('index delegating child: the master tree and the worker surface at once, by
           await fire(pi, 'session_start', { reason: 'new' }, ctx);
           // S13: a worker has the tool absent, not refused — and no master tree to refuse with.
           assert.equal(pi.tools.has('subagent'), mayDelegate, 'the mount follows the declaration');
-          assert.equal(pi.tools.has('bg_job'), mayDelegate, 'and the rest of the master surface with it');
+          assert.equal(pi.tools.has('terminal'), mayDelegate, 'and the rest of the master surface with it');
 
           // S11: everything a child is today survives the master mount.
           await waitFor(() => core.subscriptions.length === 1);
@@ -164,7 +164,7 @@ test('index mount surface: two agents deep, the second fact still decides the mo
     try {
       // Absent, not refused: a worker's own process never registers the tool it may not use.
       assert.equal(pi.tools.has('subagent'), c.mounts, c.what);
-      assert.equal(pi.tools.has('bg_job'), c.mounts, 'and the rest of the master surface follows it');
+      assert.equal(pi.tools.has('terminal'), c.mounts, 'and the rest of the master surface follows it');
     } finally {
       await fire(pi, 'session_shutdown');
     }

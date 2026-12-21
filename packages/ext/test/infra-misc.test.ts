@@ -239,8 +239,8 @@ test('the readiness knob describes what it now controls: ready plus the first me
 });
 
 test('registry: every registered name reaches the reader that owns it', withCleanup((cleanup) => {
-  applyEnv(cleanup, { PIHER_JOBS_DIR: '/tmp/piher-job-test' });
-  assert.equal(optionValue('PIHER_JOBS_DIR'), '/tmp/piher-job-test');
+  applyEnv(cleanup, { PIHER_TERMINALS_DIR: '/tmp/piher-terminal-test' });
+  assert.equal(optionValue('PIHER_TERMINALS_DIR'), '/tmp/piher-terminal-test');
 }));
 
 test('registry self-consistency: PIHER_* names, integer fallbacks', () => {
@@ -307,7 +307,7 @@ test('formatSwallowedErrors: explicit empty state, otherwise the last 10', () =>
 // invisible to the model and to hooks keyed on event.isError. Guard the tool modules against it.
 test('A1: tool modules never return a hard failure as text', () => {
   const offenders: string[] = [];
-  for (const file of ['src/plugins/subagent.ts', 'src/plugins/bg-job.ts']) {
+  for (const file of ['src/plugins/subagent.ts', 'src/plugins/terminal.ts']) {
     const src = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     src.split('\n').forEach((line, i) => {
       const code = line.trim();

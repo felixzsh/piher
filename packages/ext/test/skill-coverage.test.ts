@@ -17,9 +17,11 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const PLUGIN = 'packages/ext/src/plugins/subagent.ts';
+const TERMINAL_PLUGIN = 'packages/ext/src/plugins/terminal.ts';
 const SKILL = 'packages/ext/skills/piher-tools/SKILL.md';
 /** The description rides every request, so its length is part of the contract (today ~950 chars). */
 const DESCRIPTION_BUDGET = 1100;
+const TERMINAL_DESCRIPTION_BUDGET = 1100;
 
 const read = (path: string): string => readFileSync(resolve(repoRoot, path), 'utf8');
 
@@ -146,28 +148,30 @@ interface Truth {
   skill: string;
 }
 
-function extract(): Truth {
-  const plugin = read(PLUGIN);
-  const params = blockAfter(plugin, 'parameters: Type.Object(', '{', PLUGIN);
-  const union = blockAfter(params.body, 'Type.Union(', '[', `${PLUGIN} (action)`);
+function extractPlugin(pluginPath: string, descriptionConst: string, manualConst: string): Truth {
+  const plugin = read(pluginPath);
+  const params = blockAfter(plugin, 'parameters: Type.Object(', '{', pluginPath);
+  const union = blockAfter(params.body, 'Type.Union(', '[', `${pluginPath} (action)`);
   const actions = [...union.body.matchAll(/Type\.Literal\(\s*'((?:\\.|[^'\\])*)'\s*\)/g)]
     .map((m) => unescape(m[1]!));
   // `action` is the parameter that selects the action; every other key is an argument.
-  const parameters = topLevelKeys(params.body, PLUGIN).filter((key) => key !== 'action');
-  if (actions.length === 0) throw new Error(`${PLUGIN}: the union has no Type.Literal entries`);
-  if (parameters.length === 0) throw new Error(`${PLUGIN}: the object has no property names`);
+  const parameters = topLevelKeys(params.body, pluginPath).filter((key) => key !== 'action');
+  if (actions.length === 0) throw new Error(`${pluginPath}: the union has no Type.Literal entries`);
+  if (parameters.length === 0) throw new Error(`${pluginPath}: the object has no property names`);
   return {
     actions,
     parameters,
-    description: joinedText(plugin, 'SUBAGENT_DESCRIPTION', PLUGIN),
-    manual: joinedText(plugin, 'SUBAGENT_MANUAL', PLUGIN),
+    description: joinedText(plugin, descriptionConst, pluginPath),
+    manual: joinedText(plugin, manualConst, pluginPath),
     skill: read(SKILL),
   };
 }
 
 let cached: Truth | undefined;
 /** Extraction is memoized but never swallowed: a shape change throws out of the first test. */
-const truth = (): Truth => (cached ??= extract());
+const truth = (): Truth => (cached ??= extractPlugin(PLUGIN, 'SUBAGENT_DESCRIPTION', 'SUBAGENT_MANUAL'));
+let cachedTerminal: Truth | undefined;
+const terminalTruth = (): Truth => (cachedTerminal ??= extractPlugin(TERMINAL_PLUGIN, 'TERMINAL_DESCRIPTION', 'TERMINAL_MANUAL'));
 
 /** Does `text` name `word` as a whole word? `agent` must not be satisfied by `agents`. */
 const names = (text: string, word: string): boolean => {
@@ -214,10 +218,42 @@ test('SUBAGENT_MANUAL names every action and every parameter', () => {
 });
 
 test('piher-tools SKILL.md names every action and every parameter', () => {
-  const t = truth();
+  for (const [tool, t] of [['subagent', truth()], ['terminal', terminalTruth()]] as const) {
+    const missing = [
+      ...t.actions.filter((a) => !names(t.skill, a)).map((a) => `${tool} action "${a}"`),
+      ...t.parameters.filter((p) => !names(t.skill, p)).map((p) => `${tool} parameter "${p}"`),
+    ];
+    assert.deepEqual(missing, [], `SKILL.md does not name ${missing.join(', ')}`);
+  }
+});
+
+/* ── terminal: the same truth contract for the second tool ── */
+
+test('terminal schema scan: action union, parameter object and non-empty texts', () => {
+  const t = terminalTruth();
+  assert.equal(t.actions.length, new Set(t.actions).size, `duplicate Type.Literal entries: ${t.actions.join(', ')}`);
+  const oddAction = t.actions.find((a) => !/^[a-z][a-z-]*$/.test(a));
+  assert.equal(oddAction, undefined, `unexpected action name "${oddAction}"`);
+  const oddParam = t.parameters.find((p) => !/^[A-Za-z_$][\w$]*$/.test(p));
+  assert.equal(oddParam, undefined, `unexpected parameter name "${oddParam}"`);
+  assert.ok(t.manual.length > 0 && t.description.length > 0, 'the shipped texts are empty');
+  assert.ok(t.skill.length > 0, 'SKILL.md is empty');
+});
+
+test('TERMINAL_DESCRIPTION names every action and stays inside its per-request budget', () => {
+  const t = terminalTruth();
+  const missing = t.actions.filter((a) => !names(t.description, a)).map((a) => `action "${a}"`);
+  assert.deepEqual(missing, [], `TERMINAL_DESCRIPTION does not name ${missing.join(', ')}`);
+  assert.ok(t.description.length <= TERMINAL_DESCRIPTION_BUDGET,
+    `TERMINAL_DESCRIPTION is ${t.description.length} chars, over its ${TERMINAL_DESCRIPTION_BUDGET}-char budget`);
+});
+
+test('TERMINAL_MANUAL stays inside its inline budget and names every action and parameter', () => {
+  const t = terminalTruth();
+  assert.ok(Buffer.byteLength(t.manual) <= 3000, `TERMINAL_MANUAL is ${Buffer.byteLength(t.manual)} B, over 3000`);
   const missing = [
-    ...t.actions.filter((a) => !names(t.skill, a)).map((a) => `action "${a}"`),
-    ...t.parameters.filter((p) => !names(t.skill, p)).map((p) => `parameter "${p}"`),
+    ...t.actions.filter((a) => !names(t.manual, a)).map((a) => `action "${a}"`),
+    ...t.parameters.filter((p) => !names(t.manual, p)).map((p) => `parameter "${p}"`),
   ];
-  assert.deepEqual(missing, [], `SKILL.md does not name ${missing.join(', ')}`);
+  assert.deepEqual(missing, [], `TERMINAL_MANUAL does not name ${missing.join(', ')}`);
 });
