@@ -12,7 +12,7 @@ another session appears only under `all` and is never acted on (S11).
 | Action | Input | Promise |
 |---|---|---|
 | `run` | `command` (shell line, `bash -o pipefail`) or `argv` (no shell); `name`, `cwd`, `machine`, `env`, `labels`, `timeout_s` (check-in, default 300), `blocking` (default true), `keep`, `outlive`, `rm`, `notify` | Starts its own core terminal and returns at once with `<name>@<id>`, the log path and how to read it. Both `command` and `argv`, or neither, is refused. Placement follows `space-placement` S1–S6; a cwd in no space opens no pane and still runs |
-| `send` | `terminal`, `text`, optional `enter` (default true), optional `if` (`idle`\|`working`) | Pastes and submits; reports whether a turn began (`started`), never claims delivery from a bare paste. Empty text is refused |
+| `send` | `terminal`, `text`, optional `enter` (default true), optional `if` (`idle`\|`working`), optional `force` (answer a blocked program) | Pastes and submits; reports whether a turn began (`started`), never claims delivery from a bare paste; `enter: false` cannot combine with `if`. Empty text is refused |
 | `keys` | `terminal`, `keys` (e.g. `enter`, `esc`, `up`, `ctrl+c`) | Presses raw keys; for dialogs and TUIs |
 | `read` | `terminal`, `mode` (`screen`\|`tail`\|`head`), `lines` (1-400, default 100), optional `grep` | Bounded screen/history or log slice; says when it is incomplete; never the whole log by default |
 | `wait` | `terminal` or `children` (`any`\|`all`); `until` (`exit`\|`idle`\|`output`); optional `output` pattern, `timeout_s` | Blocks until the condition, or reports a check-in (`timeout`) and leaves the terminal running. One wait per call |
@@ -32,8 +32,8 @@ another session appears only under `all` and is never acted on (S11).
   `blocking`: `true` wakes, `false` stores silently and rides the next turn; any failure wakes anyway.
 - **Check-in**: the run outlived `timeout_s`; it is a glance, not a failure: look once with `read`, then
   keep waiting or `kill`. Never re-send the command.
-- **Blocked**: the program reported it waits for input; answer with `send`/`keys`, or a person attaches
-  with `hc attach`. Wakes even under `blocking: false`.
+- **Blocked**: the program reported it waits for input; answer with `send` (`force: true`) / `keys`, or a
+  person attaches with `hc attach`. Wakes even under `blocking: false`; a distinct kind/msg notifies again.
 - A `rm` terminal never notifies; a stopped one never notifies; an interrupted turn of a worker reports
   nothing (existing S52).
 - A notice already delivered is never delivered twice; an unread one is re-delivered once after a reload,

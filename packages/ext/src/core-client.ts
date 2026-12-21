@@ -73,12 +73,6 @@ export interface RunOptions {
   noNotify?: boolean;
 }
 
-export type WaitFailureReason = 'timeout' | 'unavailable';
-
-export type WaitForOutputResult =
-  | { matched: true }
-  | { matched: false; reason: WaitFailureReason };
-
 export interface ReadBuffer {
   text: string;
   /** False when part of what was asked for may be missing (a full-screen app read while working). */
@@ -102,6 +96,8 @@ export interface WaitOutcome {
   children: WaitOutcome[];
   /** Set when the core could not answer the wait (refusal or transport error). */
   unavailable?: true;
+  /** The core's error detail when the wait was unavailable, so a caller can report it. */
+  error?: string;
 }
 
 export interface WaitRequest {
@@ -222,7 +218,6 @@ export interface CoreClientLike {
    *  (spec S23, S24), and naming only documents hears only documents. An empty list hears every one:
    *  so does a core older than 0.1.22, which ignores the field, so callers keep their own name check. */
   watchDocuments(docs: readonly string[], onDoc: (name: string | null) => void): DocWatch;
-  waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult>;
   /** One `terminal.wait`: exit, idle/status, output pattern or children news; a timeout is a check-in. */
   waitTerminal(req: WaitRequest): Promise<WaitOutcome>;
   kill(id: string): Promise<void>;
@@ -396,9 +391,8 @@ export class NoopCoreClient implements CoreClientLike {
   async read(): Promise<ReadBuffer> { return { text: '', complete: false }; }
   watchChildren(): WorkerWatch { return NOOP_WATCH; }
   watchDocuments(): DocWatch { return NOOP_DOC_WATCH; }
-  async waitForOutput(): Promise<WaitForOutputResult> { return { matched: false, reason: 'unavailable' }; }
   async waitTerminal(): Promise<WaitOutcome> {
-    return { terminal: null, ended: false, reason: 'unavailable', status: null, exitCode: null, turn: 0, from: null, children: [], unavailable: true };
+    return { terminal: null, ended: false, reason: 'unavailable', status: null, exitCode: null, turn: 0, from: null, children: [], unavailable: true, error: CORE_REQUIRED };
   }
   async kill(): Promise<void> {}
   async remove(): Promise<void> {}
@@ -977,18 +971,11 @@ export class CoreClient implements CoreClientLike {
           from: null,
           children: [],
           unavailable: true,
+          error: err.message,
         };
       }
       throw err;
     }
-  }
-
-  async waitForOutput(id: string, text: string, timeoutMs: number): Promise<WaitForOutputResult> {
-    const outcome = await this.waitTerminal({ terminal: id, output: text, timeoutMs });
-    if (outcome.unavailable) return { matched: false, reason: 'unavailable' };
-    if (outcome.reason === 'output') return { matched: true };
-    if (outcome.reason === 'timeout' || !outcome.ended) return { matched: false, reason: 'timeout' };
-    return { matched: false, reason: 'unavailable' };
   }
 
   async kill(id: string): Promise<void> {

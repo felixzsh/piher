@@ -59,7 +59,7 @@ const TERMINAL_DESCRIPTION = [
   'Terminal in herdr-core: run a program or shell line in the background, drive an interactive program, and be told when it exits.',
   'Actions (default run): run | send | keys | read | wait | interrupt | status | list | kill | help.',
   'run: `command` (shell line under bash -o pipefail) or `argv` (exact program args, no shell), with `name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`; returns the `<name>@<id>` handle and log path at once.',
-  'send pastes `text` and submits (`enter`, `if`), proving delivery by the core result; keys presses raw `keys`; read returns a bounded log slice (`mode` head|tail) or `mode` screen; wait blocks until `until` exit|idle|output with `output`, or `children` any|all, and `timeout_s`; interrupt presses the stop key and reports the outcome.',
+  'send pastes `text` and submits (`enter`, `if`, `force`), proving delivery by the core result; keys presses raw `keys`; read returns a bounded log slice (`mode` head|tail) or `mode` screen; wait blocks until `until` exit|idle|output with `output`, or `children` any|all, and `timeout_s`; interrupt presses the stop key and reports the outcome.',
   'The exit notice carries the exit code, elapsed time, last lines and log path; a blocked program wakes you. Never poll or sleep.',
   'status: state, exit code, elapsed, pane and log; list: this session\'s terminals; kill: end the process tree without a notice; help: the manual.',
 ].join(' ');
@@ -70,7 +70,7 @@ const TERMINAL_MANUAL = [
   '',
   'run — start a program (`argv`, no shell) or shell line (`command`, under bash -o pipefail) as its own core terminal; `name`, `cwd` (default session cwd), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in, not a timeout), `blocking` (default true: exit notice wakes an idle session). Placement follows cwd; a cwd in no space opens no pane and still runs.',
   '',
-  'send — `terminal` plus `text` (not empty); pastes and presses Enter (`enter`, default true; false types raw keys without submitting). Optional `if` idle|working gates typing on the program status. Reports whether a turn began (`started`), never claiming a bare paste was delivered.',
+  'send — `terminal` plus `text` (not empty); pastes and presses Enter (`enter`, default true; false types raw keys without submitting and cannot be combined with `if`). Optional `if` idle|working gates typing on the program status. `force: true` types even when the program is blocked, to answer its prompt. Reports whether a turn began (`started`), never claiming a bare paste was delivered.',
   '',
   'keys — `terminal` plus `keys` (non-empty names: enter, esc, up, ctrl+c, ...): raw keys for dialogs and TUIs.',
   '',
@@ -82,7 +82,7 @@ const TERMINAL_MANUAL = [
   '',
   'status — `terminal`: state, exit code, elapsed, pane id, log path and last output. list — this session\'s terminals with state, handle, name, elapsed and log path; optional `cwd` filters below it. kill — `terminal`: ends the process tree, sends no notice, leaves list; log path stays. help — this manual.',
   '',
-  'A program reporting blocked yields a notice that wakes you; answer with send/keys or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves. Another session\'s terminal is never adopted, listed or acted on.',
+  'A program reporting blocked yields a notice that wakes you; answer with send (`force: true`) or keys, or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves. Another session\'s terminal is never adopted, listed or acted on.',
 ].join('\n');
 
 function stringRecord(value: unknown): Record<string, string> {
@@ -281,10 +281,15 @@ export default function terminalPlugin(ctx: Context): void {
       return fail(`unknown if "${String(params.if)}" (valid: idle, working)`);
     }
     const enter = params?.enter !== false;
+    if (!enter && params?.if !== undefined) {
+      return fail('send with enter:false cannot combine with if; use keys or leave enter true');
+    }
+    const force = params?.force === true;
     let report;
     try {
       report = await service.send(record, text, {
         enter,
+        ...(force ? { force: true } : {}),
         ...(params?.if === 'idle' || params?.if === 'working' ? { if: params.if } : {}),
       });
     } catch (err) {
@@ -342,28 +347,39 @@ export default function terminalPlugin(ctx: Context): void {
       status: outcome.status,
       exitCode: outcome.exitCode,
       turn: outcome.turn,
+      from: outcome.from,
     };
     if (outcome.reason === 'output') {
       return {
         content: [{ type: 'text', text: `wait on ${handle} matched output "${output ?? ''}" (reason: output).` }],
-        details: { ...base, matched: true },
+        details: { ...base, matched: true, timeout: false },
       };
     }
-    if (outcome.reason === 'timeout' || !outcome.ended) {
+    if (outcome.reason === 'timeout' && !outcome.ended) {
       return {
         content: [{ type: 'text', text: `wait on ${handle} timed out (check-in): the terminal is still running (status: ${outcome.status ?? 'unknown'}).` }],
         details: { ...base, matched: false, timeout: true },
       };
     }
+    if (outcome.reason === 'message') {
+      const sender = outcome.from === null ? 'a person' : outcome.from;
+      return {
+        content: [{ type: 'text', text: `wait on ${handle} ended by a message from ${sender} (reason: message); the terminal keeps running.` }],
+        details: { ...base, matched: false, timeout: false, message: true },
+      };
+    }
     if (outcome.reason === 'exit') {
       return {
         content: [{ type: 'text', text: `wait on ${handle} ended: exited with code ${outcome.exitCode ?? 'unknown'}.` }],
-        details: { ...base, matched: false },
+        details: { ...base, matched: false, timeout: false },
       };
     }
+    const facts = [`reason: ${outcome.reason}`];
+    if (outcome.status !== null) facts.push(`status: ${outcome.status}`);
+    if (outcome.exitCode !== null) facts.push(`exit code: ${outcome.exitCode}`);
     return {
-      content: [{ type: 'text', text: `wait on ${handle} ended (reason: ${outcome.reason}${outcome.status !== null ? `, status: ${outcome.status}` : ''}).` }],
-      details: { ...base, matched: false },
+      content: [{ type: 'text', text: `wait on ${handle} ${outcome.ended ? 'ended' : 'stopped waiting'} (${facts.join(', ')}).` }],
+      details: { ...base, matched: false, timeout: false },
     };
   }
 
@@ -388,11 +404,17 @@ export default function terminalPlugin(ctx: Context): void {
       } catch (err) {
         return fail(coreUnavailableHint(err) ?? `wait failed: ${errText(err)}`);
       }
-      if (outcome.unavailable) return fail('wait failed: the core could not wait on children');
+      if (outcome.unavailable) {
+        const detail = outcome.error !== undefined && outcome.error !== '' ? `: ${outcome.error}` : '';
+        return fail(`wait failed: the core could not wait on children${detail}`);
+      }
+      const timedOut = outcome.reason === 'timeout' && !outcome.ended;
       const lines = [
-        outcome.reason === 'timeout' || !outcome.ended
+        timedOut
           ? `children wait (${params.children}) timed out (check-in); children keep running.`
-          : `children wait (${params.children}) ended (reason: ${outcome.reason}).`,
+          : outcome.reason === 'message'
+            ? `children wait (${params.children}) ended by a message${outcome.from !== null ? ` from ${outcome.from}` : ''} (reason: message); children keep running.`
+            : `children wait (${params.children}) ${outcome.ended ? 'ended' : 'stopped waiting'} (reason: ${outcome.reason}${outcome.status !== null ? `, status: ${outcome.status}` : ''}).`,
       ];
       for (const child of outcome.children) {
         const detail = child.exitCode !== null
@@ -406,7 +428,11 @@ export default function terminalPlugin(ctx: Context): void {
           children: params.children,
           ended: outcome.ended,
           reason: outcome.reason,
-          timeout: outcome.reason === 'timeout' || !outcome.ended,
+          status: outcome.status,
+          exitCode: outcome.exitCode,
+          from: outcome.from,
+          timeout: timedOut,
+          ...(outcome.reason === 'message' ? { message: true } : {}),
           childResults: outcome.children.map((child) => ({
             terminal: child.terminal,
             reason: child.reason,
@@ -432,7 +458,10 @@ export default function terminalPlugin(ctx: Context): void {
     } catch (err) {
       return fail(coreUnavailableHint(err) ?? `wait failed: ${errText(err)}`);
     }
-    if (outcome.unavailable) return fail(`wait failed: the core could not wait on ${record.handle}`);
+    if (outcome.unavailable) {
+      const detail = outcome.error !== undefined && outcome.error !== '' ? `: ${outcome.error}` : '';
+      return fail(`wait failed: the core could not wait on ${record.handle}${detail}`);
+    }
     return formatWait(record.handle, outcome, until, pattern);
   }
 
@@ -551,6 +580,7 @@ export default function terminalPlugin(ctx: Context): void {
       terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill] Handle <name>@<id>, bare name or pane id as printed by run/list' })),
       text: Type.Optional(Type.String({ description: '[send] Text to paste into the terminal (must not be empty)' })),
       enter: Type.Optional(Type.Boolean({ description: '[send] Press Enter after pasting (default true)' })),
+      force: Type.Optional(Type.Boolean({ description: '[send] Type even when the program is blocked (answer a blocked prompt)' })),
       if: Type.Optional(Type.Union([Type.Literal('idle'), Type.Literal('working')], { description: '[send] Only type if the program status is exactly this' })),
       keys: Type.Optional(Type.Array(Type.String(), { description: '[keys] Raw key names (enter, esc, up, ctrl+c, ...)' })),
       mode: Type.Optional(Type.Union([Type.Literal('screen'), Type.Literal('head'), Type.Literal('tail')], { description: '[read] Screen, or the start or end of the log (default tail)' })),

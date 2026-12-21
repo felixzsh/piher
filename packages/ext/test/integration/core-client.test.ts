@@ -252,7 +252,7 @@ test('contract: every request piher sends names a real method, known params, and
     await client.keys('t2', ['enter']);
     await client.interrupt('t2');
     await client.read('t2', { lines: 40 });
-    await client.waitForOutput('t2', 'x', 1000);
+    await client.waitTerminal({ terminal: 't2', output: 'x', timeoutMs: 1000 });
     await client.kill('t2');
     await client.remove('t2');
     assert.deepEqual(await client.docGet('piher.rep.t2'), { value: null, version: 0 });

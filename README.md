@@ -112,7 +112,7 @@ tee their output into a permanent log.
 | Action | What it does |
 |---|---|
 | `run` | Start `command` or `argv` in the background (`name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
-| `send` | Paste `text` and submit (`enter`, `if` gate); reports delivery proved by the core (`started`) or unproven, never claiming a bare paste |
+| `send` | Paste `text` and submit (`enter`, `if` gate, `force` to answer a blocked program); reports delivery proved by the core (`started`) or unproven, never claiming a bare paste |
 | `keys` | Press raw key names (`enter`, `esc`, `up`, `ctrl+c`) for dialogs and TUIs |
 | `read` | A bounded `mode` (`screen`/`head`/`tail`) slice of the pane or log: `lines` (1-400), `grep`; reports incompleteness for a working full-screen program |
 | `wait` | Block on one `terminal` until `exit`/`idle`/`output` (`until`, `output`, `timeout_s`), or on `children` (`any`/`all`); a timeout is a check-in and leaves it running |
@@ -130,8 +130,8 @@ core what is still running, re-arms the watch and reports a terminal that exited
 listening. The notice is the only thing the model receives: outcome, exit code, elapsed time, the last
 lines and how to read more. `timeout_s` (default 300) produces a **check-in**, not a failure — the
 terminal keeps running and the notice says so first. A program that reports `blocked` produces a
-notice that wakes the session even under `blocking: false`, so it can be answered with `send`/`keys`
-or left to a person with `hc attach`. A settle wakes an idle session; a check-in does not.
+notice that wakes the session even under `blocking: false`, so it can be answered with `send` (`force: true`)
+or `keys`, or left to a person with `hc attach`. A settle wakes an idle session; a check-in does not.
 
 ## Commands
 

@@ -221,7 +221,8 @@ elapsed time, the last lines, and how to read more from the log.
 - `read` takes the `terminal` handle plus `mode` (`screen` for the pane, or `head`/`tail` for the
   log), `lines` 1-400 and an optional `grep`. A screen read of a working full-screen program says it
   is incomplete instead of pretending to be the whole history; never read the whole log into context.
-- `send` pastes `text` and submits it (`enter` defaults to true; `if` gates on `idle`/`working`).
+- `send` pastes `text` and submits it (`enter` defaults to true; `if` gates on `idle`/`working`; `force: true`
+  types even when the program is blocked, to answer a prompt; `enter: false` cannot combine with `if`).
   Delivery is proven only by the core result — `started: true` or a turn that began. If the call
   says unproven, check with `read`/`wait` before assuming the input arrived; an empty `text` is refused.
 - `keys` presses raw key names (`enter`, `esc`, `up`, `ctrl+c`, ...) for dialogs and TUIs.
@@ -231,7 +232,7 @@ elapsed time, the last lines, and how to read more from the log.
 - `interrupt` presses the stop key and reports `stopped`, `exited` or `still_working`; the terminal
   stays alive, so clean up with `kill` once its work is done.
 - A program that reports `blocked` produces a notice that wakes you even under `blocking: false`;
-  answer it with `send`/`keys`, or leave it to a person with `hc attach <pane>`.
+  answer it with `send` (`force: true`) or `keys`, or leave it to a person with `hc attach <pane>`.
 - `status` shows one terminal's state, exit code, elapsed time, pane and log, with the last lines.
 - `kill` ends the process tree and sends no notice, because whoever stopped it already knows — and a
   killed terminal leaves `list`. Its log path stays permanent.

@@ -312,7 +312,6 @@ export function fakeCore(over: Partial<CoreClientLike> = {}): CoreClientLike {
     read: async () => ({ text: '', complete: true }),
     watchChildren: () => fakeWatch(),
     watchDocuments: () => ({ connected: false, close: () => {} }),
-    waitForOutput: async () => ({ matched: false, reason: 'timeout' }),
     waitTerminal: async (req) => ({
       terminal: req.terminal ?? null,
       ended: false,

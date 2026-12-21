@@ -310,7 +310,7 @@ export function formatTerminalBlocked(
   const lines = [
     `Terminal ${record.handle} is blocked${detail === '' ? '' : ` (${detail})`} and waits for input.`,
     `Command: ${record.command}`,
-    `Answer with terminal {action: "send", terminal: "${record.handle}", text: "..."} or `
+    `Answer with terminal {action: "send", force: true, terminal: "${record.handle}", text: "..."} or `
       + `terminal {action: "keys", terminal: "${record.handle}", keys: [...]}; `
       + `a person can attach with \`hc attach ${record.id}\`. The terminal keeps running.`,
   ];

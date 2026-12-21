@@ -41,8 +41,8 @@ import {
 
 /** Terminals allowed at once in one session: a runaway loop is worse than a refused start. */
 const MAX_TERMINALS = 12;
-/** Wake at least this often to re-check a child, so a missed event is never a missed result. */
-const HEARTBEAT_MS = 2_500;
+/** A watch park is interrupted by events and reconnects; this bound only re-reads the snapshot. */
+const WATCH_PARK_MS = 24 * 60 * 60 * 1000;
 
 export interface TerminalRuntimeDeps {
   client: CoreClientLike;
@@ -111,6 +111,8 @@ export interface TerminalSendOptions {
   enter?: boolean;
   /** Only type if the program's status is exactly this at the moment of typing. */
   if?: 'idle' | 'working';
+  /** Type even when the program is blocked, so the text can answer its prompt. */
+  force?: boolean;
 }
 
 export interface TerminalSendReport {
@@ -152,7 +154,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   const records = new Map<string, TerminalRecord>();
   const watches = new Map<string, { cancel: () => void }>();
   const timers = new Map<string, NodeJS.Timeout>();
-  const lastStatuses = new Map<string, CoreStatus>();
+  const lastStatuses = new Map<string, { status: CoreStatus; kind: string | null; msg: string | null; app: string | null }>();
   let sequence = 0;
   const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
   const logDir = d.logDir ?? optionValue('PIHER_TERMINALS_DIR') ?? join(tmpdir(), 'piher-terminals');
@@ -172,13 +174,16 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     return [...records.values()].filter((record) => record.status === 'running').length;
   }
 
-  /** A blocked report is news once per episode: answering it clears the state, a new report notifies again. */
+  /** A blocked report is news once per episode: a distinct report (new kind/msg/app) notifies again. */
   async function observeStatus(record: TerminalRecord, info: TerminalInfo): Promise<void> {
     const previous = lastStatuses.get(record.id);
-    lastStatuses.set(record.id, info.status);
-    if (info.status !== 'blocked' || previous === 'blocked') return;
+    const current = { status: info.status, kind: info.statusKind, msg: info.statusMsg, app: info.statusApp };
+    lastStatuses.set(record.id, current);
+    if (current.status !== 'blocked') return;
+    if (previous?.status === 'blocked'
+      && previous.kind === current.kind && previous.msg === current.msg && previous.app === current.app) return;
     try {
-      await d.onBlocked?.(record, { kind: info.statusKind, msg: info.statusMsg, app: info.statusApp });
+      await d.onBlocked?.(record, { kind: current.kind, msg: current.msg, app: current.app });
     } catch (err) {
       swallow('terminal.blocked-notice', err);
     }
@@ -197,7 +202,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     };
   }
 
-  function unavailableOutcome(terminal: string | null): WaitOutcome {
+  function unavailableOutcome(terminal: string | null, error?: string): WaitOutcome {
     return {
       terminal,
       ended: false,
@@ -208,6 +213,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       from: null,
       children: [],
       unavailable: true,
+      ...(error !== undefined ? { error } : {}),
     };
   }
 
@@ -253,7 +259,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     }
   }
 
-  /** Watch one child until it exits: probe on every wake, so a stale snapshot cannot lie. */
+  /** Watch one child from the children watch: events drive observation; probe only a cold or missed
+   *  snapshot, and read the version before observing so an event during a probe still wakes us. */
   function startWatch(record: TerminalRecord): void {
     const watch = client.watchChildren();
     const state = { cancelled: false };
@@ -262,7 +269,17 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     void (async () => {
       try {
         while (!state.cancelled && record.status === 'running') {
-          const info: TerminalInfo | null = await client.getTerminal(record.id).catch(() => null);
+          const since = watch.version(record.id);
+          let info: TerminalInfo | null | undefined = watch.connected ? watch.get(record.id) : undefined;
+          if (info === undefined) {
+            try {
+              info = await client.getTerminal(record.id);
+            } catch {
+              if (state.cancelled || record.status !== 'running') return;
+              await watch.changed(record.id, since, WATCH_PARK_MS);
+              continue;
+            }
+          }
           if (state.cancelled || record.status !== 'running') return;
           if (info === null) {
             await settleTerminal(record, 'failed', null, 'the terminal disappeared before reporting an exit');
@@ -273,8 +290,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
             return;
           }
           await observeStatus(record, info);
-          const since = watch.version(record.id);
-          await watch.changed(record.id, since, HEARTBEAT_MS);
+          if (state.cancelled || record.status !== 'running') return;
+          await watch.changed(record.id, since, WATCH_PARK_MS);
         }
       } catch (err) {
         swallow('terminal.watch', err);
@@ -354,8 +371,13 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const since = watch.version(record.id);
-      const info = await client.getTerminal(record.id).catch(() => null);
-      if (info === null) return unavailableOutcome(record.id);
+      let info: TerminalInfo | null;
+      try {
+        info = await client.getTerminal(record.id);
+      } catch (err) {
+        return unavailableOutcome(record.id, errText(err));
+      }
+      if (info === null) return unavailableOutcome(record.id, `terminal ${record.id} not found`);
       if (info.state === 'finished') {
         await settleTerminal(record, 'finished', info.exitCode);
         return {
@@ -476,12 +498,16 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     logBytes: (record) => logSize(record.logPath).catch(() => null),
     async send(record, text, opts = {}) {
       if (opts.enter === false) {
+        if (opts.if !== undefined) throw new Error('send with enter:false cannot use if');
         await client.keys(record.id, keysForText(text));
         return { result: { started: null, status: null, turn: 0 }, delivered: false, previousTurn: null };
       }
       const before = await client.getTerminal(record.id).catch(() => null);
       const previousTurn = before?.turn ?? null;
-      const result = await client.send(record.id, text, opts.if !== undefined ? { if: opts.if } : {});
+      const result = await client.send(record.id, text, {
+        ...(opts.force ? { force: true } : {}),
+        ...(opts.if !== undefined ? { if: opts.if } : {}),
+      });
       const turnBegan = previousTurn !== null && result.turn > previousTurn;
       return { result, delivered: result.started === true || turnBegan, previousTurn };
     },
@@ -492,20 +518,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     async wait(record, opts): Promise<WaitOutcome> {
       if (opts.until === 'exit') return waitExit(record, opts.timeoutMs);
       if (opts.until === 'output') {
-        const result = await client.waitForOutput(record.id, opts.output ?? '', opts.timeoutMs);
-        if (result.matched) {
-          return {
-            terminal: record.id,
-            ended: true,
-            reason: 'output',
-            status: null,
-            exitCode: null,
-            turn: 0,
-            from: null,
-            children: [],
-          };
-        }
-        return result.reason === 'timeout' ? timeoutOutcome(record, null) : unavailableOutcome(record.id);
+        return client.waitTerminal({ terminal: record.id, output: opts.output ?? '', timeoutMs: opts.timeoutMs });
       }
       return client.waitTerminal({ terminal: record.id, timeoutMs: opts.timeoutMs });
     },
