@@ -25,19 +25,19 @@ or at a file that no longer exists, fails the suite.
 | D80 | Loader, group and timer plugins mount in order so declarations resolve; HMR is a development path only | `packages/ext/src/bootstrap.ts:20` |
 | D81 | Three-way split: entry (mode selection), pure core (testable planners), platform adapter (core client) | `packages/ext/src/bootstrap.ts:1` |
 | D82 | `unknownTools: allow\|deny` states what happens to a tool an agent has never heard of — a newly installed extension tool is governed on purpose, not by silence | `packages/ext/schemas/agent-manifest.schema.json:1` |
-| D83 | `worker-default` mirrors the master's tools minus `subagent` and `bg_job`, and those families are denied explicitly: a worker owns no other worker | `packages/ext/src/agent-loader.ts:1` |
+| D83 | `worker-default` mirrors the master's tools minus `subagent`, which is denied explicitly: a worker owns no other worker, while `terminal` stays available | `packages/ext/src/agent-loader.ts:1` |
 | D86 | Workers group by git worktree: a worker in the caller's checkout shares its tab, one in another worktree gets the tab named after it, and the main tab is never closed wholesale | `packages/ext/src/subagent-core.ts:1` |
 | D92 | A settlement that lands while the parent is mid-turn waits in a notice buffer instead of being dropped by pi's prompt rejection | `packages/ext/src/index-notices.ts:1` |
 | D94 | A terminal that already runs the same session is reused, so two pi processes never compete over one transcript | `packages/ext/src/subagent-spawn.ts:393` |
 | D96 | When the caller settles while workers still run, one reminder is injected per run set (de-duplicated, cooled down, suppressed by an abort) | `packages/ext/src/settle-wake-core.ts:1` |
 | D97 | Fullscreen TUI mode is what turns a pane into a static frame the caller can read without ANSI reflow | `packages/ext/src/subagent-core.ts:474` |
-| D98 | Execution is a program, not a typed shell line: `bg_job` runs an argv and core reports the child's exit, so no sentinel is parsed from a screen | `packages/ext/src/bg-job-core.ts:1` |
+| D98 | Execution is a program, not a typed shell line: `terminal run` launches an argv (the `command` line under `bash -o pipefail`) and core reports the child's exit, so no sentinel is parsed from a screen | `packages/ext/src/terminal-core.ts:1` |
 | D102 | A worker is spent when the master was told: a consumed one-shot or a retired one leaves `list`, and `resume` exists only for work left unfinished | `packages/ext/src/plugins/subagent.ts:1` |
-| D101 | A `bg_job` job is adopted by label after a reload: core knows what is alive, so an in-memory registry never decides whether the launcher gets told | `packages/ext/src/bg-job-core.ts:1` |
+| D101 | A `terminal` is adopted by label after a reload: core knows what is alive, so an in-memory registry never decides whether the launcher gets told | `packages/ext/src/terminal-core.ts:1` |
 | D100 | A checkout worker opens its app space by `herdr.space` label alone (the app creates an unknown space from it); only closing that space calls `herdr-app`, best effort | `packages/ext/src/worktree.ts:1` |
 | D104 | A worker terminal carries no placement label: it never becomes a pane, and the app's agents view still nests it under its parent (the agents mod walks the core's terminals, not the panes) | `packages/ext/src/subagent-spawn.ts:1` |
 | D103 | A one-shot closes its space but never its checkout: the working tree is what the master reviews before deciding to merge | `packages/ext/src/plugins/subagent.ts:1` |
-| D99 | There is no `terminal` tool: an interactive shell is `hc`'s business through the bundled skill, so the extension never re-implements a PTY CLI | `packages/ext/skills/piher-tools/SKILL.md:1` |
+| D99 | ~~There is no `terminal` tool: an interactive shell is `hc`'s business through the bundled skill, so the extension never re-implements a PTY CLI~~ superseded by the terminal layer (spec S3): `terminal` is a first-class pi tool over herdr-core terminals | `packages/ext/src/plugins/terminal.ts:1` |
 | D104 | The config catalog is one plane map: agents are per file, env is per process, and every value reports its source | `packages/ext/src/config-catalog-core.ts:1` |
 | D114 | Delegation state is two documents written through one store: a record per task under `<repo>/.piher/tasks` plus the session's view; nothing else under `.piher/` is delegation state | `packages/ext/src/task-store.ts:1` |
 | D115 | Three predicates decide a row's fate — `isRetired`, `isSpent`, `isActionable` — and nothing else in the codebase may interpret a row | `packages/ext/src/task-row.ts:1` |
@@ -50,7 +50,7 @@ or at a file that no longer exists, fails the suite.
 | S1 | The package is the delegation surface: agent manifests and tool wiring live here, and a workflow policy belongs to the prompt that asks for it | `packages/ext/src/index.ts:1` |
 | S2 | Write locks are a soft veto by default and a hard one under `PIHER_WRITE_LOCK=1`; the warning names every holder | `packages/ext/src/lock-core.ts:1` |
 | S9 | An agent may declare `lifecycle`; only `one-shot` changes behaviour (the worker is reclaimed at its settlement), and an unresolvable agent never reclaims a pane by surprise | `packages/ext/src/agent-manifest.ts:1` |
-| S10 | The registered tool set is exactly `{subagent, bg_job}`, asserted by a test, because pi keeps one provider per tool name | `packages/ext/test/integration/tool-scope.test.ts:1` |
+| S10 | ~~The registered tool set is exactly `{subagent, bg_job}`, asserted by a test, because pi keeps one provider per tool name~~ superseded by T1: the registered set is exactly `{terminal, subagent}` | `packages/ext/test/integration/tool-scope.test.ts:1` |
 | S20 | The agent menu is derived from the manifests on every turn, so an agent added to a directory appears without editing any shipped text | `packages/ext/src/agent-catalog.ts:1` |
 | S21 | The catalog rides the prompt: an action would spend a round trip on text that fits in the request for free | `packages/ext/src/agent-catalog.ts:1` |
 | S22 | ~~An agent switch is the one recompute point for the visible tool set; a widen from a human asks first~~ superseded: a process's agent manifest is fixed at startup; there is no mid-session switch | `packages/ext/src/index-agents.ts:1` |
@@ -60,7 +60,9 @@ or at a file that no longer exists, fails the suite.
 | S53 | `retire` reclaims a worker that already finished — `terminal.kill` then `terminal.rm`, the app closes the pane, the record keeps the decision and later calls are refused | `packages/ext/src/plugins/subagent.ts:1` |
 | S54 | The report document comes before the shutdown: a worker whose report never reached the caller's document store must not exit as if it had | `packages/ext/src/index.ts:1` |
 | S57 | A settlement renders as one card header (name, agent, outcome, elapsed) while the text the caller receives stays plain | `packages/ext/src/settlement-card.ts:1` |
-| S64 | A background job gets exactly one completion notice: its real exit code, the last lines and the path of the full log | `packages/ext/src/bg-job-core.ts:1` |
+| S64 | A background terminal gets exactly one completion notice: its real exit code, the last lines and the path of the full log | `packages/ext/src/terminal-core.ts:1` |
+| T1 | `terminal` replaces `bg_job`: one tool carries run/read/status/list/kill/help and the registered set is exactly `{terminal, subagent}`; no legacy labels, ids or logs are read | `packages/ext/src/plugins/terminal.ts:1` |
+| T2 | Placement is one shared rule for every pane: `herdr.space`/`herdr.tab` labels resolve from cwd through the app's space list and core's live folders; a cwd in no space opens no pane and still runs | `packages/ext/src/space-placement-service.ts:1` |
 | S69 | Nothing under the per-session root is the extension's to prune; the transcript and the task records are the record | `packages/ext/src/index.ts:1` |
 | S70 | The three texts that describe `subagent` (tool description, manual, skill) cannot diverge: a test extracts the actions and parameters and fails on a gap | `packages/ext/test/skill-coverage.test.ts:1` |
 | S71 | A persisted checkout record is trusted only when its path and branch are readable; an occupied path fails naming both | `packages/ext/src/worktree.ts:1` |

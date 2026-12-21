@@ -1,0 +1,384 @@
+/**
+ * Terminal service: owns creating, observing, controlling and reclaiming terminal records, their
+ * event watch, check-in timers, label writing and log reads. The tool plugins are thin surfaces over
+ * it; no other module launches or drives these background terminals.
+ */
+import { mkdir, open } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  childEnvironment,
+  type CoreClientLike,
+  type CoreEnv,
+  type TerminalInfo,
+} from './core-client.ts';
+import { optionValue } from './options.ts';
+import { placementLabelsForCwd } from './space-placement-service.ts';
+import type { AppSpaces, AppWorkspaces } from './space-placement.ts';
+import { swallow } from './swallow.ts';
+import {
+  LOG_READ_BYTES,
+  NOTICE_TAIL_LINES,
+  TERMINAL_LABEL_KEY,
+  TERMINAL_META_LABEL,
+  chooseTail,
+  defaultTerminalName,
+  encodeTerminalMeta,
+  expiredDelivered,
+  planAdoption,
+  planTerminalArgv,
+  terminalCoreName,
+  terminalHandle,
+  terminalSlug,
+  type TerminalRecord,
+  type TerminalStatus,
+} from './terminal-core.ts';
+
+/** Terminals allowed at once in one session: a runaway loop is worse than a refused start. */
+const MAX_TERMINALS = 12;
+/** Wake at least this often to re-check a child, so a missed event is never a missed result. */
+const HEARTBEAT_MS = 2_500;
+
+export interface TerminalRuntimeDeps {
+  client: CoreClientLike;
+  env: CoreEnv | null;
+  appSpaces?: AppSpaces;
+  appWorkspaces?: AppWorkspaces;
+  /** Override the log directory (tests); production reads PIHER_TERMINALS_DIR or the temp dir. */
+  logDir?: string;
+  onExit?: (record: TerminalRecord, tail: string) => void | Promise<void>;
+  onCheckIn?: (record: TerminalRecord, tail: string, logBytes: number | null) => void | Promise<void>;
+}
+
+export interface TerminalRunInput {
+  command?: string;
+  argv?: readonly string[];
+  name?: string;
+  cwd: string;
+  env?: Record<string, string>;
+  labels?: Record<string, string>;
+  timeoutS: number;
+  blocking: boolean;
+}
+
+/** Last `mode` fragment of a log: only one end is read, so a multi-GB log never enters memory. */
+async function readLogEnd(path: string, mode: 'head' | 'tail'): Promise<string | null> {
+  if (path === '') return null;
+  let handle;
+  try {
+    handle = await open(path, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const { size } = await handle.stat();
+    if (size === 0) return '';
+    const length = Math.min(size, LOG_READ_BYTES);
+    const position = mode === 'head' ? 0 : size - length;
+    const buffer = Buffer.alloc(length);
+    await handle.read(buffer, 0, length, position);
+    return buffer.toString('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+async function logSize(path: string): Promise<number | null> {
+  if (path === '') return null;
+  try {
+    const handle = await open(path, 'r');
+    try {
+      return (await handle.stat()).size;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export interface TerminalService {
+  run(input: TerminalRunInput): Promise<TerminalRecord>;
+  find(raw: unknown): TerminalRecord | null;
+  records(): TerminalRecord[];
+  refresh(record: TerminalRecord): Promise<void>;
+  refreshAll(): Promise<void>;
+  tail(record: TerminalRecord, maxLines?: number): Promise<string>;
+  readLog(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null>;
+  logBytes(record: TerminalRecord): Promise<number | null>;
+  kill(record: TerminalRecord): Promise<void>;
+  adopt(): Promise<void>;
+  dispose(): void;
+}
+
+export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
+  const { client, env } = d;
+  const records = new Map<string, TerminalRecord>();
+  const watches = new Map<string, { cancel: () => void }>();
+  const timers = new Map<string, NodeJS.Timeout>();
+  let sequence = 0;
+  const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
+  const logDir = d.logDir ?? optionValue('PIHER_TERMINALS_DIR') ?? join(tmpdir(), 'piher-terminals');
+  const placementCtx = { client, appSpaces: d.appSpaces, appWorkspaces: d.appWorkspaces };
+
+  const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+  function stopWatchers(id: string): void {
+    watches.get(id)?.cancel();
+    watches.delete(id);
+    const timer = timers.get(id);
+    if (timer) clearTimeout(timer);
+    timers.delete(id);
+  }
+
+  function runningCount(): number {
+    return [...records.values()].filter((record) => record.status === 'running').length;
+  }
+
+  async function tailFor(record: TerminalRecord, maxLines: number = NOTICE_TAIL_LINES): Promise<string> {
+    const logText = await readLogEnd(record.logPath, 'tail').catch(() => null);
+    const paneText = logText === null || logText.trim() === ''
+      ? await client.read(record.id, { lines: maxLines * 2 }).then((r) => r.text).catch(() => '')
+      : '';
+    return chooseTail(logText, paneText, maxLines);
+  }
+
+  /** Settle one terminal exactly once: the notice carries the exit code, last lines and log path. */
+  async function settleTerminal(
+    record: TerminalRecord,
+    status: TerminalStatus,
+    exitCode: number | null,
+    error?: string,
+  ): Promise<void> {
+    if (record.status !== 'running') return;
+    record.status = status;
+    record.exitCode = exitCode;
+    record.endedAt = Date.now();
+    if (error !== undefined) record.error = error;
+    stopWatchers(record.id);
+    let tail = '';
+    try {
+      tail = await tailFor(record);
+    } catch (err) {
+      swallow('terminal.notice-tail', err);
+    }
+    try {
+      await d.onExit?.(record, tail);
+    } catch (err) {
+      swallow('terminal.notice', err);
+    }
+    record.delivered = true;
+    // The labels are the memory a later mount adopts from: a delivered terminal must not come back.
+    try {
+      await client.setLabels({ [TERMINAL_LABEL_KEY]: null, [TERMINAL_META_LABEL]: null }, record.id);
+    } catch (err) {
+      swallow('terminal.clear-labels', err);
+    }
+    for (const id of expiredDelivered(records.values())) records.delete(id);
+  }
+
+  /** Watch one child until it exits: probe on every wake, so a stale snapshot cannot lie. */
+  function startWatch(record: TerminalRecord): void {
+    const watch = client.watchChildren();
+    const state = { cancelled: false };
+    const handle = { cancel: () => { state.cancelled = true; } };
+    watches.set(record.id, handle);
+    void (async () => {
+      try {
+        while (!state.cancelled && record.status === 'running') {
+          const info: TerminalInfo | null = await client.getTerminal(record.id).catch(() => null);
+          if (state.cancelled || record.status !== 'running') return;
+          if (info === null) {
+            await settleTerminal(record, 'failed', null, 'the terminal disappeared before reporting an exit');
+            return;
+          }
+          if (info.state === 'finished') {
+            await settleTerminal(record, 'finished', info.exitCode);
+            return;
+          }
+          const since = watch.version(record.id);
+          await watch.changed(record.id, since, HEARTBEAT_MS);
+        }
+      } catch (err) {
+        swallow('terminal.watch', err);
+      } finally {
+        if (watches.get(record.id) === handle) watches.delete(record.id);
+      }
+    })();
+  }
+
+  /** One check-in per terminal, delivered without waking an idle master: a glance, not a verdict. */
+  function armCheckIn(record: TerminalRecord, seconds: number): void {
+    const timer = setTimeout(() => {
+      timers.delete(record.id);
+      if (record.status !== 'running' || record.checkInSent) return;
+      record.checkInSent = true;
+      void (async () => {
+        const tail = await tailFor(record).catch(() => '');
+        const bytes = await logSize(record.logPath).catch(() => null);
+        try {
+          await d.onCheckIn?.(record, tail, bytes);
+        } catch (err) {
+          swallow('terminal.check-in', err);
+        }
+      })();
+    }, Math.max(0, seconds * 1000));
+    timer.unref?.();
+    timers.set(record.id, timer);
+  }
+
+  async function adopt(): Promise<void> {
+    if (!client.available) return;
+    let terminals;
+    try {
+      terminals = await client.listTerminals();
+    } catch (err) {
+      swallow('terminal.adopt', err);
+      return;
+    }
+    const plans = planAdoption(
+      terminals.map((terminal) => ({
+        id: terminal.id,
+        parent: terminal.parent,
+        cwd: terminal.cwd,
+        labels: terminal.labels,
+        state: terminal.state,
+        exitCode: terminal.exitCode,
+      })),
+      new Set(records.keys()),
+      Date.now(),
+      { parent: env?.terminalId ?? null },
+    );
+    for (const plan of plans) {
+      records.set(plan.terminal.id, plan.terminal);
+      if (plan.finished) {
+        await settleTerminal(plan.terminal, 'finished', plan.terminal.exitCode);
+        continue;
+      }
+      startWatch(plan.terminal);
+      if (!plan.terminal.checkInSent && plan.remainingMs > 0) armCheckIn(plan.terminal, plan.remainingMs / 1000);
+    }
+  }
+
+  async function refresh(record: TerminalRecord): Promise<void> {
+    if (record.status !== 'running') return;
+    const info = await client.getTerminal(record.id).catch(() => null);
+    if (info === null) {
+      await settleTerminal(record, 'failed', null, 'the terminal disappeared before reporting an exit');
+      return;
+    }
+    if (info.state === 'finished') await settleTerminal(record, 'finished', info.exitCode);
+  }
+
+  async function run(input: TerminalRunInput): Promise<TerminalRecord> {
+    if (!client.available || !env) {
+      throw new Error('no herdr-core terminal (HC_TERMINAL_SOCKET/HC_TERMINAL_ID) — install herdr-core');
+    }
+    const command = typeof input.command === 'string' && input.command.trim() !== '' ? input.command.trim() : undefined;
+    const argv = input.argv && input.argv.length > 0 ? [...input.argv] : undefined;
+    if ((command === undefined) === (argv === undefined)) {
+      throw new Error('provide exactly one of command (shell line) or argv (program)');
+    }
+    if (argv !== undefined && (argv[0] === undefined || argv[0] === '')) {
+      throw new Error('argv must name the program to run');
+    }
+    if (runningCount() >= MAX_TERMINALS) {
+      throw new Error(`${MAX_TERMINALS} terminals are already running in this session; kill one with terminal {action: "kill", terminal: "..."} first`);
+    }
+    const display = command ?? argv!.join(' ');
+    const name = typeof input.name === 'string' && input.name.trim() !== ''
+      ? input.name.trim().slice(0, 80)
+      : defaultTerminalName({ ...(command !== undefined ? { command } : {}), ...(argv !== undefined ? { argv } : {}) });
+    const seq = ++sequence;
+    const coreName = terminalCoreName(name, seq, instanceTag);
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const logPath = join(logDir, `${coreName}-${stamp}.log`);
+    try {
+      await mkdir(logDir, { recursive: true });
+    } catch (err) {
+      throw new Error(`cannot create the log directory ${logDir}: ${errText(err)}`);
+    }
+    const startedAt = Date.now();
+    const planned = planTerminalArgv(command !== undefined ? { command } : { argv }, logPath);
+    const placement = await placementLabelsForCwd(placementCtx, input.cwd);
+    const labels: Record<string, string> = {
+      ...placement,
+      ...(input.labels ?? {}),
+      [TERMINAL_LABEL_KEY]: '1',
+      [TERMINAL_META_LABEL]: encodeTerminalMeta({
+        name,
+        log: logPath,
+        started: startedAt,
+        timeout: input.timeoutS,
+        command: display,
+        blocking: input.blocking,
+      }),
+    };
+    const info = await client.run({
+      argv: [...planned],
+      cwd: input.cwd,
+      env: childEnvironment(process.env, { ...(input.env ?? {}) }),
+      labels,
+      name: coreName,
+      // The notice comes through pi's message API, never as a note typed into the master's PTY.
+      noNotify: true,
+    });
+    const record: TerminalRecord = {
+      id: info.id,
+      handle: terminalHandle(name, info.id),
+      name,
+      command: display,
+      cwd: input.cwd,
+      logPath,
+      startedAt,
+      status: 'running',
+      exitCode: null,
+      endedAt: null,
+      checkInSent: false,
+      delivered: false,
+      blocking: input.blocking,
+      timeoutS: input.timeoutS,
+    };
+    records.set(record.id, record);
+    startWatch(record);
+    armCheckIn(record, input.timeoutS);
+    return record;
+  }
+
+  function find(raw: unknown): TerminalRecord | null {
+    if (typeof raw !== 'string' || raw.trim() === '') return null;
+    const key = raw.trim();
+    for (const record of records.values()) {
+      if (record.handle === key || record.id === key || record.name === key || terminalSlug(record.name) === key) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  return {
+    run,
+    find,
+    records: () => [...records.values()],
+    refresh,
+    async refreshAll(): Promise<void> {
+      for (const record of [...records.values()]) await refresh(record);
+    },
+    tail: tailFor,
+    readLog: (record, mode) => readLogEnd(record.logPath, mode).catch(() => null),
+    logBytes: (record) => logSize(record.logPath).catch(() => null),
+    async kill(record): Promise<void> {
+      if (record.status !== 'running') return;
+      record.status = 'stopped';
+      record.endedAt = Date.now();
+      record.delivered = true;
+      stopWatchers(record.id);
+      await client.kill(record.id);
+      await client.remove(record.id);
+    },
+    adopt,
+    dispose(): void {
+      for (const id of [...records.keys()]) stopWatchers(id);
+    },
+  };
+}

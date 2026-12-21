@@ -6,7 +6,7 @@
 
 import { DELEGATION_CUSTOM_TYPE } from './delegation-core.ts';
 import { SETTLEMENT_CUSTOM_TYPE, formatElapsed, type SettlementCard } from './settlement-card.ts';
-import { JOB_NOTICE_CUSTOM_TYPE, formatDuration } from './bg-job-core.ts';
+import { TERMINAL_NOTICE_CUSTOM_TYPE, formatDuration } from './terminal-core.ts';
 
 // Width handling lives in ansi-text.ts so the transcript cards need no pi-tui import.
 import { truncateStyled } from './ansi-text.ts';
@@ -84,21 +84,19 @@ function settlementLines(message: unknown, theme: RenderTheme, expanded: boolean
   return [head, ...content.split('\n').map((line) => theme.fg('dim', line))];
 }
 
-/** Background job notice: the header is what the transcript shows (outcome, name, elapsed); the
- *  body is the notice text minus its own headline, so the card never says the same thing twice. */
-function jobNoticeLines(message: unknown, theme: RenderTheme, expanded: boolean): string[] {
+/** Terminal notice: the header is what the transcript shows (outcome, handle, elapsed); the body is
+ *  the notice text minus its own headline, so the card never says the same thing twice. */
+function terminalNoticeLines(message: unknown, theme: RenderTheme, expanded: boolean): string[] {
   const rec = (message ?? {}) as { content?: unknown; details?: unknown };
   const details = (rec.details ?? {}) as {
-    jobId?: unknown;
-    label?: unknown;
+    handle?: unknown;
     status?: unknown;
     exitCode?: unknown;
     durationMs?: unknown;
     checkIn?: unknown;
   };
   const content = typeof rec.content === 'string' ? rec.content : '';
-  const id = typeof details.jobId === 'string' && details.jobId ? details.jobId : 'job';
-  const name = typeof details.label === 'string' && details.label ? ` ("${details.label}")` : '';
+  const handle = typeof details.handle === 'string' && details.handle ? details.handle : 'terminal';
   const failed = details.status === 'failed'
     || (details.status === 'finished' && details.exitCode !== 0 && details.exitCode !== null);
   const checkIn = details.checkIn === true;
@@ -113,7 +111,7 @@ function jobNoticeLines(message: unknown, theme: RenderTheme, expanded: boolean)
   const elapsed = typeof details.durationMs === 'number' && details.durationMs >= 0
     ? ` · ${formatDuration(details.durationMs)}`
     : '';
-  const head = `${icon} ${theme.fg('accent', theme.bold('bg_job'))} ${theme.bold(id)}${name} ${theme.fg('dim', `· ${outcome}${elapsed}`)}`;
+  const head = `${icon} ${theme.fg('accent', theme.bold('terminal'))} ${theme.bold(handle)} ${theme.fg('dim', `· ${outcome}${elapsed}`)}`;
   const body = content.split('\n').slice(1).filter((line) => line.trim() !== '');
   if (body.length === 0) return [head];
   if (expanded) return [head, ...body.map((line) => theme.fg('dim', `  ${line}`))];
@@ -163,6 +161,6 @@ export function installRenderers(pi: unknown): string[] {
 
   entry(DELEGATION_CUSTOM_TYPE, delegationLines);
   message(SETTLEMENT_CUSTOM_TYPE, (msg, theme, expanded) => settlementLines(msg, theme, expanded));
-  message(JOB_NOTICE_CUSTOM_TYPE, (msg, theme, expanded) => jobNoticeLines(msg, theme, expanded));
+  message(TERMINAL_NOTICE_CUSTOM_TYPE, (msg, theme, expanded) => terminalNoticeLines(msg, theme, expanded));
   return registered;
 }

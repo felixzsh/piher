@@ -1,6 +1,6 @@
 # piher
 
-The pi extension behind **piher**: it registers the `subagent` and `bg_job` tools and runs what they
+The pi extension behind **piher**: it registers the `subagent` and `terminal` tools and runs what they
 start as [herdr-core](https://herdr.dev/) (`hc`) terminals, which the optional **Herdr app** shows as
 spaces, tabs and panes.
 
@@ -23,11 +23,11 @@ loads and both tools answer with that install command instead of running anythin
 
 | Surface | Names |
 |---|---|
-| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `bg_job` (`start`, `status`, `log`, `stop`, `list`) |
+| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `read`, `status`, `list`, `kill`, `help`) |
 | Commands | `/piher-config`, `/piher-locks` |
 | Skill | `piher-tools` — when to delegate, what a prompt must contain, the answer-or-`BLOCKED:` report contract |
-| Session entries | `piher.delegation`, `piher.settlement`, `piher.job-exit`, `piher.config-guide` |
-| Terminal labels | `piher.lock.<hash>` (piher's own); `hresume` is the worker's, written by its Herdr extension |
+| Session entries | `piher.delegation`, `piher.settlement`, `piher.terminal-exit`, `piher.config-guide` |
+| Terminal labels | `piher.lock.<hash>`, `piher.terminal` / `piher.terminal.meta` (piher's own); `hresume` is the worker's, written by its Herdr extension |
 
 ## Package contents
 

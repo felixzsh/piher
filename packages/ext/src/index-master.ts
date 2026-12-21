@@ -6,7 +6,7 @@ import { PiSurface } from './pi-surface.ts';
 import { createCordisApp } from './bootstrap.ts';
 import { cordisProvide } from './cordis-services.ts';
 import { disposeSessionRoot } from './subagent-poller.ts';
-import bgJobPlugin from './plugins/bg-job.ts';
+import terminalPlugin from './plugins/terminal.ts';
 import subagentPlugin from './plugins/subagent.ts';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
 import type { SubagentPortBox } from './subagent-core.ts';
@@ -64,9 +64,9 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
 
   const surface = new PiSurface(m.pi as unknown as object, cordisApp.ledger);
   cordisProvide(sessionRoot, 'piher.surface', surface);
-  cordisProvide(sessionRoot, 'piher.bg-job-deps', { client: m.client, env: m.env });
+  cordisProvide(sessionRoot, 'piher.terminal-deps', { client: m.client, env: m.env });
 
-  await loadEntry(sessionRoot, useLoader, './plugins/bg-job.ts', bgJobPlugin);
+  await loadEntry(sessionRoot, useLoader, './plugins/terminal.ts', terminalPlugin);
 
   // Dropped keys fail here: cordisProvide checks the bag against PiherCordisServices (fe99252).
   cordisProvide(sessionRoot, 'piher.subagent-deps', {

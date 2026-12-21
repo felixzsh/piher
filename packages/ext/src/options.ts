@@ -48,7 +48,7 @@ export const OPTION_SPECS: readonly OptionSpec[] = [
   { name: 'PIHER_SPAWN_INTERVAL_MS', fallback: '2000', min: 0, policy: 'spawnIntervalMs', description: 'minimum gap between the starts of two spawns: a burst of delegations is boots one at a time, not six at once (0 disables the spacing)' },
   { name: 'PIHER_NOTICE_BODY_BUDGET_BYTES', fallback: '4096', min: 0, description: 'report bytes one settlement delivery carries inline; every report over it arrives as a row with a pointer, and one call to action reports reads them all' },
   { name: 'PIHER_WRITE_LOCK', fallback: '', description: '1 makes a conflicting write/edit block instead of warn (read by the lock layer)' },
-  { name: 'PIHER_JOBS_DIR', fallback: '(system temp)/piher-jobs', description: 'directory receiving one log file per background job' },
+  { name: 'PIHER_TERMINALS_DIR', fallback: '(system temp)/piher-terminals', description: 'directory receiving one log file per background terminal' },
   {
     name: 'PIHER_TASKS_DIR',
     fallback: '',

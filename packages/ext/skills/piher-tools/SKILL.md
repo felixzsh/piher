@@ -5,7 +5,7 @@ description: >-
   output, list, interrupt, suspend, retire, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
-  contract, and when a background job (start, status, log, stop, list) beats bash. It also
+  contract, and when a background terminal (run, read, status, list, kill, help) beats bash. It also
   holds the `hc` recipes for the one thing no tool owns: driving a live interactive program.
   Load when delegating, following up on, interrupting, suspending, retiring or resuming a worker, when a
   command will outlive the turn, or when a program has to be talked to line by line.
@@ -14,7 +14,7 @@ license: MIT
 
 # piher tools
 
-piher registers exactly two tools, `subagent` and `bg_job`. Their schemas carry every
+piher registers exactly two tools, `subagent` and `terminal`. Their schemas carry every
 parameter and `action: "help"` carries the reference; this file carries what a schema
 cannot: when to reach for them, and what a call must contain to be worth making. Everything
 else a terminal can do belongs to `hc` itself, not to a piher tool.
@@ -198,33 +198,34 @@ stays yours: you made it, you remove it, when you decide. A worker whose checkou
 cannot be resumed; the refusal names the branch and the `git worktree add` that brings the
 checkout back, so the work is one command away rather than lost.
 
-## bg_job
+## terminal
 
-A command that outlives the turn is a background job, not a `bash` call: `bash` blocks the whole
-turn, so nothing else happens until it ends or the harness kills it.
+A command that outlives the turn is a background terminal, not a `bash` call: `bash` blocks the
+whole turn, so nothing else happens until it ends or the harness kills it.
 
-`start` runs one shell command as its own core terminal under `bash -o pipefail` and returns a job
-id and a log path at once. The command may be a multiline script, a pipe or a heredoc; it must not
-need input, because nothing can answer a prompt. When it exits you get **one** notice: outcome, exit
-code, elapsed time, the last lines, and how to read more from the log. The whole output stays in the
-log, so a long build never floods the context.
+`run` starts a shell line (`command`, under `bash -o pipefail`) or an exact program (`argv`, no
+shell parsing) as its own core terminal and returns the `<name>@<id>` handle and a log path at once.
+`name` labels it, `cwd` sets its directory (default the session cwd), `env` overrides environment
+variables and `labels` adds metadata; placement follows `cwd` by the shared space rule, so a cwd in
+no space opens no pane and still runs. When it exits you get **one** notice: outcome, exit code,
+elapsed time, the last lines, and how to read more from the log. The whole output stays in the log,
+so a long build never floods the context.
 
-- After `start`, keep working or end the turn. Never poll `status` or `log` to wait: the notice
-  arrives by itself — it wakes an idle session, and it still arrives after the extension reloaded,
-  because the job is adopted from its pane's labels.
-- `timeout_s` (default 300) is a **check-in**, not a timeout. The notice says the job is still
-  running and that it was not stopped. Look once with `log`, then keep waiting or `stop` it. Never
+- After `run`, keep working or end the turn. Never poll `status` or `read` to wait: the notice
+  arrives by itself — it wakes an idle session unless `blocking` is false — and it still arrives after
+  the extension reloaded, because the terminal is adopted from its pane's labels.
+- `timeout_s` (default 300) is a **check-in**, not a timeout. The notice says the terminal is still
+  running and that it was not stopped. Look once with `read`, then keep waiting or `kill` it. Never
   re-send the command.
-- Read output with `log` (`mode` head/tail, `lines` 1-400, `grep`); do not read the log file with
-  `read` when a bounded slice is enough.
-- `stop` kills the process tree and sends no notice, because whoever stopped it already knows — and
-  a stopped job, like a reported one, leaves `list`.
-- Once a job's notice reaches you the job is spent: `list` no longer shows it. Its log stays on disk
-  and the notice carries the path; `read` it if you need more than the tail.
-- `list` is this session's own pending work — a job whose terminal was started by another master is
-  never adopted, listed or announced here, even though core reports every live terminal. `list` with
-  `all: true` also shows the finished jobs the session still remembers, and `cwd` keeps only the jobs
-  running there or below; a job outside your checkout is marked `· in <dir>`.
+- Read output with `read` (`terminal` handle plus `mode` head/tail, `lines` 1-400, `grep`); do not
+  read the whole log file into context when a bounded slice is enough.
+- `status` shows one terminal's state, exit code, elapsed time, pane and log, with the last lines.
+- `kill` ends the process tree and sends no notice, because whoever stopped it already knows — and a
+  killed terminal leaves `list`. Its log path stays permanent.
+- `list` shows this session's terminals with state, handle, name, elapsed time and log path; `cwd`
+  keeps only the terminals running there or below, marking one outside your checkout `· in <dir>`. A
+  terminal started by another master is never adopted, listed or announced here.
+- `help` returns the full terminal manual.
 - The exit code is the pipeline's: `pipefail` is already set for you.
 
 Use `bash` instead for anything short, interactive, or order-dependent.
@@ -249,7 +250,7 @@ hc interrupt db                              # stop the current job, keep the pr
   `hc attach <t>`, and the agent continues when the program moves on.
 - Prefer a non-interactive flag whenever it exists (`-y`, `--yes`, `--force`, `-c`, `--with-token`);
   typing into a prompt is the fallback, not the default.
-- `hc run --bg <cmd>` + `hc wait <t>` also works for a one-off long command, but `bg_job` reports
+- `hc run --bg <cmd>` + `hc wait <t>` also works for a one-off long command, but `terminal` reports
   better: it delivers a card, wakes an idle session and keeps the output in a log.
 
 ## Agents and configuration

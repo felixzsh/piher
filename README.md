@@ -2,11 +2,11 @@
 
 # piher
 
-**pi** × h**er**dr — subagents and background jobs for [pi](https://pi.dev/), on [herdr-core](https://herdr.dev/).
+**pi** × h**er**dr — subagents and terminals for [pi](https://pi.dev/), on [herdr-core](https://herdr.dev/).
 
 </div>
 
-`piher` is one pi extension. It gives a pi session two tools — `subagent` and `bg_job` — and runs
+`piher` is one pi extension. It gives a pi session two tools — `subagent` and `terminal` — and runs
 what they start as real terminals through [herdr-core](https://herdr.dev/) (`hc`), which the optional
 **Herdr app** displays as spaces, tabs and panes. A subagent is a separate pi session in its own
 terminal: its own context, visible to the person watching, and attachable at any time.
@@ -18,7 +18,7 @@ its own rules.
 
 | Piece | Package | Agent |
 |---|---|---|
-| **pi extension** | `packages/ext` (npm: [`piher`](https://www.npmjs.com/package/piher)) | Registers `subagent` and `bg_job`; starts, reads and reclaims their terminals through core; carries the agent manifests and the task records |
+| **pi extension** | `packages/ext` (npm: [`piher`](https://www.npmjs.com/package/piher)) | Registers `subagent` and `terminal`; starts, reads and reclaims their terminals through core; carries the agent manifests and the task records |
 | **herdr-core** | `hc` ≥ 0.1.16 | Terminal server: `terminal.run/read/wait/send/keys/interrupt/label/kill/rm`, `doc.get`/`doc.set` and `events.subscribe`, over its own socket (`HC_TERMINAL_SOCKET`) |
 | **Herdr app** | `herdr-app` (optional) | Displays core terminals as spaces, tabs and panes; its built-in sidebar shows agents and raises blocked notifications |
 
@@ -42,8 +42,9 @@ its own rules.
 - **Status comes only from pi's native OSC 7501 report**, which core stores and the app renders.
   piher never writes terminal status.
 - Metadata lives in **terminal labels**, and only ones with a reader inside piher: `piher.lock.<hash>`
-  (write-lock beacons) and `piher.task` (the task a worker terminal was made for, written at spawn —
-  what tells this task's worker from whatever a reused address holds now; spec S26). `hc get
+  (write-lock beacons), `piher.task` (the task a worker terminal was made for, written at spawn —
+  what tells this task's worker from whatever a reused address holds now; spec S26), and
+  `piher.terminal` / `piher.terminal.meta` (owned by the terminal tool for adoption after a reload). `hc get
   <terminal> --json` shows them. A worker's **session identity** comes from the core's own `hresume`
   label, written by the worker's Herdr extension — piher writes no session label of its own.
 - Machine-to-machine messages are **core documents**, not a channel of piher's:
@@ -101,32 +102,30 @@ and leaves `list` with it: a one-shot is spent when its result arrives. `retire`
 for a persistent worker — after it, the worker, its pane and its process are gone, it leaves `list`
 and cannot be resumed. Persistent workers are the master's to retire when their work is done.
 
-### `bg_job`
+### `terminal`
 
-One shell command as its own core terminal, reported once when it exits. The command runs under
-`bash -o pipefail`, so any multiline script, pipe or heredoc works and the exit code is the
-pipeline's; nothing is typed at a prompt, so no command has to be a single line.
+One herdr-core terminal as a background program, reported once when it exits. `run` takes either a
+shell line (`command`, run under `bash -o pipefail` so any multiline script, pipe or heredoc works
+and the exit code is the pipeline's) or a program (`argv`, run verbatim without shell parsing). Both
+tee their output into a permanent log.
 
 | Action | What it does |
 |---|---|
-| `start` | Run `command` in the background (`name`, `cwd`, `timeout_s`); returns a job id and the log path |
-| `status` | One job's state, exit code, elapsed time, pane and log, with the last lines |
-| `log` | A bounded slice of the log: `mode` (`head`/`tail`), `lines` (1-400), `grep` |
-| `stop` | Kill the job's process tree; a stopped job never notifies |
-| `list` | Jobs still yours: running, or finished with the notice not yet delivered |
+| `run` | Start `command` or `argv` in the background (`name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
+| `read` | A bounded slice of the log: `mode` (`head`/`tail`), `lines` (1-400), `grep` |
+| `status` | One terminal's state, exit code, elapsed time, pane and log, with the last lines |
+| `list` | This session's terminals, with state, handle, name, elapsed time and log path |
+| `kill` | Kill the terminal's process tree; a killed terminal never notifies and leaves `list` |
+| `help` | The terminal manual |
 
-A job is spent once its notice is handed over: it leaves `list`, its pane stops advertising it, and
-only a short tail stays addressable by id (`status`, `log`) — the log file itself is permanent. A job
-survives a reload of the extension: every job pane carries its id, log, start time and check-in
-budget in labels, so the next mount asks core what is still running, re-arms the watch and reports a
-job that exited while nobody was listening. The notice is the only thing the model receives:
-outcome, exit code, elapsed time, the last lines and how to read more. The whole output stays in the log, so a long build never floods the context, and
-`timeout_s` (default 300) produces a **check-in**, not a failure — the job keeps running and the
-notice says so first. A settle wakes an idle session; a check-in does not.
-
-Interactive shells are not a tool: they belong to `hc` itself (`hc run --bg bash`, `hc send`,
-`hc read --lines`, `hc keys`, `hc interrupt`), and the bundled `piher-tools` skill tells a session
-when to reach for them.
+Placement follows the shared space rule: a terminal whose `cwd` lives inside a space carries that
+space's `herdr.space`/`herdr.tab` labels, while a `cwd` in no space opens no pane and still runs. A
+background terminal survives a reload of the extension: every terminal pane carries its log, start
+time and check-in budget in labels (`piher.terminal`, `piher.terminal.meta`), so the next mount asks
+core what is still running, re-arms the watch and reports a terminal that exited while nobody was
+listening. The notice is the only thing the model receives: outcome, exit code, elapsed time, the last
+lines and how to read more. `timeout_s` (default 300) produces a **check-in**, not a failure — the
+terminal keeps running and the notice says so first. A settle wakes an idle session; a check-in does not.
 
 ## Commands
 
@@ -143,7 +142,7 @@ tool rules (`tools`, `rules`, `unknownTools`) and one delegation key, `delegate`
 
 An agent whose `manifest` carries `delegate` is a **delegating agent** — no name is reserved for it, so
 `project-owner`, `tech-lead` or `coordinator` are all the same mechanism. It mounts the master tree
-(`subagent`, `bg_job`, its own task list) *and* stays a child of the process that spawned it: it
+(`subagent`, `terminal`, its own task list) *and* stays a child of the process that spawned it: it
 owes its own settlement to its spawner, which is why depth is what the catalog declares and not a
 constant. `"delegate": {}` accepts any agent the catalog resolves; `"delegate": { "spawn": ["reviewer"] }`
 narrows that to the agents it names. An agent with no `delegate` key is a worker, unchanged: no
@@ -271,7 +270,7 @@ After install, piher is live in every pi session, not only inside a core termina
 
 | Surface | Bare `pi` | Inside a herdr-core terminal |
 |---|---|---|
-| `subagent`, `bg_job` | **not registered** | live |
+| `subagent`, `terminal` | **not registered** | live |
 | Worker-terminal rules, write locks, core documents | off | live |
 | Agent manifest and its visible-tool layer (`setActiveTools`) | off | on |
 | Session entries of the extension's own types | replayed from the transcript | live |
@@ -291,7 +290,7 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_COMMAND_PICKUP_MS` | `1500` | Read-back budget of a steering command (`0`: no wait) |
 | `PIHER_NOTICE_BODY_BUDGET_BYTES` | `4096` | Report text one settlement delivery carries inline; over it the notice is a row with a pointer |
 | `PIHER_GIT_TIMEOUT_MS` | `10000` | git command timeout (worktree creation, status probes) |
-| `PIHER_JOBS_DIR` | system temp `piher-jobs` | Directory receiving one log file per background job |
+| `PIHER_TERMINALS_DIR` | system temp `piher-terminals` | Directory receiving one log file per background terminal |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
 | `PIHER_HMR` | – | Dev only: enable the cordis HMR boundary (needs `--expose-internals`) |
 | `PIHER_MAX_LEVEL` | unset | Deepest level a spawn may create (the root is level 1): `0` for no ceiling, `n ≥ 1` for that level, unset to derive it from the chain the caller's declaration names plus the level it starts from (none when an agent on it declares `delegate: {}`). Anything else refuses the spawn |

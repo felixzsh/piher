@@ -57,12 +57,12 @@ function noticeMessages(pi: FakePi): Array<{ content: string; details: Record<st
 test('run exits 3: one notice with exit code and last lines, read returns the slice, list shows the handle, status reports', withCleanup(async () => {
   const terminals: TerminalInfo[] = [];
   const watchCtl = controlledWatch(() => terminals);
-  let captured: RunOptions | null = null;
+  const captured: RunOptions[] = [];
   const { pi, root } = await mountTerminal({
     client: {
       placementLabels: async () => ({}),
       run: async (opts) => {
-        captured = opts;
+        captured.push(opts);
         const info = terminalInfo({
           id: 't9',
           name: opts.name ?? null,
@@ -92,9 +92,9 @@ test('run exits 3: one notice with exit code and last lines, read returns the sl
     assert.match(startedText, /fail@t9/);
     assert.equal((started.details as { handle?: string }).handle, 'fail@t9');
     const logPath = (started.details as { logPath: string }).logPath;
-    assert.ok(captured !== null);
-    assert.equal(captured!.labels![TERMINAL_LABEL_KEY] !== undefined, true, 'the terminal carries its ownership label');
-    assert.equal(captured!.labels![TERMINAL_META_LABEL] !== undefined, true, 'and the metadata a reload adopts');
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.labels![TERMINAL_LABEL_KEY] !== undefined, true, 'the terminal carries its ownership label');
+    assert.equal(captured[0]!.labels![TERMINAL_META_LABEL] !== undefined, true, 'and the metadata a reload adopts');
 
     await writeFile(logPath, 'one\ntwo\nerror line\n');
     terminals[0] = { ...terminals[0]!, state: 'finished', exitCode: 3 };
@@ -104,7 +104,7 @@ test('run exits 3: one notice with exit code and last lines, read returns the sl
     const notices = noticeMessages(pi);
     assert.equal(notices.length, 1, 'exactly one exit notice');
     assert.match(notices[0]!.content, /exited with code 3/);
-    assert.match(notices[0]!.content, /Last output:\ntwo\nerror line/);
+    assert.match(notices[0]!.content, /Last output:\none\ntwo\nerror line/);
     assert.match(notices[0]!.content, /Full output: /);
     assert.equal(notices[0]!.details.exitCode, 3);
 
@@ -121,7 +121,7 @@ test('run exits 3: one notice with exit code and last lines, read returns the sl
     const statusText = status.content.map((block) => block.text).join('\n');
     assert.match(statusText, /state: exited with code 3/);
     assert.match(statusText, /pane: t9/);
-    assert.match(statusText, /Last output:\ntwo\nerror line/);
+    assert.match(statusText, /Last output:\none\ntwo\nerror line/);
   } finally {
     await root.fiber.dispose();
   }

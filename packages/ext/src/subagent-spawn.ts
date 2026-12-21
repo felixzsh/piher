@@ -9,20 +9,18 @@ import { stat as statCb } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve as pathResolve } from 'node:path';
 import { promisify } from 'node:util';
-import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult, type TerminalInfo } from './core-client.ts';
+import { childEnvironment, isCoreErrorKind, type CoreClientLike, type CoreEnv, type SendResult } from './core-client.ts';
 import { delegationEnv, childChainOf, childDelegation, levelOf, parseDelegationContext, DELEGATION_ENV } from './delegation-core.ts';
 import { delegateEnv, levelCeilingEnv } from './index-runtime.ts';
 import { saveTaskPrompt } from './prompt-store.ts';
 import { bareSessionId } from './session-tail.ts';
 import {
   planChildPaneVisibility,
-  resolveAppPlacement,
-  spaceOfTerminal,
   type AppPlacement,
-  type AppSpace,
   type AppSpaces,
   type AppWorkspaces,
 } from './space-placement.ts';
+import { spaceOfCwd as resolveSpaceOfCwd, tabInSpace as resolveTabInSpace } from './space-placement-service.ts';
 import { mainWorktreeRoot } from './storage-layout.ts';
 import { checkoutAckLine, checkoutSpaceId, ensureCheckout, planWorktree, releaseCheckout, type CheckoutIo, type CheckoutSpace, type WorktreeRecord } from './worktree.ts';
 import { composeForAgent, spawnAgentEnv } from './manifest-compose.ts';
@@ -484,6 +482,16 @@ export interface Spawner {
 
 export function createSpawner(h: SpawnerHost): Spawner {
   const readyTimeoutMs = h.readinessTimeoutMs ?? runtimePolicy.readinessTimeoutMs;
+  const placementCtx = { client: h.client, appSpaces: h.appSpaces, appWorkspaces: h.appWorkspaces };
+
+  /** S10: the shared space rule, with this spawner's own worker-tab preference. */
+  async function spaceOfCwd(cwd: string): Promise<(AppPlacement & { ownSpaceId: string | null }) | null> {
+    return resolveSpaceOfCwd(placementCtx, cwd);
+  }
+
+  async function tabInSpace(spaceId: string): Promise<string> {
+    return resolveTabInSpace(placementCtx, spaceId, (terminal) => hresumeSessionFile(terminal.labels[HRESUME_LABEL]) !== null);
+  }
 
   async function approveFor(cwd: string, masterCwd: string): Promise<boolean> {
     if (isPathUnder(cwd, masterCwd)) return true;
@@ -750,69 +758,6 @@ export function createSpawner(h: SpawnerHost): Spawner {
       return recorded;
     } catch {
       return null;
-    }
-  }
-
-  /** S1/S2/S5: the space of a directory, as the app and the core agree on it — the app's spaces
-   *  joined to the core's terminal cwds, never a guess from a folder name. Every failure is the same
-   *  answer (no placement): a closed window, an unreachable core, a directory in no space.
-   */
-  async function spaceOfCwd(
-    cwd: string,
-  ): Promise<(AppPlacement & { ownSpaceId: string | null }) | null> {
-    if (!h.appSpaces) return null;
-    try {
-      const spaces = await h.appSpaces.list();
-      if (!spaces) return null;
-      const terminals = await h.client.listTerminals({ all: true });
-      const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, liveFolder(terminal)]));
-      const ownSpaceId = await callerSpace(spaces);
-      const workspaceSpaceIds = ownSpaceId && h.appWorkspaces
-        ? new Set((await h.appWorkspaces.spacesOf(ownSpaceId)) ?? [])
-        : null;
-      const placement = resolveAppPlacement({
-        cwd, spaces, terminalCwds, ownSpaceId, workspaceSpaceIds,
-      });
-      return placement ? { ...placement, ownSpaceId } : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** S2: the space this process speaks from — its own placement label when it has one, else the space
-   *  the app says holds this terminal. A person's own terminal carries no label, and a root launched
-   *  there still has a workspace whose spaces its leads belong in. */
-  async function callerSpace(spaces: readonly AppSpace[]): Promise<string | null> {
-    const labelled = (await h.client.placementLabels())['herdr.space'];
-    if (labelled) return labelled;
-    const self = h.client.selfId;
-    return self ? spaceOfTerminal(spaces, self) : null;
-  }
-
-  /** Where a terminal is NOW, not where it was launched: a terminal's `cwd` is the launch folder the
-   *  core keeps for it, and a person's shell walks away from it — a space they named by walking into
-   *  a repo has to be found where the shell is. `foreground.cwd` is that folder; a terminal with no
-   *  foreground (a program that exited, a finished pane) keeps its launch folder. */
-  function liveFolder(terminal: TerminalInfo): string {
-    return terminal.foreground?.cwd || terminal.cwd;
-  }
-
-  /** The tab a space already has, if a terminal there already carries one.
-   *
-   * A space spawn names only `herdr.space`: the app creates the space and a tab inside it, and writes
-   * the tab id back onto the terminal it adopted. Reading it from a sibling is what keeps the next
-   * spawn of that space — a checkout's, or a repository's (S3) — in the same tab; the first pane
-   * there finds nothing to read. A worker of ours wins over an unrelated terminal that happens to
-   * sit in the space, and any failure falls back to the caller's own behaviour.
-   */
-  async function tabInSpace(spaceId: string): Promise<string> {
-    try {
-      const terminals = await h.client.listTerminals({ all: true });
-      const inSpace = terminals.filter((t) => t.labels['herdr.space'] === spaceId && t.labels['herdr.tab']);
-      const ours = inSpace.find((t) => hresumeSessionFile(t.labels[HRESUME_LABEL]) !== null);
-      return (ours ?? inSpace[0])?.labels['herdr.tab'] ?? '';
-    } catch {
-      return '';
     }
   }
 
