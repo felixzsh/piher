@@ -4,7 +4,7 @@
  * reached best effort: a closed window, an unreachable core or a missing directory is no placement,
  * never a failed run.
  */
-import type { CoreClientLike, TerminalInfo } from './core-client.ts';
+import type { TerminalInfo } from './core-client.ts';
 import { withoutPlacement } from './subagent-core.ts';
 import {
   resolveAppPlacement,
@@ -15,8 +15,14 @@ import {
   type AppWorkspaces,
 } from './space-placement.ts';
 
+export interface PlacementObservation {
+  readonly selfId?: string;
+  listTerminals(opts?: { all?: boolean }): Promise<TerminalInfo[]>;
+  placementLabels(): Promise<Record<string, string>>;
+}
+
 export interface PlacementContext {
-  client: Pick<CoreClientLike, 'listTerminals' | 'placementLabels' | 'selfId'>;
+  observation: PlacementObservation;
   appSpaces?: AppSpaces;
   appWorkspaces?: AppWorkspaces;
 }
@@ -29,9 +35,9 @@ export function liveFolder(terminal: TerminalInfo): string {
 /** S2: the space this process speaks from — its own placement label when it has one, else the space
  *  the app says holds this terminal. A person's own terminal carries no label, so the app answers. */
 export async function callerSpaceId(ctx: PlacementContext, spaces: readonly AppSpace[]): Promise<string | null> {
-  const labelled = (await ctx.client.placementLabels())['herdr.space'];
+  const labelled = (await ctx.observation.placementLabels())['herdr.space'];
   if (labelled) return labelled;
-  const self = ctx.client.selfId;
+  const self = ctx.observation.selfId;
   return self ? spaceOfTerminal(spaces, self) : null;
 }
 
@@ -42,7 +48,7 @@ export async function tabInSpace(
   prefer?: (terminal: TerminalInfo) => boolean,
 ): Promise<string> {
   try {
-    const terminals = await ctx.client.listTerminals({ all: true });
+    const terminals = await ctx.observation.listTerminals({ all: true });
     const inSpace = terminals.filter((terminal) => terminal.labels['herdr.space'] === spaceId && terminal.labels['herdr.tab']);
     const preferred = prefer ? inSpace.find(prefer) : undefined;
     return (preferred ?? inSpace[0])?.labels['herdr.tab'] ?? '';
@@ -60,7 +66,7 @@ export async function spaceOfCwd(
   try {
     const spaces = await ctx.appSpaces.list();
     if (!spaces) return null;
-    const terminals = await ctx.client.listTerminals({ all: true });
+    const terminals = await ctx.observation.listTerminals({ all: true });
     const terminalCwds = new Map(terminals.map((terminal) => [terminal.id, liveFolder(terminal)]));
     const ownSpaceId = await callerSpaceId(ctx, spaces);
     const workspaceSpaceIds = ownSpaceId && ctx.appWorkspaces
@@ -85,7 +91,7 @@ export async function placementLabelsForCwd(
 ): Promise<Record<string, string>> {
   let base: Record<string, string> = {};
   try {
-    base = await ctx.client.placementLabels();
+    base = await ctx.observation.placementLabels();
   } catch {
     base = {};
   }

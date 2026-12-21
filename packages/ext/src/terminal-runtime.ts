@@ -194,6 +194,8 @@ export interface TerminalControlPort {
   read(id: string, opts?: { lines?: number }): Promise<ReadBuffer>;
   watchChildren(): WorkerWatch;
   placementLabels(): Promise<Record<string, string>>;
+  readonly selfId?: string;
+  setLabels(labels: Record<string, string | null>): Promise<void>;
 }
 
 export interface TerminalService {
@@ -248,6 +250,8 @@ export function terminalControlFromClient(client: CoreClientLike): TerminalContr
     read: (id, opts) => client.read(id, opts),
     watchChildren: () => client.watchChildren(),
     placementLabels: () => client.placementLabels(),
+    ...(client.selfId !== undefined ? { selfId: client.selfId } : {}),
+    setLabels: async (labels) => { await client.setLabels(labels); },
   };
 }
 
@@ -260,7 +264,15 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   let sequence = 0;
   const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
   const logDir = d.logDir ?? optionValue('PIHER_TERMINALS_DIR') ?? join(tmpdir(), 'piher-terminals');
-  const placementCtx = { client, appSpaces: d.appSpaces, appWorkspaces: d.appWorkspaces };
+  const placementCtx = {
+    observation: {
+      ...(client.selfId !== undefined ? { selfId: client.selfId } : {}),
+      listTerminals: (opts?: { all?: boolean }) => client.listTerminals(opts),
+      placementLabels: () => client.placementLabels(),
+    },
+    appSpaces: d.appSpaces,
+    appWorkspaces: d.appWorkspaces,
+  };
   const sessionId = (): string => d.getSessionId?.() ?? '';
 
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -990,6 +1002,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     read: (id, opts) => client.read(id, opts),
     watchChildren: () => client.watchChildren(),
     placementLabels: () => client.placementLabels(),
+    ...(client.selfId !== undefined ? { selfId: client.selfId } : {}),
+    setLabels: async (labels) => { await client.setLabels(labels); },
   };
 
   return {

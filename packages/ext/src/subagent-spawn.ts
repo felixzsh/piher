@@ -486,7 +486,7 @@ export interface Spawner {
 export function createSpawner(h: SpawnerHost): Spawner {
   const readyTimeoutMs = h.readinessTimeoutMs ?? runtimePolicy.readinessTimeoutMs;
   const control = h.terminal ?? terminalControlFromClient(h.client);
-  const placementCtx = { client: h.client, appSpaces: h.appSpaces, appWorkspaces: h.appWorkspaces };
+  const placementCtx = { observation: control, appSpaces: h.appSpaces, appWorkspaces: h.appWorkspaces };
 
   /** S10: the shared space rule, with this spawner's own worker-tab preference. */
   async function spaceOfCwd(cwd: string): Promise<(AppPlacement & { ownSpaceId: string | null }) | null> {

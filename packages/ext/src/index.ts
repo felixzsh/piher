@@ -41,6 +41,7 @@ import { widgetLines } from './tree-view.ts';
 import { createNoticeService } from './notice-service.ts';
 import { createCompactionGate } from './compaction-gate.ts';
 import { installWriteLocks } from './index-locks.ts';
+import { terminalControlFromClient } from './terminal-runtime.ts';
 import { installConfigCommand } from './config-command.ts';
 import { composeMasterRuntime, createAgentRuntime } from './index-agents.ts';
 
@@ -142,7 +143,8 @@ export default async function (pi: ExtensionAPI) {
     });
   }
 
-  if (env) installWriteLocks(pi, { client, env, hard: process.env[WRITE_LOCK_ENV] === '1' });
+  const terminalObservation = terminalControlFromClient(client);
+  if (env) installWriteLocks(pi, { client, env, hard: process.env[WRITE_LOCK_ENV] === '1', terminal: terminalObservation });
 
   /** pi's sendUserMessage is fire-and-forget (void); callers of this wrapper get a promise that says
    *  whether pi actually took the message. A host without the method, or a throw from it, delivered
@@ -218,7 +220,7 @@ export default async function (pi: ExtensionAPI) {
     let turn: number | null = null;
     if (env?.terminalId) {
       try {
-        turn = (await client.getTerminal(env.terminalId))?.turn ?? null;
+        turn = (await terminalObservation.getTerminal(env.terminalId))?.turn ?? null;
       } catch {
         turn = null;
       }

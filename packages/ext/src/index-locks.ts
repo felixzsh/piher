@@ -10,6 +10,7 @@ import {
   type LockAgentView,
 } from './lock-core.ts';
 import type { CoreClientLike, CoreEnv } from './core-client.ts';
+import { terminalControlFromClient, type TerminalControlPort } from './terminal-runtime.ts';
 
 export interface WriteLocksHandle {
   getHeldLocks: () => readonly string[];
@@ -21,9 +22,12 @@ export function installWriteLocks(
     client: CoreClientLike;
     env: CoreEnv | null;
     hard: boolean;
+    /** The terminal observation/control port (S2); absent wraps the client in one. */
+    terminal?: TerminalControlPort;
   },
 ): WriteLocksHandle {
   const { client, env, hard } = opts;
+  const control = opts.terminal ?? terminalControlFromClient(client);
   const heldLocks = new Set<string>();
   const lockWarnByToolCall = new Map<string, string>();
 
@@ -33,7 +37,7 @@ export function installWriteLocks(
 
   async function acquireLocks(paths: readonly string[]): Promise<void> {
     for (const p of paths) heldLocks.add(p);
-    await client.setLabels(acquireTokensFor(paths, env?.terminalId ?? ''));
+    await control.setLabels(acquireTokensFor(paths, env?.terminalId ?? ''));
   }
 
   pi.on('tool_call', async (event: { toolName?: string; toolCallId?: string; input?: unknown }, ctx: { cwd?: string }) => {
@@ -42,7 +46,7 @@ export function installWriteLocks(
     let agents: LockAgentView[];
     let ownForegroundCwd: string | null = null;
     try {
-      const live = await client.listTerminals();
+      const live = await control.listTerminals();
       agents = live.map((t) => ({ paneId: t.id, tokens: t.labels }));
       const me = live.find((t) => t.id === env.terminalId);
       if (me?.foreground?.cwd) {
@@ -84,7 +88,7 @@ export function installWriteLocks(
     if (heldLocks.size === 0) return;
     const paths = [...heldLocks];
     heldLocks.clear();
-    await client.setLabels(releaseTokensFor(paths));
+    await control.setLabels(releaseTokensFor(paths));
   });
 
   pi.registerCommand('piher-locks', {
@@ -97,7 +101,7 @@ export function installWriteLocks(
       lines.push('all live locks:');
       let any = false;
       try {
-        for (const t of await client.listTerminals()) {
+        for (const t of await control.listTerminals()) {
           for (const [k, v] of Object.entries(t.labels)) {
             if (!isLockTokenKey(k) || typeof v !== 'string' || !v) continue;
             const parsed = parseLockTokenValue(v);
