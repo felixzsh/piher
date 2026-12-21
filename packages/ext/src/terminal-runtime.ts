@@ -35,6 +35,7 @@ import {
   defaultTerminalName,
   encodeTerminalMeta,
   keysForText,
+  isWorkerTerminal,
   machineFromAddress,
   planAdoption,
   planForeignTerminals,
@@ -69,7 +70,13 @@ export interface TerminalRuntimeDeps {
   onCheckIn?: (record: TerminalRecord, tail: string, logBytes: number | null) => void | Promise<void>;
   onBlocked?: (
     record: TerminalRecord,
-    status: { kind: string | null; msg: string | null; app: string | null },
+    status: {
+      kind: string | null;
+      msg: string | null;
+      app: string | null;
+      /** False on the first observation after mount/adoption; true after a state change. */
+      afterTransition: boolean;
+    },
   ) => void | Promise<void>;
 }
 
@@ -230,7 +237,12 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     if (previous?.status === 'blocked'
       && previous.kind === current.kind && previous.msg === current.msg && previous.app === current.app) return;
     try {
-      await d.onBlocked?.(record, { kind: current.kind, msg: current.msg, app: current.app });
+      await d.onBlocked?.(record, {
+        kind: current.kind,
+        msg: current.msg,
+        app: current.app,
+        afterTransition: previous !== undefined,
+      });
     } catch (err) {
       swallow('terminal.blocked-notice', err);
     }
@@ -272,6 +284,14 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     return chooseTail(logText, paneText, maxLines);
   }
 
+  async function clearTerminalLabels(id: string): Promise<void> {
+    try {
+      await client.setLabels({ [TERMINAL_LABEL_KEY]: null, [TERMINAL_META_LABEL]: null }, id);
+    } catch (err) {
+      swallow('terminal.clear-labels', err);
+    }
+  }
+
   /** Settle one terminal exactly once: the notice carries the exit code, last lines and log path. */
   async function settleTerminal(
     record: TerminalRecord,
@@ -299,11 +319,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     }
     record.delivered = true;
     // The labels are the memory a later mount adopts from: a delivered terminal must not come back.
-    try {
-      await client.setLabels({ [TERMINAL_LABEL_KEY]: null, [TERMINAL_META_LABEL]: null }, record.id);
-    } catch (err) {
-      swallow('terminal.clear-labels', err);
-    }
+    await clearTerminalLabels(record.id);
   }
 
   /** Watch one child from the children watch: events drive observation; probe only a cold or missed
@@ -573,14 +589,16 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     if (record.status === 'running') {
       await client.kill(record.id);
     }
+    record.status = 'stopped';
+    record.endedAt = record.endedAt ?? Date.now();
+    record.delivered = true;
+    // Clear ownership before removal: a failed or interrupted remove must leave no marker to adopt.
+    await clearTerminalLabels(record.id);
     try {
       await client.remove(record.id);
     } catch (err) {
       if (!isCoreErrorKind(err, 'not_found')) throw err;
     }
-    record.status = 'stopped';
-    record.endedAt = record.endedAt ?? Date.now();
-    record.delivered = true;
     records.delete(record.id);
   }
 
@@ -743,7 +761,24 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       }
       return client.waitTerminal({ terminal: record.id, timeoutMs: opts.timeoutMs });
     },
-    waitChildren: (children, timeoutMs) => client.waitTerminal({ children, timeoutMs }),
+    async waitChildren(children, timeoutMs): Promise<WaitOutcome> {
+      const outcome = await client.waitTerminal({ children, timeoutMs });
+      if (outcome.children.length === 0) return outcome;
+      let terminals;
+      try {
+        terminals = await client.listTerminals({ all: true });
+      } catch (err) {
+        swallow('terminal.wait-children-workers', err);
+        return outcome;
+      }
+      const workers = new Set(terminals
+        .filter((terminal) => isWorkerTerminal(terminal.labels))
+        .map((terminal) => terminal.id));
+      if (workers.size === 0) return outcome;
+      const kept = outcome.children.filter((child) =>
+        child.terminal === null || !workers.has(child.terminal));
+      return kept.length === outcome.children.length ? outcome : { ...outcome, children: kept };
+    },
     async interrupt(record): Promise<InterruptOutcome> {
       const outcome = await client.interrupt(record.id);
       if (outcome === 'exited') await refresh(record);
@@ -767,6 +802,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       record.delivered = true;
       lastStatuses.delete(record.id);
       stopWatchers(record.id);
+      await clearTerminalLabels(record.id);
       try {
         await client.remove(record.id);
       } catch (err) {

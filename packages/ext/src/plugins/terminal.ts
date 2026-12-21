@@ -166,7 +166,6 @@ export default function terminalPlugin(ctx: Context): void {
   let flushing = false;
   const pending: TerminalNoticeFact[] = [];
   const pendingSeqs = new Set<number>();
-  const blockedCounts = new Map<string, number>();
 
   function sendFact(fact: TerminalNoticeFact, mode: NoticeMode): boolean {
     try {
@@ -253,7 +252,6 @@ export default function terminalPlugin(ctx: Context): void {
       .filter((fact) => fact.terminalId === terminalId && !ledger.isDelivered(fact.seq))
       .map((fact) => fact.seq);
     for (const seq of doomed) ledger.cancel(seq);
-    blockedCounts.delete(terminalId);
   }
 
   const service = createTerminalService({
@@ -265,8 +263,9 @@ export default function terminalPlugin(ctx: Context): void {
     ...(d.getSessionId !== undefined ? { getSessionId: d.getSessionId } : {}),
     ...(d.getCwd !== undefined ? { getCwd: d.getCwd } : {}),
     onExit: (record, tail) => {
-      const wake = record.blocking || record.status === 'failed'
-        || (record.status === 'finished' && record.exitCode !== null && record.exitCode !== 0);
+      const failed = record.status === 'failed'
+        || (record.status === 'finished' && (record.exitCode === null || record.exitCode !== 0));
+      const wake = record.blocking || failed;
       publishNotice({
         kind: 'exit',
         terminalId: record.id,
@@ -287,12 +286,31 @@ export default function terminalPlugin(ctx: Context): void {
       });
     },
     onBlocked: (record, status) => {
-      const episode = (blockedCounts.get(record.id) ?? 0) + 1;
-      blockedCounts.set(record.id, episode);
+      const base = `blocked:${record.id}:${record.startedAt}:`;
+      const signature = `${status.kind ?? ''}:${status.msg ?? ''}:${status.app ?? ''}`;
+      const facts = ledger.events().filter((fact) => fact.kind === 'blocked'
+        && fact.terminalId === record.id && fact.key.startsWith(base));
+      const latest = facts[facts.length - 1];
+      if (!status.afterTransition && latest !== undefined) {
+        const rest = latest.key.slice(base.length);
+        const sep = rest.indexOf(':');
+        const latestSignature = sep >= 0 ? rest.slice(sep + 1) : rest;
+        if (latestSignature === signature) {
+          // The same live report observed again after a reload: reuse its durable fact, not a new one.
+          queueFact(latest);
+          return;
+        }
+      }
+      let episode = facts.length + 1;
+      let key = `${base}${episode}:${signature}`;
+      while (ledger.events().some((fact) => fact.key === key)) {
+        episode += 1;
+        key = `${base}${episode}:${signature}`;
+      }
       publishNotice({
         kind: 'blocked',
         terminalId: record.id,
-        key: `blocked:${record.id}:${record.startedAt}:${status.kind ?? ''}:${status.msg ?? ''}:${status.app ?? ''}:${episode}`,
+        key,
         content: formatTerminalBlocked(record, status),
         details: { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
         wake: true,
@@ -1008,7 +1026,10 @@ export default function terminalPlugin(ctx: Context): void {
     paused = false;
     if (!agentActive) await flushPending('followUp');
   });
-  scoped.on('session_compact_failed', async () => { paused = false; });
+  scoped.on('session_compact_failed', async () => {
+    paused = false;
+    await flushPending('followUp');
+  });
   scoped.on('session_shutdown', async () => { dispose(); });
   ctx.effect(() => dispose, 'terminal-watchers');
 }
