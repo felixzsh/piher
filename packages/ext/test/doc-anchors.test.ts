@@ -103,3 +103,24 @@ test('docs: every relative link resolves', () => {
   }
   assert.deepEqual(broken, [], `docs link to missing files:\n${broken.join('\n')}`);
 });
+
+test('the two-tool surface: shipped docs, skill and package never name bg_job as a tool', () => {
+  const files = [
+    'README.md',
+    'packages/ext/README.md',
+    'docs/configuration.md',
+    'docs/INSTALL.md',
+    'packages/ext/skills/piher-tools/SKILL.md',
+    'packages/ext/package.json',
+  ];
+  const named = files.filter((file) => /bg_job|bg-job/i.test(read(file)));
+  assert.deepEqual(named, [], `shipped text names bg_job as a tool:\n${named.join('\n')}`);
+});
+
+test('decisions.md marks D99 and S10 superseded and records the terminal-layer rules', () => {
+  const doc = read('docs/decisions.md');
+  const lineFor = (id: string): string => doc.split('\n').find((line) => line.startsWith(`| ${id} |`)) ?? '';
+  assert.match(lineFor('D99'), /superseded/i, 'D99 is marked superseded');
+  assert.match(lineFor('S10'), /superseded/i, 'S10 is marked superseded');
+  for (const id of ['T1', 'T4', 'T5', 'T6']) assert.ok(lineFor(id) !== '', `decisions.md records ${id}`);
+});

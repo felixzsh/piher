@@ -24,6 +24,14 @@ test('the templates directory is where core looks for templates', () => {
   assert.equal(hcTemplatesDir('/home/x'), join('/home/x', '.config', 'herdr-core', 'templates'));
 });
 
+test('a manifest naming terminal launches it in its template command', () => {
+  const plan = planHcTemplate(manifest({
+    manifest: { tools: ['read', 'bash', 'terminal', 'subagent'], rules: { subagent: 'deny' }, unknownTools: 'deny' },
+  }));
+  assert.ok(plan);
+  assert.match(plan.command, /--tools read,bash,terminal,subagent$/);
+});
+
 test('the command carries the model, the thinking level and the tool set', () => {
   assert.equal(templateCommand(manifest()), 'pi --model acme/fast-model --thinking high --tools read,bash,ffgrep');
   // A wildcard is not a tool name: the manifest covers unknown tools through `unknownTools`.

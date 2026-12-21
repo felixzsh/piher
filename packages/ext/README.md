@@ -25,8 +25,8 @@ loads and both tools answer with that install command instead of running anythin
 |---|---|
 | Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `send`, `keys`, `read`, `wait`, `interrupt`, `exec`, `file`, `put`, `status`, `list`, `kill`, `rm`, `help`) |
 | Commands | `/piher-config`, `/piher-locks` |
-| Skill | `piher-tools` — when to delegate, what a prompt must contain, the answer-or-`BLOCKED:` report contract |
-| Session entries | `piher.delegation`, `piher.settlement`, `piher.terminal-exit`, `piher.config-guide` |
+| Skill | `piher-tools` — judgement for both tools: delegation, the answer-or-`BLOCKED:` report contract, and the terminal recipes (background, readiness, bounded reads, interrupt/cleanup, machines) |
+| Session entries | `piher.delegation`, `piher.settlement`, `piher.terminal-exit`, `piher.config-guide` — settlement and terminal notices share one session ledger, buffer, wake policy and body budget |
 | Terminal labels | `piher.lock.<hash>`, `piher.terminal` / `piher.terminal.meta` (piher's own; the metadata names the owner session for reload adoption); `hresume` is the worker's, written by its Herdr extension |
 
 ## Package contents

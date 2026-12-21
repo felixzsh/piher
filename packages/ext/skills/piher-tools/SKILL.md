@@ -5,9 +5,11 @@ description: >-
   output, list, interrupt, suspend, retire, resume, help), what a good prompt
   contains, how to read
   the settlement notice that carries a worker's result, the answer-or-BLOCKED report
-  contract, and when a terminal (run, send, keys, read, wait, interrupt, status, list, kill,
-  help) beats bash for background or interactive work. It also says when a person attaches
-  with `hc` and when `bash` beats either tool.
+  contract, and when a terminal (run, send, keys, read, wait, interrupt, exec, file, put,
+  status, list, kill, rm, help) beats bash for background, interactive or machine work. It
+  carries the hc-shells recipes: background jobs, readiness by wait on output, bounded reads,
+  interrupt then clean up, and machines. It also says when a person attaches with `hc` and
+  when `bash` beats either tool.
   Load when delegating, following up on, interrupting, suspending, retiring or resuming a worker, when a
   command will outlive the turn, or when a program has to be talked to line by line.
 license: MIT
@@ -17,8 +19,8 @@ license: MIT
 
 piher registers exactly two tools, `subagent` and `terminal`. Their schemas carry every
 parameter and `action: "help"` carries the reference; this file carries what a schema
-cannot: when to reach for them, and what a call must contain to be worth making. Everything
-else a terminal can do belongs to `hc` itself, not to a piher tool.
+cannot: when to reach for them, and what a call must contain to be worth making. `hc` stays
+for a person attaching to a pane and for managing core or machines, not as an extra agent path.
 
 A subagent is a real pi session in its own terminal pane, with its own context — it does
 **not** see your conversation — and a human can attach to that pane and talk to it at any
@@ -207,7 +209,8 @@ drives a live interactive program: a server, a REPL, a TUI dialog.
 
 `run` starts a shell line (`command`, under `bash -o pipefail`) or an exact program (`argv`, no
 shell parsing) as its own core terminal and returns the `<name>@<id>` handle and a log path at once.
-`name` labels it, `cwd` sets its directory (default the session cwd), `env` overrides environment
+`name` labels it, `cwd` sets its directory (default the session cwd locally, the machine's home
+on a remote run), `env` overrides environment
 variables and `labels` adds metadata; placement follows `cwd` by the shared space rule, so a cwd in
 no space opens no pane and still runs. When it exits you get **one** notice: outcome, exit code,
 elapsed time, the last lines, and how to read more from the log.

@@ -24,6 +24,10 @@ its own rules.
 
 ## Architecture
 
+- **One terminal service and one notice service**: the terminal service owns creating, observing,
+  controlling and reclaiming every terminal, and both tools are thin surfaces over it; the notice
+  service owns the session ledger, the buffer, the wake policy and the body budget for every
+  settlement and terminal notice alike. No other module launches or drives a core terminal.
 - **One transport, and it is the core's own**: piher dials the `HC_TERMINAL_SOCKET` it inherits —
   core's JSON-RPC 2.0 endpoint — and `HC_TERMINAL_ID` is its own address. Both are injected by core
   and read-only for piher. One connection per request, plus one long-lived `events.subscribe` per
@@ -134,8 +138,9 @@ time, check-in budget and owner session in labels (`piher.terminal`, `piher.term
 next mount asks core what is still running, re-arms the watch and reports a terminal that exited
 while nobody was listening. Another session's terminal is never adopted, notified or acted on; `list
 all` shows its live ones marked `[otra sesión]`, and a subagent worker terminal is never listed by
-`terminal`. The session's append-only terminal notice ledger records delivery only after pi accepted
-the notice, so an unread notice is delivered once after a reload, compaction or crash. The notice is
+`terminal`. The session's append-only notice ledger records delivery only after pi accepted the
+notice — settlement and terminal facts share that ledger, buffer, wake policy and budget — so an
+unread notice is delivered once after a reload, compaction or crash. The notice is
 the only thing the model receives: outcome, exit code, elapsed time, the last lines and how to read
 more. `blocking` (default true) controls whether an exit notice wakes an idle session; `blocking:
 false` stores it silently for the next turn, while a blocked program or a failed run still wakes.
@@ -220,24 +225,27 @@ One spawned worker is one task, and a task is three things: one record per task 
 agent dir at `<agentDir>/piher/repos/<repo>/tasks/<taskId>.json`, keyed by the repository's
 **main** checkout — a worker in a linked worktree records into the repository, never into the
 worktree, and the repository itself never gains a `.piher/` directory from delegation — this
-session's settlement ledger beside it, and this session's view. Liveness is observed, never
+session's notice ledger beside it (one append-only file holding both settlement and terminal
+notice facts), and this session's view. Liveness is observed, never
 stored: `list` shows `running`, `idle`, `no report` or `no pane` from live probes, not from a
 saved status. `retire` is final for every session, so further work always starts a new
 subagent. Outside a git repository each directory keeps its own keyed directory under the
 agent dir, so delegation stays durable there too. (`PIHER_TASKS_DIR` overrides the directory.)
 
-The ledger (`settlement-<sessionId>.jsonl`) is append-only, one line per fact, and its cursor is
-written **only after pi accepted the message**: a crash, a `/reload` or a compaction re-delivers
-what was never read instead of losing it, and every fact carries its (`taskId`, `turn`) so a repeat
-is recognisable rather than silent. A report outlives its pane, its record and a core restart, and
-`output` reads one on request.
+The session notice ledger (`settlement-<sessionId>.jsonl`, kept for the existing task-document
+layout) is append-only, one line per fact, and its cursor is written **only after pi accepted the
+message**: a crash, a `/reload` or a compaction re-delivers what was never read instead of losing
+it. Every fact carries its source and dedupe key — a settlement by (`taskId`, `at`), a terminal
+notice by its notice key — so a repeat is recognisable rather than silent. A report outlives its
+pane, its record and a core restart, and `output` reads one on request.
 
 On the parent side, a finished worker's result arrives as a notice that names the worker and marks
-its text as that worker's output; while the parent is busy, notices are buffered and the batch shows
-the first few plus a tail that says how many were withheld. Report text is budgeted per delivery —
-4 KiB inline — and past that budget a body is **owed, not lost**: the row always arrives, and the
-body follows in the next delivery, in arrival order, until the debt is paid; a body bigger than
-one delivery travels whole and alone instead. There is no session-lifetime ceiling. A compaction pauses the
+its text as that worker's output; while the parent is busy, notices are buffered and a batch holding
+settlements and terminal notices prints one row per notice. Report and terminal-tail text is
+budgeted per delivery — 4 KiB inline — and identity, including the log path, is never budgeted;
+past that budget a body is **owed, not lost**: the row always arrives, and the body follows in the
+next delivery, in arrival order, until the debt is paid; a body bigger than one delivery travels
+whole and alone instead. There is no session-lifetime ceiling. A compaction pauses the
 buffer, so a settlement that lands mid-cut is delivered after it, with a roster of running,
 settled-unread and failed tasks riding the same message.
 
@@ -305,7 +313,7 @@ noted. `PIHER_*` is the only namespace.
 | `PIHER_SUBAGENT_TIMEOUT_MS` | `300000` | Silence budget: how long a worker may say nothing before the master is told it never reported |
 | `PIHER_READY_TIMEOUT_MS` | `90000` | How long a spawned pane gets to report ready and take its first message (a dead pane fails fast) |
 | `PIHER_COMMAND_PICKUP_MS` | `1500` | Read-back budget of a steering command (`0`: no wait) |
-| `PIHER_NOTICE_BODY_BUDGET_BYTES` | `4096` | Report text one settlement delivery carries inline; over it the notice is a row with a pointer |
+| `PIHER_NOTICE_BODY_BUDGET_BYTES` | `4096` | Report or terminal-tail text one notice delivery carries inline; over it the row goes out and the body is owed to the next delivery |
 | `PIHER_GIT_TIMEOUT_MS` | `10000` | git command timeout (worktree creation, status probes) |
 | `PIHER_TERMINALS_DIR` | system temp `piher-terminals` | Directory receiving one log file per background terminal |
 | `PIHER_WRITE_LOCK` | – | `1` makes a conflicting `write`/`edit` block instead of warn |
@@ -345,6 +353,8 @@ extension that owns `subagent` (for example `@tintinweb/pi-subagents`, `@minhduy
   pane lives until its master closes or suspends it (a one-shot reclaims itself at settlement);
   there is no automatic sweep killing live workers.
 - **Zero app-side mod**: piher writes terminals and labels through core; the app decides how they look.
+- **One owner per terminal**: every launch, observation and control call goes through the terminal
+  service; `terminal` and `subagent` never talk to core's terminal methods directly.
 - **PTY input belongs to humans**: machine-to-machine messages travel as core documents; core's
   parent notes are off for worker terminals.
 - **Best-effort metadata**: a label or notice failure is swallowed and never blocks the session.

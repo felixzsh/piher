@@ -55,6 +55,7 @@ of the three.
 | Make an agent clean itself up | `agents` | `lifecycle: "one-shot"` | at that worker's settlement |
 | Keep an agent out of the model-facing list | `agents` | `modelInvocable: false` (still launchable by name) | immediately |
 | Change a timeout or window | `env` | Export the `PIHER_*` variable | new pi processes |
+| Change the notice body budget (reports and terminal tails) | `env` | `PIHER_NOTICE_BODY_BUDGET_BYTES` (default `4096`) | new pi processes |
 | Choose where terminal logs are written | `env` | `PIHER_TERMINALS_DIR` (default: system temp `piher-terminals`) | new pi processes |
 | Make a write conflict block instead of warn | `env` | `PIHER_WRITE_LOCK=1` | new pi processes |
 | Change pi's own compaction | — | pi's `/settings`; piher neither reads nor proxies it | new session |
