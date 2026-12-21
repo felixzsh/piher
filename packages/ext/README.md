@@ -23,11 +23,11 @@ loads and both tools answer with that install command instead of running anythin
 
 | Surface | Names |
 |---|---|
-| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `send`, `keys`, `read`, `wait`, `interrupt`, `exec`, `file`, `put`, `status`, `list`, `kill`, `help`) |
+| Tools | `subagent` (`spawn`, `send`, `retry`, `output`, `reports`, `inbox`, `list`, `interrupt`, `resume`, `suspend`, `retire`, `help`), `terminal` (`run`, `send`, `keys`, `read`, `wait`, `interrupt`, `exec`, `file`, `put`, `status`, `list`, `kill`, `rm`, `help`) |
 | Commands | `/piher-config`, `/piher-locks` |
 | Skill | `piher-tools` — when to delegate, what a prompt must contain, the answer-or-`BLOCKED:` report contract |
 | Session entries | `piher.delegation`, `piher.settlement`, `piher.terminal-exit`, `piher.config-guide` |
-| Terminal labels | `piher.lock.<hash>`, `piher.terminal` / `piher.terminal.meta` (piher's own); `hresume` is the worker's, written by its Herdr extension |
+| Terminal labels | `piher.lock.<hash>`, `piher.terminal` / `piher.terminal.meta` (piher's own; the metadata names the owner session for reload adoption); `hresume` is the worker's, written by its Herdr extension |
 
 ## Package contents
 

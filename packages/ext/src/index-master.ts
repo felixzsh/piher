@@ -64,7 +64,7 @@ export async function mountMasterPlugins(m: MasterPluginMount): Promise<void> {
 
   const surface = new PiSurface(m.pi as unknown as object, cordisApp.ledger);
   cordisProvide(sessionRoot, 'piher.surface', surface);
-  cordisProvide(sessionRoot, 'piher.terminal-deps', { client: m.client, env: m.env });
+  cordisProvide(sessionRoot, 'piher.terminal-deps', { client: m.client, env: m.env, getSessionId: m.getSessionId });
 
   await loadEntry(sessionRoot, useLoader, './plugins/terminal.ts', terminalPlugin);
 

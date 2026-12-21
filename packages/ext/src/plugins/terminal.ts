@@ -21,11 +21,18 @@ import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
 import { HerdrApp } from '../worktree-io.ts';
 import { createTerminalService } from '../terminal-runtime.ts';
 import {
+  openTerminalNoticeLedger,
+  terminalNoticeLedgerPath,
+  type TerminalNoticeFact,
+  type TerminalNoticeKind,
+} from '../terminal-ledger.ts';
+import {
   DEFAULT_TIMEOUT_S,
   DEFAULT_WAIT_S,
   MAX_LOG_LINES,
   TERMINAL_NOTICE_CUSTOM_TYPE,
   clampTimeoutS,
+  formatForeignTerminalListLine,
   formatTerminalBlocked,
   formatTerminalCheckIn,
   formatTerminalListLine,
@@ -51,49 +58,46 @@ export interface TerminalDeps {
   appWorkspaces?: AppWorkspaces;
   policy?: TerminalPolicy;
   logDir?: string;
+  /** The session that owns and adopts terminals; absent means parent lineage only. */
+  getSessionId?: () => string;
+  /** Checkout the session's notice ledger lives under; default the process cwd. */
+  getCwd?: () => string;
 }
 
 type ToolParams = Record<string, unknown> | undefined;
 
-const TERMINAL_ACTIONS = ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'exec', 'file', 'put', 'status', 'list', 'kill', 'help'] as const;
+const TERMINAL_ACTIONS = ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'exec', 'file', 'put', 'status', 'list', 'kill', 'rm', 'help'] as const;
 type TerminalAction = (typeof TERMINAL_ACTIONS)[number];
 
 /** Sent with every request; the manual behind `help` carries the detail. */
 const TERMINAL_DESCRIPTION = [
   'Terminal in herdr-core: background programs, interactive control, and machine hands.',
-  'Actions (default run): run | send | keys | read | wait | interrupt | exec | file | put | status | list | kill | help.',
+  'Actions (default run): run | send | keys | read | wait | interrupt | exec | file | put | status | list | kill | rm | help.',
   'run: `command` (bash -o pipefail) or `argv`, with `name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`; returns `<name>@<id>` and log path.',
   'send pastes `text` (`enter`, `if`, `force`); keys presses raw `keys`; read a bounded log (`mode` head|tail) or screen; wait `until` exit|idle|output (`output`, `children`); interrupt the stop key.',
   'exec on a `machine` returns stdout and code with no terminal; file reads/writes/edits via `op`; put sends a local `path` to a terminal on a machine. Local exec/file/put are refused.',
-  'The exit notice carries code, elapsed, last lines and log path; a blocked program wakes you. Never poll or sleep.',
-  'status: state, code, pane and log; list: this session\'s terminals; kill: process tree, no notice; help: the manual.',
+  'The exit notice carries code, elapsed, last lines and log path; blocking:false stores it silently, while blocked or failed runs wake. Never poll or sleep.',
+  'status: state, code, pane, log; list: own terminals (all adds other sessions\' live ones, marked, read-only); kill/rm: end/remove, no notice; help: manual.',
 ].join(' ');
 
 /** Returned by `action: "help"`: the reference text kept out of the per-request description. */
 const TERMINAL_MANUAL = [
-  'terminal manual — `help` returns this: what a call needs beyond the description.',
+  'terminal manual — `help` returns this.',
   '',
-  'run — start a program (`argv`, no shell) or shell line (`command`, under bash -o pipefail) as its own core terminal; `name`, `cwd` (default session cwd), `machine` (runs there, address `machine/t7`; see `hc machine ls`, local default), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true: exit notice wakes an idle session). Placement follows cwd; a cwd in no space opens no pane and still runs.',
+  'run — program (`argv`, no shell) or shell line (`command`, bash -o pipefail); `name`, `cwd`, `machine` (`machine/t7`; `hc machine ls`), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true wakes; false stores silently, blocked/failed still wake). Placement follows cwd; no space opens no pane and still runs.',
   '',
-  'send — `terminal` plus `text` (not empty); pastes and presses Enter (`enter`, default true; false types raw keys without submitting and cannot be combined with `if`). Optional `if` idle|working gates typing on the program status. `force: true` types even when the program is blocked, to answer its prompt. Reports whether a turn began (`started`), never claiming a bare paste was delivered.',
+  'send — `terminal` + non-empty `text`; pastes/Enter (`enter`; false types raw keys and rejects with `if`). `if` idle|working gates; `force: true` answers a blocked prompt. Reports `started`, never claims an unproven paste.',
+  'keys — `terminal` + non-empty `keys` (enter, esc, up, ctrl+c, ...).',
+  'read — `terminal`, `mode` screen|head|tail (default tail), `lines` (1-400), `grep`; screen reports incompleteness for a working full-screen program.',
+  'wait — `terminal` or `children` any|all; `until` exit|idle|output (`output` pattern); `timeout_s` (default 180) returns a check-in leaving it running.',
+  'interrupt — `terminal`: stop key; reports stopped|exited|still_working; stays alive.',
+  'exec — `machine` + `argv` (no shell), `cwd`, `env`, `timeout_s` (1-600, default 60): stdout/stderr/code, no terminal. Local refused naming bash.',
+  'file — `machine`, `op` read|write|edit, `path`, `cwd`; `offset`/`limit`, `data`, `edits` ({old, new}, found once, all or none). Local refused naming read/write/edit.',
+  'put — `terminal` on a machine + local `path`: reports where it landed; local terminal refused.',
   '',
-  'keys — `terminal` plus `keys` (non-empty names: enter, esc, up, ctrl+c, ...): raw keys for dialogs and TUIs.',
+  'status — `terminal`: state, exit, elapsed, machine, pane, log, last output. list — own terminals (`cwd` filters below); `all: true` adds other sessions\' live ones prefixed `[otra sesión]`, read-only, never adopted/notified/acted on; workers never listed. kill — process tree, no notice, leaves list. rm — removes a terminal (stopping a running one), no notice, log stays. help — this manual.',
   '',
-  'read — `terminal` plus `mode` (screen, head or tail; default tail), `lines` (1-400, default 100), optional `grep` regular expression. screen returns the pane screen (plus history above it) and reports incompleteness for a working full-screen program; head/tail read a bounded log slice and count matches.',
-  '',
-  'wait — one `terminal`, or `children` (any|all) for the caller\'s children. `until` exit (default), idle or output, with `output` pattern for output; `timeout_s` (default 180) is a check-in that leaves the terminal running. Returns on the condition or reports timeout.',
-  '',
-  'interrupt — `terminal`: presses the stop key and reports stopped, exited or still_working; the terminal stays alive.',
-  '',
-  'exec — target `machine` plus `argv` (non-empty, no shell), optional `cwd`, `env`, `timeout_s` (1-600, default 60): runs one program with no terminal and returns stdout, stderr and the exit code. A local target is refused naming bash.',
-  '',
-  'file — target `machine`, `op` (read|write|edit), `path` and optional `cwd`: read with `offset`/`limit`; write `data`; edit `edits` ({old, new}, exact text found once, all or none; an absent old text writes nothing). A local target is refused naming read, write and edit.',
-  '',
-  'put — `terminal` on a machine plus local `path`: sends the local file to that machine and reports where it landed. A local terminal is refused.',
-  '',
-  'status — `terminal`: state, exit code, elapsed, machine, pane, log path and last output. list — this session\'s terminals with state, handle, name, elapsed and log path; `cwd` filters below it. kill — `terminal`: ends the process tree, sends no notice, leaves list; log path stays. help — this manual.',
-  '',
-  'A program reporting blocked yields a notice that wakes you; answer with send (`force: true`) or keys, or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves (a remote address is `machine/t7`). Another session\'s terminal is never adopted, listed or acted on.',
+  'Blocked yields a notice that wakes; answer by send (`force: true`) or keys, or a person with `hc attach <pane>`. Handles `<name>@<id>`, bare name or id (`machine/t7` remote). Notices are recorded in the session ledger only after pi accepted them, so an unread notice arrives once after reload, compaction or crash.',
 ].join('\n');
 
 const fail = (msg: string): never => toolError(msg);
@@ -139,6 +143,7 @@ export default function terminalPlugin(ctx: Context): void {
       message: { customType: string; content: string; display?: boolean; details?: unknown },
       opts?: { deliverAs?: string; triggerTurn?: boolean },
     ) => void;
+    sendUserMessage?: (content: string, opts?: { deliverAs?: string; triggerTurn?: boolean }) => void;
   };
   const scoped = surface.forModule(import.meta.url);
   const policy = d.policy ?? {};
@@ -148,16 +153,107 @@ export default function terminalPlugin(ctx: Context): void {
   const appWorkspaces = d.appWorkspaces ?? defaultApp;
 
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+  const currentSessionId = (): string => d.getSessionId?.() ?? '';
+  const currentCwd = (): string => d.getCwd?.() ?? process.cwd();
 
-  function sendNotice(content: string, details: Record<string, unknown>, wake: boolean): void {
+  /* ── durable notices: append the fact, then send; cursor only after pi accepted ── */
+  const ledger = openTerminalNoticeLedger({
+    file: terminalNoticeLedgerPath(currentCwd(), currentSessionId()),
+  });
+  type NoticeMode = 'steer' | 'followUp';
+  let agentActive = false;
+  let paused = false;
+  let flushing = false;
+  const pending: TerminalNoticeFact[] = [];
+  const pendingSeqs = new Set<number>();
+  const blockedCounts = new Map<string, number>();
+
+  function sendFact(fact: TerminalNoticeFact, mode: NoticeMode): boolean {
     try {
-      pi.sendMessage?.(
-        { customType: TERMINAL_NOTICE_CUSTOM_TYPE, content, display: true, details },
-        wake ? { deliverAs: 'steer', triggerTurn: true } : { deliverAs: 'steer' },
-      );
+      if (typeof pi.sendMessage === 'function') {
+        pi.sendMessage(
+          { customType: TERMINAL_NOTICE_CUSTOM_TYPE, content: fact.content, display: true, details: fact.details },
+          { deliverAs: mode, triggerTurn: fact.wake },
+        );
+        return true;
+      }
+      if (typeof pi.sendUserMessage === 'function') {
+        // A plain user message cannot store silently: wake rather than lose an unread notice.
+        pi.sendUserMessage(fact.content, { deliverAs: mode, triggerTurn: true });
+        return true;
+      }
+      return false;
     } catch {
-      /* A host without custom messages keeps the terminal; only the notice is lost. */
+      // Refused: the fact stays in the ledger and pending, never marked delivered.
+      return false;
     }
+  }
+
+  async function flushPending(mode: NoticeMode = 'steer'): Promise<void> {
+    if (paused || flushing) return;
+    flushing = true;
+    try {
+      while (!paused && pending.length > 0) {
+        const fact = pending[0]!;
+        if (ledger.isDelivered(fact.seq)) {
+          pending.shift();
+          pendingSeqs.delete(fact.seq);
+          continue;
+        }
+        if (!sendFact(fact, mode)) break;
+        ledger.markDelivered(fact.seq);
+        pending.shift();
+        pendingSeqs.delete(fact.seq);
+      }
+    } finally {
+      flushing = false;
+    }
+  }
+
+  function queueFact(fact: TerminalNoticeFact): void {
+    if (ledger.isDelivered(fact.seq)) return;
+    if (pendingSeqs.has(fact.seq)) return;
+    pendingSeqs.add(fact.seq);
+    pending.push(fact);
+    if (!agentActive && !paused) void flushPending('steer');
+  }
+
+  function publishNotice(input: {
+    kind: TerminalNoticeKind;
+    terminalId: string;
+    key: string;
+    content: string;
+    details: Record<string, unknown>;
+    wake: boolean;
+  }): void {
+    const fact = ledger.append({ at: Date.now(), ...input });
+    queueFact(fact);
+  }
+
+  function replayUnread(): void {
+    for (const fact of ledger.events()) {
+      if (!ledger.isDelivered(fact.seq)) queueFact(fact);
+    }
+    if (!agentActive && !paused && pending.length > 0) void flushPending('steer');
+  }
+
+  function repointLedger(cwd: string): void {
+    ledger.repoint(terminalNoticeLedgerPath(cwd, currentSessionId()));
+    pending.length = 0;
+    pendingSeqs.clear();
+  }
+
+  function cancelNoticesFor(terminalId: string): void {
+    for (let i = pending.length - 1; i >= 0; i -= 1) {
+      if (pending[i]!.terminalId !== terminalId) continue;
+      pendingSeqs.delete(pending[i]!.seq);
+      pending.splice(i, 1);
+    }
+    const doomed = ledger.events()
+      .filter((fact) => fact.terminalId === terminalId && !ledger.isDelivered(fact.seq))
+      .map((fact) => fact.seq);
+    for (const seq of doomed) ledger.cancel(seq);
+    blockedCounts.delete(terminalId);
   }
 
   const service = createTerminalService({
@@ -166,20 +262,41 @@ export default function terminalPlugin(ctx: Context): void {
     appSpaces,
     appWorkspaces,
     ...(d.logDir !== undefined ? { logDir: d.logDir } : {}),
+    ...(d.getSessionId !== undefined ? { getSessionId: d.getSessionId } : {}),
+    ...(d.getCwd !== undefined ? { getCwd: d.getCwd } : {}),
     onExit: (record, tail) => {
       const wake = record.blocking || record.status === 'failed'
-        || (record.status === 'finished' && record.exitCode !== 0);
-      sendNotice(formatTerminalNotice(record, tail), terminalNoticeDetails(record, record.endedAt ?? Date.now(), false), wake);
+        || (record.status === 'finished' && record.exitCode !== null && record.exitCode !== 0);
+      publishNotice({
+        kind: 'exit',
+        terminalId: record.id,
+        key: `exit:${record.id}:${record.startedAt}`,
+        content: formatTerminalNotice(record, tail),
+        details: terminalNoticeDetails(record, record.endedAt ?? Date.now(), false),
+        wake,
+      });
     },
     onCheckIn: (record, tail, logBytes) => {
-      sendNotice(formatTerminalCheckIn(record, Date.now(), tail, logBytes), terminalNoticeDetails(record, Date.now(), true), false);
+      publishNotice({
+        kind: 'checkin',
+        terminalId: record.id,
+        key: `checkin:${record.id}:${record.startedAt}`,
+        content: formatTerminalCheckIn(record, Date.now(), tail, logBytes),
+        details: terminalNoticeDetails(record, Date.now(), true),
+        wake: false,
+      });
     },
     onBlocked: (record, status) => {
-      sendNotice(
-        formatTerminalBlocked(record, status),
-        { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
-        true,
-      );
+      const episode = (blockedCounts.get(record.id) ?? 0) + 1;
+      blockedCounts.set(record.id, episode);
+      publishNotice({
+        kind: 'blocked',
+        terminalId: record.id,
+        key: `blocked:${record.id}:${record.startedAt}:${status.kind ?? ''}:${status.msg ?? ''}:${status.app ?? ''}:${episode}`,
+        content: formatTerminalBlocked(record, status),
+        details: { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
+        wake: true,
+      });
     },
   });
 
@@ -728,7 +845,10 @@ export default function terminalPlugin(ctx: Context): void {
     await service.refreshAll();
     const root = typeof params?.cwd === 'string' && params.cwd.trim() !== '' ? params.cwd.trim() : null;
     const rows = listedTerminals(service.records(), { cwd: root });
-    if (rows.length === 0) {
+    const foreign = params?.all === true
+      ? listedTerminals(await service.listForeign(), { cwd: root })
+      : [];
+    if (rows.length === 0 && foreign.length === 0) {
       return {
         content: [{ type: 'text' as const, text: 'No terminals in this session.' }],
         details: { count: 0 },
@@ -736,9 +856,13 @@ export default function terminalPlugin(ctx: Context): void {
     }
     const now = Date.now();
     const sessionCwd = (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
+    const lines = [
+      ...rows.map((record) => formatTerminalListLine(record, now, sessionCwd)),
+      ...foreign.map((record) => formatForeignTerminalListLine(record, now, sessionCwd)),
+    ];
     return {
-      content: [{ type: 'text' as const, text: rows.map((record) => formatTerminalListLine(record, now, sessionCwd)).join('\n') }],
-      details: { count: rows.length },
+      content: [{ type: 'text' as const, text: lines.join('\n') }],
+      details: { count: rows.length + foreign.length, ...(foreign.length > 0 ? { foreign: foreign.length } : {}) },
     };
   }
 
@@ -755,9 +879,24 @@ export default function terminalPlugin(ctx: Context): void {
     } catch (err) {
       return fail(coreUnavailableHint(err) ?? `kill failed (the terminal may already be gone): ${errText(err)}`);
     }
+    cancelNoticesFor(record.id);
     return {
       content: [{ type: 'text' as const, text: `stopped ${record.handle}; its log stays at ${record.logPath}.` }],
       details: { handle: record.handle, status: 'stopped', logPath: record.logPath },
+    };
+  }
+
+  async function executeRm(params: ToolParams) {
+    const record = requireTerminal(params?.terminal);
+    try {
+      await service.remove(record);
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `rm failed: ${errText(err)}`);
+    }
+    cancelNoticesFor(record.id);
+    return {
+      content: [{ type: 'text' as const, text: `removed ${record.handle}; its log stays at ${terminalLogLabel(record)}.` }],
+      details: { handle: record.handle, status: 'removed', logPath: record.logPath },
     };
   }
 
@@ -796,6 +935,7 @@ export default function terminalPlugin(ctx: Context): void {
         Type.Literal('status'),
         Type.Literal('list'),
         Type.Literal('kill'),
+        Type.Literal('rm'),
         Type.Literal('help'),
       ], { description: 'Default run' })),
       command: Type.Optional(Type.String({ description: '[run] Shell line to run under bash -o pipefail (mutually exclusive with argv)' })),
@@ -807,7 +947,8 @@ export default function terminalPlugin(ctx: Context): void {
       labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Extra metadata labels on the terminal' })),
       timeout_s: Type.Optional(Type.Number({ description: '[run|wait|exec] Check in after this many seconds for run/wait; timeout for exec (default 60, max 600)' })),
       blocking: Type.Optional(Type.Boolean({ description: '[run] Whether the exit notice wakes an idle session (default true)' })),
-      terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill|put] Handle <name>@<id> or remote address machine/t7 as printed by run/list' })),
+      terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill|rm|put] Handle <name>@<id> or remote address machine/t7 as printed by run/list' })),
+      all: Type.Optional(Type.Boolean({ description: '[list] Include other sessions\' live terminals, marked [otra sesión] and read-only' })),
       text: Type.Optional(Type.String({ description: '[send] Text to paste into the terminal (must not be empty)' })),
       enter: Type.Optional(Type.Boolean({ description: '[send] Press Enter after pasting (default true)' })),
       force: Type.Optional(Type.Boolean({ description: '[send] Type even when the program is blocked (answer a blocked prompt)' })),
@@ -841,6 +982,7 @@ export default function terminalPlugin(ctx: Context): void {
         case 'status': return executeStatus(params);
         case 'list': return executeList(params, toolCtx);
         case 'kill': return executeKill(params);
+        case 'rm': return executeRm(params);
         case 'help': return executeHelp();
         default:
           return fail(`unknown action "${action}" (valid: ${TERMINAL_ACTIONS.join(', ')})`);
@@ -849,7 +991,24 @@ export default function terminalPlugin(ctx: Context): void {
   });
 
   const dispose = (): void => service.dispose();
-  scoped.on('session_start', async () => { await service.adopt(); });
+  const startSession = async (eventCtx: unknown): Promise<void> => {
+    const ctxCwd = (eventCtx as { cwd?: string } | undefined)?.cwd;
+    repointLedger(typeof ctxCwd === 'string' && ctxCwd !== '' ? ctxCwd : currentCwd());
+    await service.adopt();
+    replayUnread();
+  };
+  scoped.on('session_start', async (_event: unknown, eventCtx: unknown) => { await startSession(eventCtx); });
+  scoped.on('session_tree', async (_event: unknown, eventCtx: unknown) => { await startSession(eventCtx); });
+  scoped.on('before_agent_start', async () => { agentActive = true; });
+  scoped.on('turn_start', async () => { agentActive = true; });
+  scoped.on('turn_end', async () => { await flushPending('steer'); });
+  scoped.on('agent_settled', async () => { agentActive = false; await flushPending('followUp'); });
+  scoped.on('session_before_compact', async () => { paused = true; });
+  scoped.on('session_compact', async () => {
+    paused = false;
+    if (!agentActive) await flushPending('followUp');
+  });
+  scoped.on('session_compact_failed', async () => { paused = false; });
   scoped.on('session_shutdown', async () => { dispose(); });
   ctx.effect(() => dispose, 'terminal-watchers');
 }

@@ -9,6 +9,10 @@ import { stripAnsi } from './ansi-text.ts';
 export const TERMINAL_NOTICE_CUSTOM_TYPE = 'piher.terminal-exit';
 /** Marker label every piher-owned terminal pane carries, so reload can recognize it. */
 export const TERMINAL_LABEL_KEY = 'piher.terminal';
+/** A subagent worker's task label: owned by the subagent surface, never listed by `terminal`. */
+export const TERMINAL_WORKER_LABEL = 'piher.task';
+/** How `list all` marks a terminal another session owns; read-only, never adopted or notified. */
+export const FOREIGN_SESSION_PREFIX = '[otra sesión] ';
 /** Metadata label beside the marker: what the plugin's memory would have held across a reload. */
 export const TERMINAL_META_LABEL = 'piher.terminal.meta';
 /** Command characters kept in the label; enough to name the terminal in a notice, never the script. */
@@ -184,6 +188,8 @@ export interface TerminalMeta {
   timeout: number;
   command: string;
   blocking: boolean;
+  /** The session that started it; absent on a label written before ownership was recorded. */
+  owner?: string;
 }
 
 export function encodeTerminalMeta(meta: TerminalMeta): string {
@@ -197,6 +203,7 @@ export function encodeTerminalMeta(meta: TerminalMeta): string {
     t: meta.timeout,
     c: command,
     b: meta.blocking,
+    ...(typeof meta.owner === 'string' && meta.owner !== '' ? { o: meta.owner } : {}),
   });
 }
 
@@ -217,7 +224,16 @@ export function decodeTerminalMeta(raw: unknown): TerminalMeta | null {
   const command = typeof rec.c === 'string' ? rec.c : '';
   const name = typeof rec.n === 'string' ? rec.n : '';
   const blocking = rec.b === false ? false : true;
-  return { name, log, started, timeout, command, blocking };
+  const owner = typeof rec.o === 'string' && rec.o !== '' ? rec.o : undefined;
+  return {
+    name,
+    log,
+    started,
+    timeout,
+    command,
+    blocking,
+    ...(owner === undefined ? {} : { owner }),
+  };
 }
 
 /** What adoption needs from a terminal: the plugin reads nothing else. */
@@ -239,15 +255,67 @@ export interface AdoptPlan {
   remainingMs: number;
 }
 
+/** Who this session is: its pane and its session id; either can be unknown in a bare mount. */
+export interface TerminalOwner {
+  parent?: string | null;
+  sessionId?: string;
+}
+
+/** A subagent worker terminal belongs to the subagent surface, not to `terminal`. */
+export function isWorkerTerminal(labels: Readonly<Record<string, string>>): boolean {
+  const task = labels[TERMINAL_WORKER_LABEL];
+  return typeof task === 'string' && task !== '';
+}
+
+/** Whether this session owns a terminal: the owner label when the pane carries one, else core's
+ *  parent lineage (the only boundary that is not a guess on a label written before ownership). */
+export function ownsTerminal(
+  terminal: Pick<AdoptableTerminal, 'parent' | 'labels'>,
+  opts: TerminalOwner = {},
+): boolean {
+  if (isWorkerTerminal(terminal.labels)) return false;
+  const meta = decodeTerminalMeta(terminal.labels[TERMINAL_META_LABEL]);
+  if (meta?.owner !== undefined) {
+    return typeof opts.sessionId === 'string' && opts.sessionId !== '' && meta.owner === opts.sessionId;
+  }
+  if (opts.parent !== undefined) return (terminal.parent ?? null) === opts.parent;
+  return true;
+}
+
+function recordFromTerminal(terminal: AdoptableTerminal, now: number): TerminalRecord {
+  const meta = decodeTerminalMeta(terminal.labels[TERMINAL_META_LABEL]);
+  const started = meta !== null && meta.started > 0 ? meta.started : now;
+  const timeout = meta !== null && meta.timeout > 0 ? meta.timeout : DEFAULT_TIMEOUT_S;
+  const elapsed = Math.max(0, now - started);
+  const name = meta !== null && meta.name.trim() !== '' ? meta.name : 'terminal';
+  return {
+    id: terminal.id,
+    handle: terminalHandle(name, terminal.id),
+    name,
+    command: meta !== null && meta.command !== '' ? meta.command : '(started before this reload — command unknown)',
+    cwd: terminal.cwd,
+    machine: machineFromAddress(terminal.id),
+    logPath: meta?.log ?? '',
+    startedAt: started,
+    status: 'running',
+    exitCode: terminal.state === 'finished' ? terminal.exitCode : null,
+    endedAt: null,
+    checkInSent: elapsed >= timeout * 1000,
+    delivered: false,
+    blocking: meta?.blocking ?? true,
+    timeoutS: timeout,
+  };
+}
+
 /**
- * Terminals a fresh mount should pick up: panes still carrying piher's terminal marker, minus the
- * ones already tracked. Old labels are never read (spec N1).
+ * Terminals a fresh mount should pick up: panes still carrying piher's terminal marker that this
+ * session owns, minus the ones already tracked. Old labels are never read (spec N1).
  */
 export function planAdoption(
   terminals: readonly AdoptableTerminal[],
   known: ReadonlySet<string>,
   now: number,
-  opts: { parent?: string | null } = {},
+  opts: TerminalOwner = {},
 ): AdoptPlan[] {
   const plans: AdoptPlan[] = [];
   const seen = new Set(known);
@@ -255,37 +323,41 @@ export function planAdoption(
     const marker = terminal.labels[TERMINAL_LABEL_KEY];
     if (typeof marker !== 'string' || marker === '') continue;
     if (seen.has(terminal.id)) continue;
-    if (opts.parent !== undefined && terminal.parent !== opts.parent) continue;
+    if (!ownsTerminal(terminal, opts)) continue;
     seen.add(terminal.id);
-    const meta = decodeTerminalMeta(terminal.labels[TERMINAL_META_LABEL]);
-    const started = meta !== null && meta.started > 0 ? meta.started : now;
-    const timeout = meta !== null && meta.timeout > 0 ? meta.timeout : DEFAULT_TIMEOUT_S;
-    const elapsed = Math.max(0, now - started);
-    const name = meta !== null && meta.name.trim() !== '' ? meta.name : 'terminal';
-    const terminalRecord: TerminalRecord = {
-      id: terminal.id,
-      handle: terminalHandle(name, terminal.id),
-      name,
-      command: meta !== null && meta.command !== '' ? meta.command : '(started before this reload — command unknown)',
-      cwd: terminal.cwd,
-      machine: machineFromAddress(terminal.id),
-      logPath: meta?.log ?? '',
-      startedAt: started,
-      status: 'running',
-      exitCode: terminal.state === 'finished' ? terminal.exitCode : null,
-      endedAt: null,
-      checkInSent: elapsed >= timeout * 1000,
-      delivered: false,
-      blocking: meta?.blocking ?? true,
-      timeoutS: timeout,
-    };
+    const terminalRecord = recordFromTerminal(terminal, now);
+    const elapsed = Math.max(0, now - terminalRecord.startedAt);
     plans.push({
       terminal: terminalRecord,
       finished: terminal.state === 'finished',
-      remainingMs: Math.max(0, timeout * 1000 - elapsed),
+      remainingMs: Math.max(0, terminalRecord.timeoutS * 1000 - elapsed),
     });
   }
   return plans;
+}
+
+/**
+ * Other sessions' live terminals for `list all`: piher terminals carrying the marker that this
+ * session does not own, never stored in the service's records so they are never adopted, notified
+ * or acted on. Worker terminals stay subagent's listing surface.
+ */
+export function planForeignTerminals(
+  terminals: readonly AdoptableTerminal[],
+  ownIds: ReadonlySet<string>,
+  opts: TerminalOwner = {},
+  now: number = Date.now(),
+): TerminalRecord[] {
+  const out: TerminalRecord[] = [];
+  for (const terminal of terminals) {
+    if (terminal.state !== 'live') continue;
+    if (ownIds.has(terminal.id)) continue;
+    const marker = terminal.labels[TERMINAL_LABEL_KEY];
+    if (typeof marker !== 'string' || marker === '') continue;
+    if (isWorkerTerminal(terminal.labels)) continue;
+    if (ownsTerminal(terminal, opts)) continue;
+    out.push(recordFromTerminal(terminal, now));
+  }
+  return out;
 }
 
 export type LogSliceResult =
@@ -462,6 +534,15 @@ export function formatTerminalListLine(record: TerminalRecord, now: number, sess
   const ended = record.endedAt ?? now;
   const away = sessionCwd && !isInside(sessionCwd, record.cwd) ? ` · in ${record.cwd}` : '';
   return `${record.handle} · ${terminalOutcome(record)} · ${record.name} · ${formatDuration(ended - record.startedAt)} · ${terminalLogLabel(record)}${away}`;
+}
+
+/** One line for another session's live terminal under `list all`: marked and read-only. */
+export function formatForeignTerminalListLine(
+  record: TerminalRecord,
+  now: number,
+  sessionCwd?: string | null,
+): string {
+  return `${FOREIGN_SESSION_PREFIX}${formatTerminalListLine(record, now, sessionCwd)}`;
 }
 
 /** The `details` a renderer needs; never the whole notice text. */

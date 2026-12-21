@@ -44,7 +44,8 @@ its own rules.
 - Metadata lives in **terminal labels**, and only ones with a reader inside piher: `piher.lock.<hash>`
   (write-lock beacons), `piher.task` (the task a worker terminal was made for, written at spawn —
   what tells this task's worker from whatever a reused address holds now; spec S26), and
-  `piher.terminal` / `piher.terminal.meta` (owned by the terminal tool for adoption after a reload). `hc get
+  `piher.terminal` / `piher.terminal.meta` (owned by the terminal tool for adoption after a reload;
+  the metadata carries its owner session). `hc get
   <terminal> --json` shows them. A worker's **session identity** comes from the core's own `hresume`
   label, written by the worker's Herdr extension — piher writes no session label of its own.
 - Machine-to-machine messages are **core documents**, not a channel of piher's:
@@ -121,20 +122,27 @@ tee their output into a permanent log.
 | `file` | Read, write or edit a file on a target `machine` (`op`, `path`, `cwd`, `offset`/`limit`, `data`, `edits`); an absent old text refuses and writes nothing |
 | `put` | Send a local `path` beside a terminal on a machine and report where it landed |
 | `status` | One terminal's state, exit code, elapsed time, pane and log, with the last lines |
-| `list` | This session's terminals, with state, handle, name, elapsed time and log path |
+| `list` | This session's terminals by default, with state, handle, name, elapsed time and log path; `all` adds other sessions' live terminals prefixed `[otra sesión]`, read-only |
 | `kill` | Kill the terminal's process tree; a killed terminal never notifies and leaves `list` |
+| `rm` | Remove a finished terminal (a running one is stopped first); a removed terminal never notifies and its log path stays permanent |
 | `help` | The terminal manual |
 
 Placement follows the shared space rule: a terminal whose `cwd` lives inside a space carries that
 space's `herdr.space`/`herdr.tab` labels, while a `cwd` in no space opens no pane and still runs. A
 background terminal survives a reload of the extension: every terminal pane carries its log, start
-time and check-in budget in labels (`piher.terminal`, `piher.terminal.meta`), so the next mount asks
-core what is still running, re-arms the watch and reports a terminal that exited while nobody was
-listening. The notice is the only thing the model receives: outcome, exit code, elapsed time, the last
-lines and how to read more. `timeout_s` (default 300) produces a **check-in**, not a failure — the
-terminal keeps running and the notice says so first. A program that reports `blocked` produces a
+time, check-in budget and owner session in labels (`piher.terminal`, `piher.terminal.meta`), so the
+next mount asks core what is still running, re-arms the watch and reports a terminal that exited
+while nobody was listening. Another session's terminal is never adopted, notified or acted on; `list
+all` shows its live ones marked `[otra sesión]`, and a subagent worker terminal is never listed by
+`terminal`. The session's append-only terminal notice ledger records delivery only after pi accepted
+the notice, so an unread notice is delivered once after a reload, compaction or crash. The notice is
+the only thing the model receives: outcome, exit code, elapsed time, the last lines and how to read
+more. `blocking` (default true) controls whether an exit notice wakes an idle session; `blocking:
+false` stores it silently for the next turn, while a blocked program or a failed run still wakes.
+`timeout_s` (default 300) produces a **check-in**, not a failure — the terminal keeps running, the
+notice says so first, and a check-in never wakes. A program that reports `blocked` produces a
 notice that wakes the session even under `blocking: false`, so it can be answered with `send` (`force: true`)
-or `keys`, or left to a person with `hc attach`. A settle wakes an idle session; a check-in does not.
+or `keys`, or left to a person with `hc attach`.
 
 ## Commands
 

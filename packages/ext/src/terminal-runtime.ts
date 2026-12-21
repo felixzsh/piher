@@ -37,6 +37,7 @@ import {
   keysForText,
   machineFromAddress,
   planAdoption,
+  planForeignTerminals,
   planTerminalArgv,
   terminalCoreName,
   terminalHandle,
@@ -60,6 +61,10 @@ export interface TerminalRuntimeDeps {
   appWorkspaces?: AppWorkspaces;
   /** Override the log directory (tests); production reads PIHER_TERMINALS_DIR or the temp dir. */
   logDir?: string;
+  /** The session that owns the terminals this instance starts and adopts (absent: parent lineage). */
+  getSessionId?: () => string;
+  /** Checkout the session's ledger lives under; defaults to the process cwd. */
+  getCwd?: () => string;
   onExit?: (record: TerminalRecord, tail: string) => void | Promise<void>;
   onCheckIn?: (record: TerminalRecord, tail: string, logBytes: number | null) => void | Promise<void>;
   onBlocked?: (
@@ -171,7 +176,10 @@ export interface TerminalService {
   exec(input: TerminalExecInput): Promise<ExecResult>;
   file(input: TerminalFileInput): Promise<FileReadResult | FileResult>;
   put(record: TerminalRecord, localPath: string): Promise<PutResult>;
+  /** Other sessions' live terminals, for `list all`: read-only, never stored in this service. */
+  listForeign(): Promise<TerminalRecord[]>;
   adopt(): Promise<void>;
+  remove(record: TerminalRecord): Promise<void>;
   dispose(): void;
 }
 
@@ -185,6 +193,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   const instanceTag = Math.floor(Math.random() * 36 ** 2).toString(36).padStart(2, '0');
   const logDir = d.logDir ?? optionValue('PIHER_TERMINALS_DIR') ?? join(tmpdir(), 'piher-terminals');
   const placementCtx = { client, appSpaces: d.appSpaces, appWorkspaces: d.appWorkspaces };
+  const sessionId = (): string => d.getSessionId?.() ?? '';
 
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -380,7 +389,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       })),
       new Set(records.keys()),
       Date.now(),
-      { parent: env?.terminalId ?? null },
+      { parent: env?.terminalId ?? null, sessionId: sessionId() },
     );
     for (const plan of plans) {
       records.set(plan.terminal.id, plan.terminal);
@@ -488,6 +497,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
         timeout: input.timeoutS,
         command: display,
         blocking: input.blocking,
+        ...(sessionId() !== '' ? { owner: sessionId() } : {}),
       }),
     };
     const envPatch = remote
@@ -530,6 +540,48 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     startWatch(record);
     armCheckIn(record, input.timeoutS);
     return record;
+  }
+
+  async function listForeign(): Promise<TerminalRecord[]> {
+    if (!client.available) return [];
+    let terminals;
+    try {
+      terminals = await client.listTerminals();
+    } catch (err) {
+      swallow('terminal.list-foreign', err);
+      return [];
+    }
+    return planForeignTerminals(
+      terminals.map((terminal) => ({
+        id: terminal.id,
+        parent: terminal.parent,
+        cwd: terminal.cwd,
+        labels: terminal.labels,
+        state: terminal.state,
+        exitCode: terminal.exitCode,
+      })),
+      new Set(records.keys()),
+      { parent: env?.terminalId ?? null, sessionId: sessionId() },
+      Date.now(),
+    );
+  }
+
+  async function remove(record: TerminalRecord): Promise<void> {
+    // Stop observation before core ends it, so a finish event cannot turn a removal into a notice.
+    stopWatchers(record.id);
+    lastStatuses.delete(record.id);
+    if (record.status === 'running') {
+      await client.kill(record.id);
+    }
+    try {
+      await client.remove(record.id);
+    } catch (err) {
+      if (!isCoreErrorKind(err, 'not_found')) throw err;
+    }
+    record.status = 'stopped';
+    record.endedAt = record.endedAt ?? Date.now();
+    record.delivered = true;
+    records.delete(record.id);
   }
 
   function find(raw: unknown): TerminalRecord | null {
@@ -722,6 +774,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       }
     },
     adopt,
+    listForeign,
+    remove,
     exec,
     file,
     put,

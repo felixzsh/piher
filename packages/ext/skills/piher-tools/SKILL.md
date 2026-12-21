@@ -213,8 +213,10 @@ no space opens no pane and still runs. When it exits you get **one** notice: out
 elapsed time, the last lines, and how to read more from the log.
 
 - After `run`, keep working or end the turn. Never poll `status` or `read` to wait: the notice
-  arrives by itself — it wakes an idle session unless `blocking` is false — and it still arrives after
-  the extension reloaded, because the terminal is adopted from its pane's labels.
+  arrives by itself — it wakes an idle session unless `blocking` is false, which stores it silently for
+  your next turn — and it still arrives once after a reload or compaction: the live terminal is
+  adopted from its pane's labels and the session's append-only notice ledger re-delivers only what
+  pi never accepted.
 - `timeout_s` (default 300) is a **check-in**, not a timeout. The notice says the terminal is still
   running and that it was not stopped. Look once with `read`, then keep waiting or `kill` it. Never
   re-send the command.
@@ -231,14 +233,19 @@ elapsed time, the last lines, and how to read more from the log.
   terminal running. Use it for readiness instead of polling or sleeping.
 - `interrupt` presses the stop key and reports `stopped`, `exited` or `still_working`; the terminal
   stays alive, so clean up with `kill` once its work is done.
-- A program that reports `blocked` produces a notice that wakes you even under `blocking: false`;
-  answer it with `send` (`force: true`) or `keys`, or leave it to a person with `hc attach <pane>`.
+- A program that reports `blocked` produces a notice that wakes you even under `blocking: false`,
+  as does a failed run; answer it with `send` (`force: true`) or `keys`, or leave it to a person with
+  `hc attach <pane>`. A check-in never wakes.
 - `status` shows one terminal's state, exit code, elapsed time, pane and log, with the last lines.
 - `kill` ends the process tree and sends no notice, because whoever stopped it already knows — and a
   killed terminal leaves `list`. Its log path stays permanent.
+- `rm` removes a finished terminal (stopping a running one first), sends no notice, and leaves the
+  log path permanent.
 - `list` shows this session's terminals with state, handle, name, elapsed time and log path; `cwd`
   keeps only the terminals running there or below, marking one outside your checkout `· in <dir>`. A
-  terminal started by another master is never adopted, listed or announced here.
+  subagent worker terminal is never listed here. `all: true` adds other sessions' live terminals
+  prefixed `[otra sesión]`; they are read-only, never adopted, notified or acted on, and `send`,
+  `kill` or `rm` refuses them.
 - `help` returns the full terminal manual.
 - The exit code is the pipeline's: `pipefail` is already set for you.
 - Prefer a non-interactive flag whenever it exists (`-y`, `--yes`, `--force`, `-c`, `--with-token`);
