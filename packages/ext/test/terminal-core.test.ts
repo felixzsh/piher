@@ -15,7 +15,6 @@ import {
   decodeTerminalMeta,
   defaultTerminalName,
   encodeTerminalMeta,
-  expiredDelivered,
   formatDuration,
   formatTerminalCheckIn,
   formatTerminalListLine,
@@ -349,10 +348,4 @@ test('a list line says where a terminal ran when it is outside the session check
   assert.doesNotMatch(inside, /in \/work/, 'same checkout: no noise');
   const outside = formatTerminalListLine(terminal({ id: 't2', handle: 'deploy@t2', name: 'deploy', cwd: '/work/other' }), 81_000, '/work/piher');
   assert.match(outside, /· in \/work\/other/, 'another project says so');
-});
-
-test('delivered records are kept for a short tail, then dropped while the log survives', () => {
-  const delivered = Array.from({ length: 8 }, (_, i) => terminal({ id: `t${i + 1}`, handle: `x@t${i + 1}`, delivered: true, endedAt: 1_000 + i }));
-  assert.deepEqual(expiredDelivered(delivered, 5), ['t1', 't2', 't3'], 'the three oldest deliveries go');
-  assert.deepEqual(expiredDelivered(delivered.slice(0, 3), 5), []);
 });

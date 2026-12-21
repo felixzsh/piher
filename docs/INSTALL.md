@@ -50,7 +50,7 @@ Hot reload while developing needs node's `--expose-internals` flag before pi's o
 
 1. Start core and open a terminal (`hc run --bg pi`, or a terminal from the Herdr app), then run `pi`
    inside it. The extension detects `HC_TERMINAL_ID` / `HC_TERMINAL_SOCKET` and starts talking to core.
-2. The model calls `subagent` (delegate) and `bg_job` (background shell).
+2. The model calls `subagent` (delegate) and `terminal` (background program or shell).
 3. Every worker shows up as a terminal; the app adopts it as an unfocused pane of the caller's tab, or
    as its own tab when the spawn asked for a different `tab`/`worktree`.
 4. A human can attach to a worker's pane and talk to it directly. Status reaches the app through pi's

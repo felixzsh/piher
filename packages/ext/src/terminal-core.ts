@@ -25,9 +25,6 @@ export const MAX_LOG_LINES = 400;
 export const MAX_LINE_CHARS = 2000;
 /** Bytes read from either end of a log: a multi-GB build log must never be read whole. */
 export const LOG_READ_BYTES = 1024 * 1024;
-/** Delivered records kept as a short addressable tail; the log itself is permanent. */
-export const DELIVERED_TAIL = 5;
-
 export type TerminalStatus = 'running' | 'finished' | 'stopped' | 'failed';
 
 export interface TerminalRecord {
@@ -395,13 +392,6 @@ export function listedTerminals(
 export function isInside(root: string, dir: string): boolean {
   const base = root.endsWith('/') ? root : `${root}/`;
   return dir === root || dir.startsWith(base);
-}
-
-/** Delivered ids to drop once `DELIVERED_TAIL` delivered records are kept; oldest delivery first. */
-export function expiredDelivered(terminals: Iterable<TerminalRecord>, keep = DELIVERED_TAIL): string[] {
-  const delivered = [...terminals].filter((terminal) => terminal.delivered)
-    .sort((left, right) => (left.endedAt ?? 0) - (right.endedAt ?? 0));
-  return delivered.slice(0, Math.max(0, delivered.length - Math.max(0, keep))).map((terminal) => terminal.id);
 }
 
 /** One line per terminal for `list`: handle, state, name, elapsed, log path. */

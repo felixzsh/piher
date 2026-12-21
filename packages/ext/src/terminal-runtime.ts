@@ -24,7 +24,6 @@ import {
   chooseTail,
   defaultTerminalName,
   encodeTerminalMeta,
-  expiredDelivered,
   planAdoption,
   planTerminalArgv,
   terminalCoreName,
@@ -174,7 +173,6 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     } catch (err) {
       swallow('terminal.clear-labels', err);
     }
-    for (const id of expiredDelivered(records.values())) records.delete(id);
   }
 
   /** Watch one child until it exits: probe on every wake, so a stale snapshot cannot lie. */
@@ -231,7 +229,8 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     if (!client.available) return;
     let terminals;
     try {
-      terminals = await client.listTerminals();
+      // Core defaults terminal.list to live only: finished panes are still needed for an owed exit notice.
+      terminals = await client.listTerminals({ all: true });
     } catch (err) {
       swallow('terminal.adopt', err);
       return;
@@ -369,12 +368,26 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     logBytes: (record) => logSize(record.logPath).catch(() => null),
     async kill(record): Promise<void> {
       if (record.status !== 'running') return;
+      // Pause the watch while core kills it, so a finish event cannot turn a user kill into a notice.
+      const watch = watches.get(record.id);
+      watch?.cancel();
+      watches.delete(record.id);
+      try {
+        await client.kill(record.id);
+      } catch (err) {
+        // Core refused: nothing was stopped, so the terminal keeps running and stays retryable.
+        if (record.status === 'running') startWatch(record);
+        throw err;
+      }
       record.status = 'stopped';
       record.endedAt = Date.now();
       record.delivered = true;
       stopWatchers(record.id);
-      await client.kill(record.id);
-      await client.remove(record.id);
+      try {
+        await client.remove(record.id);
+      } catch (err) {
+        swallow('terminal.remove-after-kill', err);
+      }
     },
     adopt,
     dispose(): void {

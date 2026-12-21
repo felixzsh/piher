@@ -162,6 +162,94 @@ test('kill ends the process tree, notifies nothing and leaves the list', withCle
   }
 }));
 
+test('finished terminals stay listed and addressable past the fifth delivery', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  let nextId = 0;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({
+          id: `t${++nextId}`,
+          cwd: opts.cwd ?? '/repo',
+          labels: { ...opts.labels },
+          parent: 't0',
+        });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+    },
+  });
+  try {
+    const handles: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const started = await runTerminal(pi, { action: 'run', command: `echo out-${i}`, name: `term-${i}`, cwd: '/repo' });
+      handles.push(String(started.details?.handle));
+      const logPath = String(started.details?.logPath);
+      await writeFile(logPath, `out-${i}\n`);
+      terminals[terminals.length - 1] = { ...terminals[terminals.length - 1]!, state: 'finished', exitCode: 0 };
+      watchCtl.bump();
+      await waitFor(() => noticeMessages(pi).length === i + 1);
+    }
+    const list = await runTerminal(pi, { action: 'list' });
+    const listText = list.content.map((block) => block.text).join('\n');
+    assert.match(listText, new RegExp(handles[0]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'the oldest finished terminal is still listed');
+    assert.match(listText, new RegExp(handles[5]!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    const read = await runTerminal(pi, { action: 'read', terminal: handles[0]!, mode: 'tail', lines: 10 });
+    assert.match(read.content.map((block) => block.text).join('\n'), /out-0/);
+    const status = await runTerminal(pi, { action: 'status', terminal: handles[0]! });
+    assert.match(status.content.map((block) => block.text).join('\n'), /exited with code 0/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('a failed kill leaves the terminal running and retryable', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const killed: string[] = [];
+  let attempts = 0;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't14', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+      kill: async (id) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('core refused');
+        killed.push(id);
+      },
+      remove: async () => {},
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'sleep 30', name: 'guarded', cwd: '/repo' });
+    const refused = await runTerminalRejects(pi, { action: 'kill', terminal: 'guarded@t14' });
+    assert.match(refused, /kill failed .*core refused/);
+    assert.deepEqual(killed, [], 'core did not accept the kill');
+    const status = await runTerminal(pi, { action: 'status', terminal: 'guarded@t14' });
+    assert.match(status.content.map((block) => block.text).join('\n'), /state: running/);
+    const list = await runTerminal(pi, { action: 'list' });
+    assert.match(list.content.map((block) => block.text).join('\n'), /guarded@t14 · running/);
+    const retried = await runTerminal(pi, { action: 'kill', terminal: 'guarded@t14' });
+    assert.match(retried.content.map((block) => block.text).join('\n'), /stopped guarded@t14/);
+    assert.deepEqual(killed, ['t14']);
+    assert.equal(noticeMessages(pi).length, 0);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
 test('a check-in is a glance that leaves the run alive', withCleanup(async () => {
   const terminals: TerminalInfo[] = [];
   const watchCtl = controlledWatch(() => terminals);
@@ -263,15 +351,17 @@ test('adoption: a live terminal is listed and watched, a finished one reports it
     },
   });
   const watchCtl = controlledWatch(() => [live]);
+  const liveCalls: Array<Record<string, unknown> | undefined> = [];
   const adopted = await mountTerminal({
     client: {
-      listTerminals: async () => [live],
+      listTerminals: async (opts) => { liveCalls.push(opts); return opts?.all ? [live] : []; },
       getTerminal: async (id) => (id === 't20' ? live : null),
       watchChildren: () => watchCtl.watch,
     },
   });
   try {
     await fire(adopted.pi, 'session_start', {}, {});
+    assert.deepEqual(liveCalls, [{ all: true }], 'adoption asks core for finished terminals too');
     assert.equal(noticeMessages(adopted.pi).length, 0, 'a running terminal says nothing on mount');
     const list = await runTerminal(adopted.pi, { action: 'list' });
     assert.match(list.content.map((block) => block.text).join('\n'), /build@t20 · running · build/);
@@ -291,9 +381,10 @@ test('adoption: a live terminal is listed and watched, a finished one reports it
       [TERMINAL_META_LABEL]: encodeTerminalMeta({ name: 'tests', log: '/tmp/t.log', started: now - 1_000, timeout: 300, command: 'npm test', blocking: true }),
     },
   });
+  const finishedCalls: Array<Record<string, unknown> | undefined> = [];
   const delivered = await mountTerminal({
     client: {
-      listTerminals: async () => [finished],
+      listTerminals: async (opts) => { finishedCalls.push(opts); return opts?.all ? [finished] : []; },
       getTerminal: async (id) => (id === 't21' ? finished : null),
       setLabels: async (labels, terminal) => { cleared.push({ labels, terminal }); },
       watchChildren: () => controlledWatch(() => [finished]).watch,
@@ -302,6 +393,8 @@ test('adoption: a live terminal is listed and watched, a finished one reports it
   try {
     await fire(delivered.pi, 'session_start', {}, {});
     await fire(delivered.pi, 'session_start', {}, {});
+    assert.ok(finishedCalls.length > 0);
+    assert.ok(finishedCalls.every((opts) => opts?.all === true), 'every adoption read asks for finished terminals too');
     const notices = noticeMessages(delivered.pi);
     assert.equal(notices.length, 1, 'an owed exit notice is delivered once');
     assert.match(notices[0]!.content, /exited with code 101/);
