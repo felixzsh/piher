@@ -111,10 +111,14 @@ export function parseTerminalNoticeCursor(text: string): number {
   return parseTerminalNoticeCursorFile(text).deliveredSeq;
 }
 
-/** The whole cursor file: the delivered prefix plus facts suppressed by a kill/removal that kept
- *  them from ever being announced. A suppressed seq above an unread gap still must not come back. */
-export function parseTerminalNoticeCursorFile(text: string): { deliveredSeq: number; cancelled: number[] } {
-  const none = { deliveredSeq: 0, cancelled: [] as number[] };
+/** The whole cursor file: the delivered prefix, suppressed notice facts, and terminal identities
+ *  cancelled by a kill/removal so they are never adopted or notified again. */
+export function parseTerminalNoticeCursorFile(text: string): {
+  deliveredSeq: number;
+  cancelled: number[];
+  cancelledTerminals: string[];
+} {
+  const none = { deliveredSeq: 0, cancelled: [] as number[], cancelledTerminals: [] as string[] };
   try {
     const parsed: unknown = JSON.parse(text);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return none;
@@ -126,7 +130,11 @@ export function parseTerminalNoticeCursorFile(text: string): { deliveredSeq: num
     const cancelled = Array.isArray(rec.cancelled)
       ? rec.cancelled.filter((value): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0)
       : [];
-    return { deliveredSeq, cancelled };
+    const cancelledTerminals = Array.isArray(rec.cancelledTerminals)
+      ? rec.cancelledTerminals.filter((value): value is string =>
+        typeof value === 'string' && value !== '')
+      : [];
+    return { deliveredSeq, cancelled, cancelledTerminals };
   } catch {
     return none;
   }
@@ -154,23 +162,38 @@ export interface TerminalNoticeLedger {
   markDelivered(seq: number): void;
   /** Suppress a fact permanently (a killed or removed terminal never notifies), even above a gap. */
   cancel(seq: number): void;
+  /** Suppress a terminal identity across reloads: even if its labels survive a partial failure or
+   *  crash, it is neither adopted nor notified. */
+  cancelTerminal(terminalId: string, startedAt: number): void;
+  isTerminalCancelled(terminalId: string, startedAt: number): boolean;
+  /** Whether a stored notice fact belongs to a cancelled terminal identity. */
+  isFactCancelled(fact: TerminalNoticeFact): boolean;
   /** Point the ledger at another file and re-read it (a session's checkout can move). */
   repoint(file: string | null): void;
 }
 
 /** tmp + rename: a crash mid-write leaves the previous cursor intact. */
-function writeCursor(file: string, value: number, cancelled: readonly number[]): void {
+function writeCursor(
+  file: string,
+  value: number,
+  cancelled: readonly number[],
+  cancelledTerminals: readonly string[],
+): void {
   try {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
-    const doc = cancelled.length === 0
-      ? { version: 1, deliveredSeq: value }
-      : { version: 1, deliveredSeq: value, cancelled };
+    const doc: Record<string, unknown> = { version: 1, deliveredSeq: value };
+    if (cancelled.length > 0) doc.cancelled = cancelled;
+    if (cancelledTerminals.length > 0) doc.cancelledTerminals = cancelledTerminals;
     writeFileSync(tmp, `${JSON.stringify(doc)}\n`);
     renameSync(tmp, file);
   } catch (err) {
     console.error(`[piher] terminal notice cursor write failed: ${file}: ${(err as Error).message}`);
   }
+}
+
+function terminalIdentity(terminalId: string, startedAt: number): string {
+  return `${terminalId}:${startedAt}`;
 }
 
 export function openTerminalNoticeLedger(opts: { file: string | null }): TerminalNoticeLedger {
@@ -183,6 +206,7 @@ export function openTerminalNoticeLedger(opts: { file: string | null }): Termina
   const byKey = new Map<string, TerminalNoticeFact>();
   const accepted = new Set<number>();
   const cancelled = new Set<number>();
+  const cancelledTerminals = new Set<string>();
 
   function load(next: string | null): void {
     file = next;
@@ -201,11 +225,13 @@ export function openTerminalNoticeLedger(opts: { file: string | null }): Termina
     needsSeparator = parsed.torn;
     delivered = 0;
     cancelled.clear();
+    cancelledTerminals.clear();
     if (cursorFile !== null) {
       try {
         const cursor = parseTerminalNoticeCursorFile(readFileSync(cursorFile, 'utf8'));
         delivered = cursor.deliveredSeq;
         for (const seq of cursor.cancelled) cancelled.add(seq);
+        for (const identity of cursor.cancelledTerminals) cancelledTerminals.add(identity);
       } catch (err) {
         swallow('terminal-ledger.read-cursor', err);
       }
@@ -220,7 +246,8 @@ export function openTerminalNoticeLedger(opts: { file: string | null }): Termina
   function persist(): void {
     if (cursorFile === null) return;
     const list = [...cancelled].filter((seq) => seq > delivered).sort((a, b) => a - b);
-    writeCursor(cursorFile, delivered, list);
+    const terminals = [...cancelledTerminals].sort();
+    writeCursor(cursorFile, delivered, list, terminals);
   }
 
   load(opts.file);
@@ -272,6 +299,24 @@ export function openTerminalNoticeLedger(opts: { file: string | null }): Termina
       if (!Number.isInteger(seq) || seq < 1 || seq <= delivered || cancelled.has(seq)) return;
       cancelled.add(seq);
       persist();
+    },
+    cancelTerminal(terminalId, startedAt) {
+      if (terminalId === '' || !Number.isFinite(startedAt)) return;
+      const identity = terminalIdentity(terminalId, startedAt);
+      if (cancelledTerminals.has(identity)) return;
+      cancelledTerminals.add(identity);
+      persist();
+    },
+    isTerminalCancelled: (terminalId, startedAt) =>
+      cancelledTerminals.has(terminalIdentity(terminalId, startedAt)),
+    isFactCancelled(fact) {
+      const prefix = `${fact.kind}:${fact.terminalId}:`;
+      if (!fact.key.startsWith(prefix)) return false;
+      const rest = fact.key.slice(prefix.length);
+      const sep = rest.indexOf(':');
+      const startedAt = Number(sep >= 0 ? rest.slice(0, sep) : rest);
+      if (!Number.isFinite(startedAt)) return false;
+      return cancelledTerminals.has(terminalIdentity(fact.terminalId, startedAt));
     },
     repoint(next) {
       if (next === file) return;

@@ -251,8 +251,9 @@ export interface CoreClientLike {
   /** This process's own terminal address, when it runs inside one: the join that finds the caller's
    *  space even when its terminal carries no placement label. */
   readonly selfId?: string;
-  /** Set (non-empty) or remove (null/empty) labels on a terminal (default this one). Best effort. */
-  setLabels(labels: Record<string, string | null>, terminal?: string): Promise<void>;
+  /** Set (non-empty) or remove (null/empty) labels on a terminal (default this one). Resolves
+   *  true when applied (or the terminal is already gone), false when it could not be applied. */
+  setLabels(labels: Record<string, string | null>, terminal?: string): Promise<boolean | void>;
   /** `herdr.space`/`herdr.tab` of this terminal, so children land in the same tab of the app. */
   placementLabels(): Promise<Record<string, string>>;
   getTerminal(id: string): Promise<TerminalInfo | null>;
@@ -912,14 +913,17 @@ export class CoreClient implements CoreClientLike {
     return promise;
   }
 
-  async setLabels(labels: Record<string, string | null>, terminal?: string): Promise<void> {
+  async setLabels(labels: Record<string, string | null>, terminal?: string): Promise<boolean> {
     const wire: Record<string, string> = {};
     for (const [k, v] of Object.entries(labels)) wire[k] = v ?? '';
-    if (Object.keys(wire).length === 0) return;
+    if (Object.keys(wire).length === 0) return true;
     try {
       await this.request('terminal.label', { terminal: terminal ?? this.env.terminalId, labels: wire });
-    } catch {
-      /* best effort: metadata never affects the pi flow */
+      return true;
+    } catch (err) {
+      // A gone terminal has no labels left to adopt; any other failure must be reported to
+      // the caller that needs the labels gone (a killed/removed terminal).
+      return isCoreErrorKind(err, 'not_found');
     }
   }
 

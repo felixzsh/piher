@@ -210,7 +210,7 @@ export default function terminalPlugin(ctx: Context): void {
   }
 
   function queueFact(fact: TerminalNoticeFact): void {
-    if (ledger.isDelivered(fact.seq)) return;
+    if (ledger.isDelivered(fact.seq) || ledger.isFactCancelled(fact)) return;
     if (pendingSeqs.has(fact.seq)) return;
     pendingSeqs.add(fact.seq);
     pending.push(fact);
@@ -220,12 +220,22 @@ export default function terminalPlugin(ctx: Context): void {
   function publishNotice(input: {
     kind: TerminalNoticeKind;
     terminalId: string;
+    startedAt: number;
     key: string;
     content: string;
     details: Record<string, unknown>;
     wake: boolean;
   }): void {
-    const fact = ledger.append({ at: Date.now(), ...input });
+    if (ledger.isTerminalCancelled(input.terminalId, input.startedAt)) return;
+    const fact = ledger.append({
+      at: Date.now(),
+      kind: input.kind,
+      key: input.key,
+      terminalId: input.terminalId,
+      content: input.content,
+      details: input.details,
+      wake: input.wake,
+    });
     queueFact(fact);
   }
 
@@ -242,7 +252,9 @@ export default function terminalPlugin(ctx: Context): void {
     pendingSeqs.clear();
   }
 
-  function cancelNoticesFor(terminalId: string): void {
+  function cancelNoticesFor(record: TerminalRecord): void {
+    const terminalId = record.id;
+    ledger.cancelTerminal(terminalId, record.startedAt);
     for (let i = pending.length - 1; i >= 0; i -= 1) {
       if (pending[i]!.terminalId !== terminalId) continue;
       pendingSeqs.delete(pending[i]!.seq);
@@ -262,6 +274,7 @@ export default function terminalPlugin(ctx: Context): void {
     ...(d.logDir !== undefined ? { logDir: d.logDir } : {}),
     ...(d.getSessionId !== undefined ? { getSessionId: d.getSessionId } : {}),
     ...(d.getCwd !== undefined ? { getCwd: d.getCwd } : {}),
+    isTerminalCancelled: (id, startedAt) => ledger.isTerminalCancelled(id, startedAt),
     onExit: (record, tail) => {
       const failed = record.status === 'failed'
         || (record.status === 'finished' && (record.exitCode === null || record.exitCode !== 0));
@@ -269,6 +282,7 @@ export default function terminalPlugin(ctx: Context): void {
       publishNotice({
         kind: 'exit',
         terminalId: record.id,
+        startedAt: record.startedAt,
         key: `exit:${record.id}:${record.startedAt}`,
         content: formatTerminalNotice(record, tail),
         details: terminalNoticeDetails(record, record.endedAt ?? Date.now(), false),
@@ -279,6 +293,7 @@ export default function terminalPlugin(ctx: Context): void {
       publishNotice({
         kind: 'checkin',
         terminalId: record.id,
+        startedAt: record.startedAt,
         key: `checkin:${record.id}:${record.startedAt}`,
         content: formatTerminalCheckIn(record, Date.now(), tail, logBytes),
         details: terminalNoticeDetails(record, Date.now(), true),
@@ -310,6 +325,7 @@ export default function terminalPlugin(ctx: Context): void {
       publishNotice({
         kind: 'blocked',
         terminalId: record.id,
+        startedAt: record.startedAt,
         key,
         content: formatTerminalBlocked(record, status),
         details: { ...terminalNoticeDetails(record, Date.now(), false), blocked: true },
@@ -886,6 +902,7 @@ export default function terminalPlugin(ctx: Context): void {
 
   async function executeKill(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
+    cancelNoticesFor(record);
     if (record.status !== 'running') {
       return {
         content: [{ type: 'text' as const, text: `${record.handle} was already ${record.status}.` }],
@@ -897,7 +914,6 @@ export default function terminalPlugin(ctx: Context): void {
     } catch (err) {
       return fail(coreUnavailableHint(err) ?? `kill failed (the terminal may already be gone): ${errText(err)}`);
     }
-    cancelNoticesFor(record.id);
     return {
       content: [{ type: 'text' as const, text: `stopped ${record.handle}; its log stays at ${record.logPath}.` }],
       details: { handle: record.handle, status: 'stopped', logPath: record.logPath },
@@ -906,12 +922,12 @@ export default function terminalPlugin(ctx: Context): void {
 
   async function executeRm(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
+    cancelNoticesFor(record);
     try {
       await service.remove(record);
     } catch (err) {
       return fail(coreUnavailableHint(err) ?? `rm failed: ${errText(err)}`);
     }
-    cancelNoticesFor(record.id);
     return {
       content: [{ type: 'text' as const, text: `removed ${record.handle}; its log stays at ${terminalLogLabel(record)}.` }],
       details: { handle: record.handle, status: 'removed', logPath: record.logPath },

@@ -1,7 +1,7 @@
 /** The terminal notice ledger: append-only facts, cursor written only after acceptance, tolerant read. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -126,8 +126,32 @@ test('terminal ledger: a cancelled fact stays suppressed across a reload even ab
     reopened.markDelivered(1);
     assert.equal(reopened.deliveredSeq(), 2, 'delivering the gap advances over the cancelled fact');
     const again = openTerminalNoticeLedger({ file: tmp.path });
-    assert.deepEqual(parseTerminalNoticeCursorFile(`${tmp.path}.seq`).cancelled, []);
+    const after = readFileSync(`${tmp.path}.seq`, 'utf8');
+    assert.deepEqual(parseTerminalNoticeCursorFile(after).cancelled, []);
     assert.equal(again.deliveredSeq(), 2);
+  } finally {
+    tmp.dispose();
+  }
+});
+
+test('terminal ledger: a cancelled terminal identity survives reopen and suppresses facts', () => {
+  const tmp = tempFile();
+  try {
+    const ledger = openTerminalNoticeLedger({ file: tmp.path });
+    ledger.append({
+      at: 1_000, key: 'exit:t7:1000', terminalId: 't7', kind: 'exit',
+      content: 'exit 3', details: {}, wake: true,
+    });
+    ledger.cancelTerminal('t7', 1_000);
+    assert.equal(ledger.isTerminalCancelled('t7', 1_000), true);
+    assert.equal(ledger.isTerminalCancelled('t7', 2_000), false);
+    assert.equal(ledger.isFactCancelled(ledger.events()[0]!), true);
+
+    const reopened = openTerminalNoticeLedger({ file: tmp.path });
+    assert.equal(reopened.isTerminalCancelled('t7', 1_000), true, 'the identity survives a reload');
+    assert.equal(reopened.isFactCancelled(reopened.events()[0]!), true);
+    const cursor = readFileSync(`${tmp.path}.seq`, 'utf8');
+    assert.deepEqual(parseTerminalNoticeCursorFile(cursor).cancelledTerminals, ['t7:1000']);
   } finally {
     tmp.dispose();
   }

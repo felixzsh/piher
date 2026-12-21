@@ -66,6 +66,8 @@ export interface TerminalRuntimeDeps {
   getSessionId?: () => string;
   /** Checkout the session's ledger lives under; defaults to the process cwd. */
   getCwd?: () => string;
+  /** A terminal identity cancelled by a kill/removal: never adopted, even if its labels survive. */
+  isTerminalCancelled?: (id: string, startedAt: number) => boolean;
   onExit?: (record: TerminalRecord, tail: string) => void | Promise<void>;
   onCheckIn?: (record: TerminalRecord, tail: string, logBytes: number | null) => void | Promise<void>;
   onBlocked?: (
@@ -284,11 +286,16 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     return chooseTail(logText, paneText, maxLines);
   }
 
-  async function clearTerminalLabels(id: string): Promise<void> {
+  async function clearTerminalLabels(id: string): Promise<boolean> {
     try {
-      await client.setLabels({ [TERMINAL_LABEL_KEY]: null, [TERMINAL_META_LABEL]: null }, id);
+      const result = await client.setLabels(
+        { [TERMINAL_LABEL_KEY]: null, [TERMINAL_META_LABEL]: null },
+        id,
+      );
+      return result !== false;
     } catch (err) {
       swallow('terminal.clear-labels', err);
+      return false;
     }
   }
 
@@ -408,6 +415,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       { parent: env?.terminalId ?? null, sessionId: sessionId() },
     );
     for (const plan of plans) {
+      if (d.isTerminalCancelled?.(plan.terminal.id, plan.terminal.startedAt)) continue;
       records.set(plan.terminal.id, plan.terminal);
       if (plan.finished) {
         await settleTerminal(plan.terminal, 'finished', plan.terminal.exitCode);
@@ -582,6 +590,179 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     );
   }
 
+  function isOwnedChild(terminal: TerminalInfo, caller: string | null): boolean {
+    return caller !== null && terminal.parent === caller && !isWorkerTerminal(terminal.labels);
+  }
+
+  function childWaitResult(info: TerminalInfo): WaitOutcome {
+    const finished = info.state === 'finished';
+    const working = !finished && (info.status === 'working' || info.status === 'unknown');
+    return {
+      terminal: info.id,
+      ended: !working,
+      reason: finished ? 'exit' : working ? 'running' : 'status',
+      status: info.status,
+      exitCode: finished ? info.exitCode : null,
+      turn: info.turn,
+      from: null,
+      children: [],
+    };
+  }
+
+  function childrenOutcome(
+    caller: string | null,
+    ended: boolean,
+    reason: string,
+    owned: readonly TerminalInfo[],
+  ): WaitOutcome {
+    return {
+      terminal: caller,
+      ended,
+      reason,
+      status: null,
+      exitCode: null,
+      turn: 0,
+      from: null,
+      children: owned.map(childWaitResult),
+    };
+  }
+
+  function stripWorkerChildren(outcome: WaitOutcome, workers: ReadonlySet<string>): WaitOutcome {
+    const children = outcome.children.filter((child) =>
+      child.terminal === null || !workers.has(child.terminal));
+    const from = outcome.from !== null && workers.has(outcome.from) ? null : outcome.from;
+    if (children.length === outcome.children.length && from === outcome.from) return outcome;
+    return { ...outcome, children, from };
+  }
+
+  async function waitOwnedByCore(
+    mode: 'any' | 'all',
+    deadline: number,
+    caller: string | null,
+    owned: TerminalInfo[],
+  ): Promise<WaitOutcome> {
+    let current = owned;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      const active = current.filter((child) => childWaitResult(child).reason === 'running');
+      if (mode === 'all' && active.length === 0) {
+        return childrenOutcome(caller, true, 'children', current);
+      }
+      if (remaining <= 0) return childrenOutcome(caller, false, 'timeout', current);
+      if (current.length === 0) {
+        return mode === 'all'
+          ? childrenOutcome(caller, true, 'children', [])
+          : unavailableOutcome(caller, 'no children to wait on (worker terminals excluded)');
+      }
+      const targets = mode === 'all' ? active : current;
+      const waits = targets.map((child) =>
+        client.waitTerminal({ terminal: child.id, timeoutMs: remaining })
+          .then((outcome) => ({ child, outcome }), (err: unknown) => ({
+            child,
+            outcome: unavailableOutcome(child.id, errText(err)),
+          })));
+      const first = await Promise.race(waits);
+      if (first.outcome.unavailable) return first.outcome;
+      let all: TerminalInfo[];
+      try {
+        all = await client.listTerminals({ all: true });
+      } catch (err) {
+        return unavailableOutcome(caller, `could not list children while waiting: ${errText(err)}`);
+      }
+      if (caller === null) {
+        return unavailableOutcome(caller, 'no caller terminal to wait on children');
+      }
+      const fresh = all.filter((child) => isOwnedChild(child, caller));
+      current = fresh;
+      if (mode === 'any') {
+        if (first.outcome.reason !== 'timeout') {
+          const freshIds = new Set(fresh.map((child) => child.id));
+          const firstChildren = first.outcome.children.filter((child) =>
+            child.terminal !== null && freshIds.has(child.terminal));
+          const outcome = childrenOutcome(caller, true, 'children', fresh);
+          return firstChildren.length > 0 ? { ...outcome, children: firstChildren } : outcome;
+        }
+        if (Date.now() >= deadline) return childrenOutcome(caller, false, 'timeout', fresh);
+        continue;
+      }
+      if (!fresh.some((child) => childWaitResult(child).reason === 'running')) {
+        return childrenOutcome(caller, true, 'children', fresh);
+      }
+      if (first.outcome.reason === 'timeout' || Date.now() >= deadline) {
+        return childrenOutcome(caller, false, 'timeout', fresh);
+      }
+    }
+  }
+
+  async function waitOwnedByWatch(
+    mode: 'any' | 'all',
+    timeoutMs: number,
+    caller: string | null,
+    initial: TerminalInfo[],
+  ): Promise<WaitOutcome> {
+    const deadline = Date.now() + timeoutMs;
+    let owned = initial;
+    const watch = client.watchChildren();
+    if (!watch.connected) {
+      try {
+        await watch.ready();
+      } catch {
+        /* fall through to the core per-child path */
+      }
+    }
+    const usable = watch.connected && owned.every((child) => watch.get(child.id) !== undefined);
+    if (!usable) return waitOwnedByCore(mode, deadline, caller, owned);
+    const versions = new Map<string, number>();
+    for (const child of owned) versions.set(child.id, watch.version(child.id));
+    for (;;) {
+      const remaining = deadline - Date.now();
+      const active = owned.filter((child) => childWaitResult(child).reason === 'running');
+      if (mode === 'all' && active.length === 0) {
+        return childrenOutcome(caller, true, 'children', owned);
+      }
+      if (remaining <= 0) return childrenOutcome(caller, false, 'timeout', owned);
+      if (owned.length === 0) {
+        return mode === 'all'
+          ? childrenOutcome(caller, true, 'children', [])
+          : unavailableOutcome(caller, 'no children to wait on (worker terminals excluded)');
+      }
+      const watched = mode === 'all' ? active : owned;
+      const changed = await Promise.race(watched.map((child) =>
+        watch.changed(child.id, versions.get(child.id) ?? 0, remaining)
+          .then((woke) => ({ id: child.id, woke }))));
+      if (!watch.connected) return waitOwnedByCore(mode, deadline, caller, owned);
+      let all: TerminalInfo[];
+      try {
+        all = await client.listTerminals({ all: true });
+      } catch (err) {
+        return unavailableOutcome(caller, `could not list children while waiting: ${errText(err)}`);
+      }
+      if (caller === null) {
+        return unavailableOutcome(caller, 'no caller terminal to wait on children');
+      }
+      const fresh = all.filter((child) => isOwnedChild(child, caller));
+      if (mode === 'any') {
+        if (changed.woke) return childrenOutcome(caller, true, 'children', fresh);
+        owned = fresh;
+        for (const child of owned) {
+          if (!versions.has(child.id)) versions.set(child.id, watch.version(child.id));
+        }
+        if (Date.now() >= deadline) return childrenOutcome(caller, false, 'timeout', fresh);
+        continue;
+      }
+      owned = fresh;
+      for (const child of owned) {
+        if (!versions.has(child.id)) versions.set(child.id, watch.version(child.id));
+      }
+      if (!owned.some((child) => childWaitResult(child).reason === 'running')) {
+        return childrenOutcome(caller, true, 'children', owned);
+      }
+      if (!changed.woke || Date.now() >= deadline) {
+        return childrenOutcome(caller, false, 'timeout', owned);
+      }
+    }
+  }
+
   async function remove(record: TerminalRecord): Promise<void> {
     // Stop observation before core ends it, so a finish event cannot turn a removal into a notice.
     stopWatchers(record.id);
@@ -593,7 +774,11 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     record.endedAt = record.endedAt ?? Date.now();
     record.delivered = true;
     // Clear ownership before removal: a failed or interrupted remove must leave no marker to adopt.
-    await clearTerminalLabels(record.id);
+    if (!(await clearTerminalLabels(record.id))) {
+      throw new Error(
+        'could not clear the terminal ownership labels; the terminal will not be adopted',
+      );
+    }
     try {
       await client.remove(record.id);
     } catch (err) {
@@ -762,22 +947,59 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       return client.waitTerminal({ terminal: record.id, timeoutMs: opts.timeoutMs });
     },
     async waitChildren(children, timeoutMs): Promise<WaitOutcome> {
-      const outcome = await client.waitTerminal({ children, timeoutMs });
-      if (outcome.children.length === 0) return outcome;
-      let terminals;
-      try {
-        terminals = await client.listTerminals({ all: true });
-      } catch (err) {
-        swallow('terminal.wait-children-workers', err);
-        return outcome;
+      const started = Date.now();
+      const caller = env?.terminalId ?? null;
+      if (caller === null) {
+        return unavailableOutcome(null, 'no caller terminal to wait on children');
       }
-      const workers = new Set(terminals
+      let all: TerminalInfo[];
+      try {
+        all = await client.listTerminals({ all: true });
+      } catch (err) {
+        return unavailableOutcome(
+          caller,
+          `could not list children to exclude worker terminals: ${errText(err)}`,
+        );
+      }
+      const workers = new Set(all
         .filter((terminal) => isWorkerTerminal(terminal.labels))
         .map((terminal) => terminal.id));
-      if (workers.size === 0) return outcome;
-      const kept = outcome.children.filter((child) =>
-        child.terminal === null || !workers.has(child.terminal));
-      return kept.length === outcome.children.length ? outcome : { ...outcome, children: kept };
+      const direct = all.filter((terminal) => terminal.parent === caller);
+      if (!direct.some((terminal) => workers.has(terminal.id))) {
+        const outcome = await client.waitTerminal({ children, timeoutMs });
+        let after: TerminalInfo[];
+        try {
+          after = await client.listTerminals({ all: true });
+        } catch (err) {
+          return unavailableOutcome(
+            caller,
+            `could not verify children after wait: ${errText(err)}`,
+          );
+        }
+        const afterWorkers = new Set(after
+          .filter((terminal) => isWorkerTerminal(terminal.labels))
+          .map((terminal) => terminal.id));
+        const appeared = after.some((terminal) =>
+          terminal.parent === caller && afterWorkers.has(terminal.id));
+        const outcomeHasWorker = outcome.children.some((child) =>
+          child.terminal !== null && afterWorkers.has(child.terminal));
+        if (appeared || outcomeHasWorker) {
+          const remaining = timeoutMs - (Date.now() - started);
+          if (remaining > 0) {
+            const owned = after.filter((terminal) =>
+              terminal.parent === caller && !afterWorkers.has(terminal.id));
+            return waitOwnedByWatch(children, remaining, caller, owned);
+          }
+          const ids = afterWorkers.size > 0 ? afterWorkers : workers;
+          return stripWorkerChildren({ ...outcome, terminal: caller }, ids);
+        }
+        return stripWorkerChildren({ ...outcome, terminal: caller }, afterWorkers);
+      }
+      const owned = direct.filter((terminal) => !workers.has(terminal.id));
+      if (owned.length === 0) {
+        return unavailableOutcome(caller, 'no children to wait on (worker terminals excluded)');
+      }
+      return waitOwnedByWatch(children, timeoutMs, caller, owned);
     },
     async interrupt(record): Promise<InterruptOutcome> {
       const outcome = await client.interrupt(record.id);
@@ -802,12 +1024,22 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       record.delivered = true;
       lastStatuses.delete(record.id);
       stopWatchers(record.id);
-      await clearTerminalLabels(record.id);
+      let failure: Error | null = null;
+      if (!(await clearTerminalLabels(record.id))) {
+        failure = new Error(
+          'could not clear the terminal ownership labels; the terminal will not be adopted',
+        );
+      }
       try {
         await client.remove(record.id);
       } catch (err) {
-        swallow('terminal.remove-after-kill', err);
+        if (!isCoreErrorKind(err, 'not_found')) {
+          failure = failure === null
+            ? new Error(errText(err))
+            : new Error(`${failure.message}; remove failed: ${errText(err)}`);
+        }
       }
+      if (failure !== null) throw failure;
     },
     adopt,
     listForeign,
