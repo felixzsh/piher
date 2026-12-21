@@ -162,8 +162,11 @@ function writeCursor(file: string, value: NoticeCursorFile): void {
 }
 
 type FactRef =
-  | { source: 'settlement'; seq: number; kind: SettlementEvent['kind'] }
-  | { source: 'terminal'; seq: number; kind: TerminalNoticeKind };
+  | { source: 'settlement'; seq: number; kind: SettlementEvent['kind']; owesBody: boolean }
+  | {
+    source: 'terminal'; seq: number; kind: TerminalNoticeKind; owesBody: boolean;
+    fact: TerminalNoticeFact;
+  };
 
 export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
   let file: string | null = null;
@@ -224,8 +227,19 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     loadedTorn = parsed.torn;
     needsSeparator = parsed.torn;
     facts = [
-      ...settlements.map((event) => ({ source: 'settlement' as const, seq: event.seq, kind: event.kind })),
-      ...terminals.map((fact) => ({ source: 'terminal' as const, seq: fact.seq, kind: fact.kind })),
+      ...settlements.map((event) => ({
+        source: 'settlement' as const,
+        seq: event.seq,
+        kind: event.kind,
+        owesBody: isSettlementFact(event.kind) && event.payloadRef !== undefined,
+      })),
+      ...terminals.map((fact) => ({
+        source: 'terminal' as const,
+        seq: fact.seq,
+        kind: fact.kind,
+        owesBody: fact.row?.body != null,
+        fact,
+      })),
     ].sort((a, b) => a.seq - b.seq);
     delivered = 0;
     bodies = 0;
@@ -265,6 +279,16 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     for (const fact of terminals) terminalByKey.set(fact.key, fact);
   }
 
+  function isTerminalFactCancelled(fact: TerminalNoticeFact): boolean {
+    const prefix = `${fact.kind}:${fact.terminalId}:`;
+    if (!fact.key.startsWith(prefix)) return false;
+    const rest = fact.key.slice(prefix.length);
+    const sep = rest.indexOf(':');
+    const startedAt = Number(sep >= 0 ? rest.slice(0, sep) : rest);
+    if (!Number.isFinite(startedAt)) return false;
+    return cancelledTerminals.has(terminalIdentity(fact.terminalId, startedAt));
+  }
+
   load(opts.file);
 
   function appendSettlement(input: Omit<SettlementEvent, 'seq'>): SettlementEvent {
@@ -286,7 +310,12 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
       }
     }
     settlements.push(event);
-    facts.push({ source: 'settlement', seq, kind: event.kind });
+    facts.push({
+      source: 'settlement',
+      seq,
+      kind: event.kind,
+      owesBody: isSettlementFact(event.kind) && event.payloadRef !== undefined,
+    });
     if (isSettlementFact(event.kind)) settlementByKey.set(settlementKey(event.taskId, event.at), event);
     return event;
   }
@@ -308,7 +337,13 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
       }
     }
     terminals.push(fact);
-    facts.push({ source: 'terminal', seq, kind: fact.kind });
+    facts.push({
+      source: 'terminal',
+      seq,
+      kind: fact.kind,
+      owesBody: fact.row?.body != null,
+      fact,
+    });
     terminalByKey.set(fact.key, fact);
     return fact;
   }
@@ -361,13 +396,32 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
       if (bodySeqs !== undefined) {
         for (const bodySeq of bodySeqs) {
           if (!Number.isInteger(bodySeq) || bodySeq < 1) continue;
-          if (bodySeq <= bodies || bodySeq <= delivered) continue;
-          if (bodiesPaid.has(bodySeq)) continue;
+          if (bodySeq <= bodies || bodiesPaid.has(bodySeq)) continue;
           bodiesPaid.add(bodySeq);
           changed = true;
         }
       }
-      const next = Math.min(Math.max(bodies, seq), delivered);
+      // Exact body seqs walk the prefix forward only until the first fact whose body is still
+      // unpaid; a bare legacy seq is an assertion that everything through it was paid.
+      const limit = bodySeqs === undefined
+        ? Math.min(Math.max(bodies, seq), delivered)
+        : delivered;
+      let next = bodies;
+      for (const fact of facts) {
+        if (fact.seq <= next) continue;
+        if (fact.seq > limit) break;
+        const cancelledFact = cancelled.has(fact.seq)
+          || (fact.source === 'terminal' && isTerminalFactCancelled(fact.fact));
+        if (!fact.owesBody || cancelledFact) {
+          next = fact.seq;
+          continue;
+        }
+        if (bodiesPaid.has(fact.seq) || bodySeqs === undefined) {
+          next = fact.seq;
+          continue;
+        }
+        break;
+      }
       if (next > bodies) {
         bodies = next;
         for (const paid of [...bodiesPaid]) if (paid <= bodies) bodiesPaid.delete(paid);
@@ -406,15 +460,7 @@ export function openNoticeLedger(opts: { file: string | null }): NoticeLedger {
     },
     isTerminalCancelled: (terminalId, startedAt) =>
       cancelledTerminals.has(terminalIdentity(terminalId, startedAt)),
-    isFactCancelled(fact) {
-      const prefix = `${fact.kind}:${fact.terminalId}:`;
-      if (!fact.key.startsWith(prefix)) return false;
-      const rest = fact.key.slice(prefix.length);
-      const sep = rest.indexOf(':');
-      const startedAt = Number(sep >= 0 ? rest.slice(0, sep) : rest);
-      if (!Number.isFinite(startedAt)) return false;
-      return cancelledTerminals.has(terminalIdentity(fact.terminalId, startedAt));
-    },
+    isFactCancelled: (fact) => isTerminalFactCancelled(fact),
     repoint(next) {
       if (next === file) return;
       load(next);

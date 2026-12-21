@@ -83,7 +83,8 @@ export interface NoticeBatchPlan {
   withheld: string[];
   /** Report bytes this delivery carried inline. */
   inlineBytes: number;
-  /** The last owed seq this delivery carried: the body cursor may advance to it, and no further. */
+  /** The last owed seq this delivery carried: an upper bound for the body cursor, never a claim
+   *  that earlier bodies were paid. */
   bodiesThrough?: number;
   /** Every notice seq whose body obligation this delivery settled (in arrival order). */
   bodySeqs: number[];
@@ -183,7 +184,6 @@ export function planNoticeBatch(
       inlineBytes: bytes,
       bodySeqs: row?.bodySeq !== undefined ? [row.bodySeq] : [],
       withholding: NOTHING_HELD,
-      ...(row?.bodySeq !== undefined ? { bodiesThrough: row.bodySeq } : {}),
     };
   }
   const allowance = bodyBudget;
@@ -396,9 +396,16 @@ export function createNoticeBuffer(opts: {
    *  the same thing again adds no line, so a delivery that only repeats the last one stays quiet. */
   let said: WithholdingState | null = null;
   const settleBodies = (plan: NoticeBatchPlan | null): void => {
-    if (plan?.bodiesThrough === undefined) return;
+    if (!plan) return;
+    let seq = plan.bodiesThrough;
+    if (seq === undefined) {
+      for (const bodySeq of plan.bodySeqs) {
+        if (seq === undefined || bodySeq > seq) seq = bodySeq;
+      }
+    }
+    if (seq === undefined) return;
     try {
-      opts.onBodiesDelivered?.(plan.bodiesThrough, plan.bodySeqs);
+      opts.onBodiesDelivered?.(seq, plan.bodySeqs);
     } catch (err) {
       console.error(`piher: body cursor advance failed: ${(err as Error)?.message ?? err}`);
     }
