@@ -175,6 +175,7 @@ async function withMachineCore(
             turn: 0,
           };
           records.set(id, rec);
+          broadcast(id, 'created', wire(rec));
           if (argv.length > 0) {
             const child = spawn(argv[0]!, argv.slice(1), {
               cwd,

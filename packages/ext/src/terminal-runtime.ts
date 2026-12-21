@@ -28,7 +28,6 @@ import type { AppSpaces, AppWorkspaces } from './space-placement.ts';
 import { swallow } from './swallow.ts';
 import {
   LOG_READ_BYTES,
-  MAX_LOG_LINES,
   NOTICE_TAIL_LINES,
   TERMINAL_LABEL_KEY,
   TERMINAL_META_LABEL,
@@ -51,6 +50,8 @@ import {
 const MAX_TERMINALS = 12;
 /** A watch park is interrupted by events and reconnects; this bound only re-reads the snapshot. */
 const WATCH_PARK_MS = 24 * 60 * 60 * 1000;
+/** Lines requested per remote log read while bounded by LOG_READ_BYTES. */
+const REMOTE_LOG_CHUNK_LINES = 1000;
 
 export interface TerminalRuntimeDeps {
   client: CoreClientLike;
@@ -71,7 +72,7 @@ export interface TerminalRunInput {
   command?: string;
   argv?: readonly string[];
   name?: string;
-  cwd: string;
+  cwd?: string;
   machine?: string | null;
   env?: Record<string, string>;
   labels?: Record<string, string>;
@@ -255,7 +256,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   }
 
   async function tailFor(record: TerminalRecord, maxLines: number = NOTICE_TAIL_LINES): Promise<string> {
-    const logText = await readLogEnd(record.logPath, 'tail').catch(() => null);
+    const logText = await readLogFor(record, 'tail').catch(() => null);
     const paneText = logText === null || logText.trim() === ''
       ? await client.read(record.id, { lines: maxLines * 2 }).then((r) => r.text).catch(() => '')
       : '';
@@ -451,6 +452,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       throw new Error(`${MAX_TERMINALS} terminals are already running in this session; kill one with terminal {action: "kill", terminal: "..."} first`);
     }
     const machine = typeof input.machine === 'string' && input.machine.trim() !== '' ? input.machine.trim() : null;
+    const remote = machine !== null;
     const display = command ?? argv!.join(' ');
     const name = typeof input.name === 'string' && input.name.trim() !== ''
       ? input.name.trim().slice(0, 80)
@@ -458,8 +460,10 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     const seq = ++sequence;
     const coreName = terminalCoreName(name, seq, instanceTag);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const logPath = join(logDir, `${coreName}-${stamp}.log`);
-    if (machine === null) {
+    const logPath = remote
+      ? `.piher-terminals/${coreName}-${stamp}.log`
+      : join(logDir, `${coreName}-${stamp}.log`);
+    if (!remote) {
       try {
         await mkdir(logDir, { recursive: true });
       } catch (err) {
@@ -470,9 +474,9 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     const planned = planTerminalArgv(
       command !== undefined ? { command } : { argv: argv! },
       logPath,
-      { ensureLogDir: machine !== null },
+      remote ? { homeRelative: true } : {},
     );
-    const placement = await placementLabelsForCwd(placementCtx, input.cwd);
+    const placement = input.cwd !== undefined ? await placementLabelsForCwd(placementCtx, input.cwd) : {};
     const labels: Record<string, string> = {
       ...placement,
       ...(input.labels ?? {}),
@@ -486,12 +490,15 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
         blocking: input.blocking,
       }),
     };
+    const envPatch = remote
+      ? (input.env !== undefined && Object.keys(input.env).length > 0 ? { env: input.env } : {})
+      : { env: childEnvironment(process.env, { ...(input.env ?? {}) }) };
     let info: TerminalInfo;
     try {
       info = await client.run({
         argv: [...planned],
-        cwd: input.cwd,
-        env: childEnvironment(process.env, { ...(input.env ?? {}) }),
+        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        ...envPatch,
         labels,
         name: coreName,
         ...(machine !== null ? { on: machine } : {}),
@@ -506,7 +513,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       handle: terminalHandle(name, info.id),
       name,
       command: display,
-      cwd: input.cwd,
+      cwd: info.cwd !== '' ? info.cwd : input.cwd ?? '',
       machine: machine ?? machineFromAddress(info.id),
       logPath,
       startedAt,
@@ -536,14 +543,46 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     return null;
   }
 
-  async function readLogFor(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null> {
-    const local = await readLogEnd(record.logPath, mode).catch(() => null);
-    if (local !== null) return local;
-    if (record.machine !== null) {
-      const screen = await client.read(record.id, { lines: MAX_LOG_LINES }).catch(() => null);
-      if (screen !== null) return screen.text;
+  async function readRemoteLog(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null> {
+    const machine = record.machine;
+    if (machine === null || record.logPath === '') return null;
+    try {
+      const head = await client.fileRead({ on: machine, path: record.logPath, limit: 1 });
+      const total = head.lines;
+      if (total === 0) return '';
+      const parts: string[] = [];
+      let bytes = 0;
+      if (mode === 'head') {
+        let offset = 1;
+        while (offset <= total && bytes < LOG_READ_BYTES) {
+          const want = Math.min(REMOTE_LOG_CHUNK_LINES, total - offset + 1);
+          const chunk = await client.fileRead({ on: machine, path: record.logPath, offset, limit: want });
+          if (chunk.text === '') break;
+          parts.push(chunk.text);
+          bytes += Buffer.byteLength(chunk.text);
+          offset += want;
+        }
+        return parts.join('');
+      }
+      let end = total;
+      while (end >= 1 && bytes < LOG_READ_BYTES) {
+        const start = Math.max(1, end - REMOTE_LOG_CHUNK_LINES + 1);
+        const chunk = await client.fileRead({ on: machine, path: record.logPath, offset: start, limit: end - start + 1 });
+        if (chunk.text === '') break;
+        parts.unshift(chunk.text);
+        bytes += Buffer.byteLength(chunk.text);
+        end = start - 1;
+      }
+      return parts.join('');
+    } catch (err) {
+      if (isCoreErrorKind(err, 'not_found')) return null;
+      throw err;
     }
-    return null;
+  }
+
+  async function readLogFor(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null> {
+    if (record.machine !== null) return readRemoteLog(record, mode);
+    return readLogEnd(record.logPath, mode).catch(() => null);
   }
 
   async function exec(input: TerminalExecInput): Promise<ExecResult> {
@@ -625,7 +664,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     },
     tail: tailFor,
     readLog: readLogFor,
-    logBytes: (record) => logSize(record.logPath).catch(() => null),
+    logBytes: (record) => (record.machine !== null ? Promise.resolve(null) : logSize(record.logPath).catch(() => null)),
     async send(record, text, opts = {}) {
       if (opts.enter === false) {
         if (opts.if !== undefined) throw new Error('send with enter:false cannot use if');

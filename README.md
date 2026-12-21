@@ -19,7 +19,7 @@ its own rules.
 | Piece | Package | Agent |
 |---|---|---|
 | **pi extension** | `packages/ext` (npm: [`piher`](https://www.npmjs.com/package/piher)) | Registers `subagent` and `terminal`; starts, reads and reclaims their terminals through core; carries the agent manifests and the task records |
-| **herdr-core** | `hc` ≥ 0.1.16 | Terminal server: `terminal.run/read/wait/send/keys/interrupt/label/kill/rm`, `doc.get`/`doc.set` and `events.subscribe`, over its own socket (`HC_TERMINAL_SOCKET`) |
+| **herdr-core** | `hc` ≥ 0.1.16 | Terminal server: `terminal.run/read/wait/send/keys/interrupt/label/kill/rm/put`, `file.read/write/edit`, `machine.exec`, `doc.get`/`doc.set` and `events.subscribe`, over its own socket (`HC_TERMINAL_SOCKET`) |
 | **Herdr app** | `herdr-app` (optional) | Displays core terminals as spaces, tabs and panes; its built-in sidebar shows agents and raises blocked notifications |
 
 ## Architecture
@@ -111,12 +111,15 @@ tee their output into a permanent log.
 
 | Action | What it does |
 |---|---|
-| `run` | Start `command` or `argv` in the background (`name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
+| `run` | Start `command` or `argv` in the background (`name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`); returns the `<name>@<id>` handle and log path at once |
 | `send` | Paste `text` and submit (`enter`, `if` gate, `force` to answer a blocked program); reports delivery proved by the core (`started`) or unproven, never claiming a bare paste |
 | `keys` | Press raw key names (`enter`, `esc`, `up`, `ctrl+c`) for dialogs and TUIs |
 | `read` | A bounded `mode` (`screen`/`head`/`tail`) slice of the pane or log: `lines` (1-400), `grep`; reports incompleteness for a working full-screen program |
 | `wait` | Block on one `terminal` until `exit`/`idle`/`output` (`until`, `output`, `timeout_s`), or on `children` (`any`/`all`); a timeout is a check-in and leaves it running |
 | `interrupt` | Press the stop key and report `stopped`/`exited`/`still_working`; the terminal stays alive |
+| `exec` | Run one `argv` program with no terminal on a target `machine` (`cwd`, `env`, `timeout_s`); returns its stdout, stderr and exit code |
+| `file` | Read, write or edit a file on a target `machine` (`op`, `path`, `cwd`, `offset`/`limit`, `data`, `edits`); an absent old text refuses and writes nothing |
+| `put` | Send a local `path` beside a terminal on a machine and report where it landed |
 | `status` | One terminal's state, exit code, elapsed time, pane and log, with the last lines |
 | `list` | This session's terminals, with state, handle, name, elapsed time and log path |
 | `kill` | Kill the terminal's process tree; a killed terminal never notifies and leaves `list` |

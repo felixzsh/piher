@@ -33,6 +33,7 @@ import {
   formatTerminalStatus,
   listedTerminals,
   readLogSlice,
+  terminalLogLabel,
   terminalNoticeDetails,
   type TerminalRecord,
 } from '../terminal-core.ts';
@@ -115,10 +116,10 @@ function machineTarget(raw: unknown): string | null {
   return trimmed === '' ? null : trimmed;
 }
 
-function optionalNumber(raw: unknown, name: string): number | undefined {
+function optionalNumber(raw: unknown, name: string, minimum = 0): number | undefined {
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'number') return fail(`${name} must be a non-negative number`);
-  if (!Number.isFinite(raw) || raw < 0) return fail(`${name} must be a non-negative number`);
+  if (typeof raw !== 'number') return fail(`${name} must be at least ${minimum}`);
+  if (!Number.isFinite(raw) || raw < minimum) return fail(`${name} must be at least ${minimum}`);
   return Math.floor(raw);
 }
 
@@ -202,10 +203,11 @@ export default function terminalPlugin(ctx: Context): void {
     if ((command === '') === (argv === undefined)) {
       return fail('provide exactly one of command (shell line) or argv (program)');
     }
-    const cwd = typeof params?.cwd === 'string' && params.cwd.trim() !== ''
-      ? params.cwd.trim()
-      : (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
     const machine = machineTarget(params?.machine);
+    const explicitCwd = typeof params?.cwd === 'string' && params.cwd.trim() !== '' ? params.cwd.trim() : undefined;
+    const cwd = explicitCwd ?? (machine === null
+      ? (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd()
+      : undefined);
     const timeoutS = clampTimeoutS(
       params?.timeout_s,
       policy.defaultTimeoutS ?? DEFAULT_TIMEOUT_S,
@@ -218,7 +220,7 @@ export default function terminalPlugin(ctx: Context): void {
         ...(command !== '' ? { command } : {}),
         ...(argv !== undefined ? { argv } : {}),
         ...(typeof params?.name === 'string' ? { name: params.name } : {}),
-        cwd,
+        ...(cwd !== undefined ? { cwd } : {}),
         ...(machine !== null ? { machine } : {}),
         env: stringRecord(params?.env),
         labels: stringRecord(params?.labels),
@@ -230,7 +232,7 @@ export default function terminalPlugin(ctx: Context): void {
     }
     const text = [
       `terminal ${record.handle} started (pane ${record.id}${record.machine !== null ? ` on ${record.machine}` : ''}).`,
-      `log: ${record.logPath}`,
+      `log: ${terminalLogLabel(record)}`,
       'You will be told once when it exits (exit code, last lines, log path). Keep working or end your turn.',
       `A check-in arrives after ${record.timeoutS}s if it is still running; the terminal keeps running.`,
     ].join('\n');
@@ -270,7 +272,7 @@ export default function terminalPlugin(ctx: Context): void {
         body = slice.text;
         filtered = { total: slice.total, shown: slice.shown };
       }
-      const header = `${record.handle} · screen${buffer.complete ? '' : ' · incomplete'} · ${record.logPath}`;
+      const header = `${record.handle} · screen${buffer.complete ? '' : ' · incomplete'} · ${terminalLogLabel(record)}`;
       const incomplete = buffer.complete
         ? null
         : `incomplete: showing only the screen (${buffer.why ?? buffer.how ?? 'not scrollable'}); history is not included.`;
@@ -289,12 +291,18 @@ export default function terminalPlugin(ctx: Context): void {
           lines,
           ...(filtered !== null ? filtered : {}),
           logPath: record.logPath,
+          ...(record.machine !== null ? { machine: record.machine } : {}),
         },
       };
     }
-    const text = await service.readLog(record, mode);
+    let text: string | null;
+    try {
+      text = await service.readLog(record, mode);
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `read failed: ${errText(err)}`);
+    }
     if (text === null) {
-      return fail(`no log for ${record.handle} at ${record.logPath} (the terminal may have failed to start)`);
+      return fail(`no log for ${record.handle} at ${terminalLogLabel(record)} (the terminal may have failed to start)`);
     }
     const slice = readLogSlice(text, {
       mode,
@@ -304,14 +312,26 @@ export default function terminalPlugin(ctx: Context): void {
     if (!slice.ok) return fail(slice.error);
     if (slice.total === 0) {
       return {
-        content: [{ type: 'text' as const, text: `${record.handle}: no matching lines in ${mode} of ${record.logPath}` }],
-        details: { handle: record.handle, total: 0, shown: 0, logPath: record.logPath },
+        content: [{ type: 'text' as const, text: `${record.handle}: no matching lines in ${mode} of ${terminalLogLabel(record)}` }],
+        details: {
+          handle: record.handle,
+          total: 0,
+          shown: 0,
+          logPath: record.logPath,
+          ...(record.machine !== null ? { machine: record.machine } : {}),
+        },
       };
     }
-    const header = `${record.handle} · ${mode} ${slice.shown}/${slice.total} matching lines · ${record.logPath}`;
+    const header = `${record.handle} · ${mode} ${slice.shown}/${slice.total} matching lines · ${terminalLogLabel(record)}`;
     return {
       content: [{ type: 'text' as const, text: `${header}\n${slice.text}` }],
-      details: { handle: record.handle, total: slice.total, shown: slice.shown, logPath: record.logPath },
+      details: {
+        handle: record.handle,
+        total: slice.total,
+        shown: slice.shown,
+        logPath: record.logPath,
+        ...(record.machine !== null ? { machine: record.machine } : {}),
+      },
     };
   }
 
@@ -531,7 +551,8 @@ export default function terminalPlugin(ctx: Context): void {
   async function executeExec(params: ToolParams) {
     if (!client.available || !env) return fail(`terminal: ${CORE_REQUIRED}`);
     const argv = params?.argv;
-    if (!Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== 'string' || entry === '')) {
+    if (!Array.isArray(argv) || argv.length === 0 || argv[0] === ''
+      || argv.some((entry) => typeof entry !== 'string')) {
       return fail('exec needs a non-empty argv program (no shell)');
     }
     const machine = machineTarget(params?.machine);
@@ -585,7 +606,7 @@ export default function terminalPlugin(ctx: Context): void {
     const machine = machineTarget(params?.machine);
     const cwd = typeof params?.cwd === 'string' && params.cwd.trim() !== '' ? params.cwd.trim() : undefined;
     if (op === 'read') {
-      const offset = optionalNumber(params?.offset, 'offset');
+      const offset = optionalNumber(params?.offset, 'offset', 1);
       const limit = optionalNumber(params?.limit, 'limit');
       let result;
       try {

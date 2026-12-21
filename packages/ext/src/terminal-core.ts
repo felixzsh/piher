@@ -116,11 +116,12 @@ export function shellQuote(value: string): string {
 export function planTerminalArgv(
   input: { command?: string; argv?: readonly string[] },
   logPath: string,
-  opts: { ensureLogDir?: boolean } = {},
+  opts: { homeRelative?: boolean } = {},
 ): readonly string[] {
   if (input.argv !== undefined) {
-    const script = opts.ensureLogDir
-      ? 'log=$1; shift; mkdir -p "$(dirname "$log")" && "$@" 2>&1 | tee -a "$log"'
+    const script = opts.homeRelative
+      ? 'log=$1; shift; case "$log" in /*) ;; *) log="$HOME/$log" ;; esac; '
+        + 'mkdir -p "${log%/*}" && "$@" 2>&1 | tee -a "$log"'
       : 'log=$1; shift; "$@" 2>&1 | tee -a "$log"';
     return [
       'bash', '-o', 'pipefail', '-c',
@@ -130,15 +131,10 @@ export function planTerminalArgv(
   }
   const body = (input.command ?? '').replace(/\s+$/, '');
   const pipeline = `{\n${body}\n} 2>&1 | tee -a ${shellQuote(logPath)}`;
-  const script = opts.ensureLogDir
-    ? `mkdir -p ${shellQuote(logDirOf(logPath))} && ${pipeline}`
-    : pipeline;
+  if (!opts.homeRelative) return ['bash', '-o', 'pipefail', '-c', pipeline];
+  const script = `log=${shellQuote(logPath)}; case "$log" in /*) ;; *) log="$HOME/$log" ;; esac; `
+    + `mkdir -p "\${log%/*}" && {\n${body}\n} 2>&1 | tee -a "$log"`;
   return ['bash', '-o', 'pipefail', '-c', script];
-}
-
-function logDirOf(path: string): string {
-  const slash = path.lastIndexOf('/');
-  return slash <= 0 ? '/' : path.slice(0, slash);
 }
 
 /** A check-in seconds value: clamped, never zero unless a test policy allows it. */
@@ -365,6 +361,11 @@ export function terminalOutcome(record: TerminalRecord): string {
   }
 }
 
+/** The log path as a caller sees it: remote logs name their machine. */
+export function terminalLogLabel(record: TerminalRecord): string {
+  return record.machine !== null ? `${record.machine}:${record.logPath}` : record.logPath;
+}
+
 /**
  * Model-facing notice for a terminal that ended. Everything needed to act without polling: what ran,
  * where, how it ended, the last lines, and how to read more from the log.
@@ -375,7 +376,7 @@ export function formatTerminalNotice(record: TerminalRecord, tail: string): stri
   if (tail.trim() !== '') lines.push('Last output:', tail);
   else lines.push('No output.');
   lines.push(
-    `Full output: ${record.logPath} — read a bounded slice with `
+    `Full output: ${terminalLogLabel(record)} — read a bounded slice with `
       + `terminal {action: "read", terminal: "${record.handle}", mode: "tail", lines: 200, grep: "..."}.`,
   );
   return lines.join('\n');
@@ -430,7 +431,7 @@ export function formatTerminalStatus(record: TerminalRecord, now: number): strin
     `cwd: ${record.cwd}`,
     `machine: ${record.machine ?? 'local'}`,
     `state: ${terminalOutcome(record)} · ${formatDuration(ended - record.startedAt)}`,
-    `pane: ${record.id} · log: ${record.logPath}`,
+    `pane: ${record.id} · log: ${terminalLogLabel(record)}`,
   ];
   return lines.join('\n');
 }
@@ -460,7 +461,7 @@ export function isInside(root: string, dir: string): boolean {
 export function formatTerminalListLine(record: TerminalRecord, now: number, sessionCwd?: string | null): string {
   const ended = record.endedAt ?? now;
   const away = sessionCwd && !isInside(sessionCwd, record.cwd) ? ` · in ${record.cwd}` : '';
-  return `${record.handle} · ${terminalOutcome(record)} · ${record.name} · ${formatDuration(ended - record.startedAt)} · ${record.logPath}${away}`;
+  return `${record.handle} · ${terminalOutcome(record)} · ${record.name} · ${formatDuration(ended - record.startedAt)} · ${terminalLogLabel(record)}${away}`;
 }
 
 /** The `details` a renderer needs; never the whole notice text. */
