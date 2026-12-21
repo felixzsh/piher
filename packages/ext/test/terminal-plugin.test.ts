@@ -1080,6 +1080,115 @@ test('an unknown machine is refused naming hc machine ls', withCleanup(async () 
   }
 }));
 
+test('a remote run omits cwd and local environment unless the caller passes them', withCleanup(async (cleanup) => {
+  cleanup.env().set('PIHER_TEST_SECRET', 'local-secret');
+  const runs: RunOptions[] = [];
+  const terminals: TerminalInfo[] = [];
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        runs.push(opts);
+        const id = opts.on === 'rohan' ? 'rohan/t7' : `t${runs.length + 20}`;
+        const info = terminalInfo({ id, name: opts.name ?? null, cwd: opts.cwd ?? '/remote/home', labels: { ...opts.labels } });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => controlledWatch(() => terminals).watch,
+    },
+  });
+  try {
+    const remote = await runTerminal(
+      pi,
+      { action: 'run', command: 'echo hi', name: 'nocwd', machine: 'rohan' },
+      '/session/cwd',
+    );
+    assert.equal(runs[0]!.cwd, undefined, 'remote run leaves cwd to the machine home');
+    assert.equal(runs[0]!.env, undefined, 'remote run sends no local environment');
+    const status = await runTerminal(pi, { action: 'status', terminal: String(remote.details?.handle) });
+    assert.match(status.content[0]!.text, /cwd: \/remote\/home/, 'the record takes cwd from the core result');
+    await runTerminal(pi, { action: 'run', command: 'echo hi', name: 'withenv', machine: 'rohan', env: { PUBLIC: '1' } });
+    assert.deepEqual(runs[1]!.env, { PUBLIC: '1' });
+    assert.equal(JSON.stringify(runs[1]!.env ?? {}).includes('local-secret'), false);
+    assert.equal(JSON.stringify(runs[1]!.env ?? {}).includes('PATH'), false);
+    await runTerminal(pi, { action: 'run', command: 'echo hi', name: 'local' }, '/session/cwd');
+    assert.equal(runs[2]!.cwd, '/session/cwd', 'local run keeps the session cwd default');
+    assert.equal(runs[2]!.on, undefined);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('a remote run writes its log under the remote home and reads it bounded through remote files', withCleanup(async () => {
+  const lines = Array.from({ length: 600 }, (_, i) => `line-${i + 1}`);
+  const body = `${lines.join('\n')}\n`;
+  const runs: RunOptions[] = [];
+  const fileReads: Array<{ on: string; path: string; offset?: number; limit?: number }> = [];
+  let screenReads = 0;
+  const { pi, root } = await mountTerminal({
+    deps: { logDir: '/local/piher-logs' },
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        runs.push(opts);
+        return terminalInfo({
+          id: 'rohan/t7', name: opts.name ?? null, cwd: '/remote/home', labels: { ...opts.labels }, parent: 't0',
+        });
+      },
+      watchChildren: () => controlledWatch(() => []).watch,
+      read: async () => {
+        screenReads += 1;
+        return { text: 'screen-fallback', complete: true };
+      },
+      fileRead: async (opts) => {
+        fileReads.push(opts);
+        const all = body.replace(/\n$/, '').split('\n');
+        const from = opts.offset ?? 1;
+        const slice = all.slice(from - 1, opts.limit === undefined ? undefined : from - 1 + opts.limit);
+        return {
+          text: slice.length === 0 ? '' : `${slice.join('\n')}\n`,
+          first: slice.length === 0 ? 0 : from,
+          last: slice.length === 0 ? 0 : from + slice.length - 1,
+          lines: all.length,
+        };
+      },
+    },
+  });
+  try {
+    const started = await runTerminal(pi, { action: 'run', command: 'echo hi', name: 'remotelog', machine: 'rohan' });
+    const logPath = String(started.details?.logPath);
+    assert.match(logPath, /^\.piher-terminals\//);
+    assert.doesNotMatch(logPath, /\/local\/piher-logs/);
+    assert.doesNotMatch(runs[0]!.argv!.join(' '), /\/local\/piher-logs/);
+    assert.match(runs[0]!.argv!.join(' '), /\$HOME/);
+    const handle = String(started.details?.handle);
+    const tail = await runTerminal(pi, { action: 'read', terminal: handle, mode: 'tail', lines: 5 });
+    const tailText = tail.content[0]!.text;
+    assert.match(tailText, /line-600/);
+    assert.match(tailText, /line-596/);
+    assert.doesNotMatch(tailText, /line-1\n/);
+    assert.equal(tail.details?.shown, 5);
+    assert.equal(tail.details?.total, 600);
+    const head = await runTerminal(pi, { action: 'read', terminal: handle, mode: 'head', lines: 3 });
+    assert.match(head.content[0]!.text, /line-1\n/);
+    assert.doesNotMatch(head.content[0]!.text, /line-600/);
+    const grep = await runTerminal(pi, { action: 'read', terminal: handle, mode: 'tail', lines: 10, grep: 'line-450' });
+    assert.match(grep.content[0]!.text, /line-450/);
+    assert.equal(grep.details?.shown, 1);
+    const bounded = await runTerminal(pi, { action: 'read', terminal: handle, mode: 'head', lines: 500 });
+    assert.equal(bounded.details?.shown, 400);
+    assert.match(bounded.content[0]!.text, /line-400\b/);
+    assert.doesNotMatch(bounded.content[0]!.text, /line-401\b/);
+    assert.equal(screenReads, 0, 'remote log reads never fall back to screen text');
+    assert.ok(fileReads.length > 0);
+    assert.ok(fileReads.every((opts) => opts.on === 'rohan' && opts.path === logPath));
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
 test('exec returns stdout and exit code without creating a terminal', withCleanup(async () => {
   const calls: unknown[] = [];
   let ranTerminal = false;
@@ -1116,9 +1225,16 @@ test('exec returns stdout and exit code without creating a terminal', withCleanu
       on: 'rohan', argv: ['sh', '-c', 'echo hello'], cwd: '/repo', env: { A: '1' }, timeout: 30,
     });
     assert.equal(ranTerminal, false, 'exec creates no terminal');
+    const emptyArg = await runTerminal(pi, {
+      action: 'exec', argv: ['git', 'commit', '-m', ''], machine: 'rohan', cwd: '/repo',
+    });
+    assert.equal(emptyArg.details?.exitCode, 7);
+    assert.deepEqual((calls[1] as { argv?: string[] }).argv, ['git', 'commit', '-m', '']);
+    const emptyList = await runTerminalRejects(pi, { action: 'exec', argv: [], machine: 'rohan' });
+    assert.match(emptyList, /non-empty argv/);
     const localErr = await runTerminalRejects(pi, { action: 'exec', argv: ['echo', 'hi'] });
     assert.match(localErr, /bash/);
-    assert.equal(calls.length, 1, 'a local exec never reaches the core');
+    assert.equal(calls.length, 2, 'a local exec and an empty argv never reach the core');
   } finally {
     await root.fiber.dispose();
   }
@@ -1181,6 +1297,11 @@ test('file round-trips write/read/edit on a machine and an absent old text write
     });
     assert.match(refused, /old text not found once/);
     assert.equal(files.get('rohan:/w:notes.txt'), 'alpha\ngamma\n', 'absent old text writes nothing');
+    const offsetErr = await runTerminalRejects(pi, {
+      action: 'file', op: 'read', machine: 'rohan', cwd: '/w', path: 'notes.txt', offset: 0,
+    });
+    assert.match(offsetErr, /offset/);
+    assert.match(offsetErr, /1/);
     for (const op of ['read', 'write', 'edit'] as const) {
       const params = op === 'read'
         ? { action: 'file', op, path: 'x' }

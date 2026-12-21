@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import extension from '../../src/index.ts';
 import { TERMINAL_NOTICE_CUSTOM_TYPE } from '../../src/terminal-core.ts';
@@ -151,9 +151,11 @@ async function withMachineCore(
           const id = on === MACHINE ? `${MACHINE}/t${++nextId}` : `t${++nextId}`;
           const argv = Array.isArray(req.params.argv) ? req.params.argv.map(String) : [];
           const cwd = typeof req.params.cwd === 'string' ? req.params.cwd : remoteRoot;
-          const env = req.params.env && typeof req.params.env === 'object'
-            ? req.params.env as Record<string, string>
-            : { ...process.env } as Record<string, string>;
+          const env = on === MACHINE
+            ? { ...process.env, ...((req.params.env ?? {}) as Record<string, string>), HOME: remoteRoot }
+            : req.params.env && typeof req.params.env === 'object'
+              ? req.params.env as Record<string, string>
+              : { ...process.env } as Record<string, string>;
           const labels: Record<string, string> = {};
           if (req.params.labels && typeof req.params.labels === 'object') {
             for (const [k, v] of Object.entries(req.params.labels as Record<string, unknown>)) {
@@ -365,7 +367,8 @@ test('configured machine: remote run, exec, file and put cross the core wire and
     env.set('HC_TERMINAL_SOCKET', core.socketPath);
     env.set('HC_TERMINAL_ID', 't0');
     env.set('PI_CODING_AGENT_DIR', cleanup.tempDir('machine-agent').path);
-    env.set('PIHER_TERMINALS_DIR', cleanup.tempDir('machine-logs').path);
+    const localLogs = cleanup.tempDir('machine-logs').path;
+    env.set('PIHER_TERMINALS_DIR', localLogs);
     const pi = fakePi();
     await extension(pi as never);
     try {
@@ -399,8 +402,24 @@ test('configured machine: remote run, exec, file and put cross the core wire and
       assert.match(notice.content, /exited with code 5/);
       assert.match(notice.content, /remote-alpha/);
       assert.equal(notice.details.exitCode, 5);
+      const remoteLog = String(started.details.logPath);
+      assert.match(remoteLog, /^\.piher-terminals\//);
+      assert.equal(remoteLog.includes(localLogs), false, 'the remote log path is not the local log directory');
+      assert.ok(existsSync(resolve(remoteRoot, remoteLog)), 'the log lives on the machine');
+      assert.deepEqual(readdirSync(localLogs), [], 'a remote run creates no local log');
       const read = await call({ action: 'read', terminal: handle, mode: 'tail', lines: 5 });
       assert.match(read.text, /remote-alpha/);
+
+      // A remote run without cwd lets core use the machine home; no local env travels.
+      const noCwd = await call({ action: 'run', command: 'echo no-cwd-ok; exit 2', name: 'nocwd', machine: MACHINE });
+      const noCwdCall = [...core.calls].reverse().find((entry) => entry.method === 'terminal.run')!;
+      assert.equal('cwd' in noCwdCall.params, false, 'remote run without cwd omits cwd');
+      assert.equal('env' in noCwdCall.params, false, 'remote run sends no local environment');
+      assert.match(String(noCwd.details.handle), /^nocwd@rohan\/t\d+$/);
+      await waitFor(() => terminalNotices(pi).length >= 2);
+      const noCwdNotice = terminalNotices(pi).find((entry) => String(entry.details.handle).startsWith('nocwd@'))!;
+      assert.match(noCwdNotice.content, /no-cwd-ok/);
+      assert.equal(noCwdNotice.details.exitCode, 2);
 
       // exec: exact stdout/exit code and no terminal created.
       const runsBefore = core.calls.filter((entry) => entry.method === 'terminal.run').length;

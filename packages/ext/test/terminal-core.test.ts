@@ -108,18 +108,20 @@ test('argv runs the exact program arguments with no shell parsing and still tees
   assert.deepEqual(argv.slice(7), ['bun', 'dev', '--flag']);
 });
 
-test('a remote address names its machine and a remote plan ensures the log directory', () => {
+test('a remote address names its machine and a remote plan writes under the remote home', () => {
   assert.equal(machineFromAddress('rohan/t7'), 'rohan');
   assert.equal(machineFromAddress('t7'), null);
   assert.equal(machineFromAddress(''), null);
   assert.match(unknownMachineMessage('ghost'), /unknown machine "ghost"/);
   assert.match(unknownMachineMessage('ghost'), /hc machine ls/);
-  const remote = planTerminalArgv({ command: 'echo hi' }, '/tmp/piher-terminals/x.log', { ensureLogDir: true });
+  const remote = planTerminalArgv({ command: 'echo hi' }, '.piher-terminals/x.log', { homeRelative: true });
   assert.match(remote[4]!, /mkdir -p/);
-  assert.match(remote[4]!, /\/tmp\/piher-terminals/);
-  assert.match(remote[4]!, /tee -a '\/tmp\/piher-terminals\/x\.log'/);
-  const remoteArgv = planTerminalArgv({ argv: ['echo', 'hi'] }, '/tmp/piher-terminals/x.log', { ensureLogDir: true });
+  assert.match(remote[4]!, /\$HOME/);
+  assert.match(remote[4]!, /\.piher-terminals/);
+  assert.doesNotMatch(remote[4]!, /\/tmp\/piher-terminals/);
+  const remoteArgv = planTerminalArgv({ argv: ['echo', 'hi'] }, '.piher-terminals/x.log', { homeRelative: true });
   assert.match(remoteArgv[4]!, /mkdir -p/);
+  assert.match(remoteArgv[4]!, /\$HOME/);
   assert.match(remoteArgv[4]!, /"\$@"/);
 });
 
