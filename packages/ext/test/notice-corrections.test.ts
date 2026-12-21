@@ -328,3 +328,70 @@ test('terminal replay does not pay an unread settlement body ahead of its row', 
     repo.dispose();
   }
 });
+
+test('terminal replay at seq 4 does not skip withheld settlement bodies 2-3', async () => {
+  const repo = tempRepo();
+  try {
+    const first = createNoticeService({
+      pi: fakePi(),
+      client: fakeCore(),
+      getSessionId: () => 'sess-replay-gap',
+      getCwd: () => repo.path,
+      isBusy: () => true,
+      cardsRendered: true,
+    });
+    for (const i of [1, 2, 3]) {
+      first.ledger.append({
+        at: i * 1_000, taskId: `task-${i}`, pane: `p${i}`, turn: 1, kind: 'settled', payloadRef: `piher.rep.p${i}`,
+      });
+    }
+    for (const seq of [1, 2, 3]) first.ledger.markDelivered(seq);
+    first.ledger.markBodiesDelivered(1);
+    first.publishTerminal({
+      kind: 'exit', terminalId: 't7', startedAt: 900, key: 'exit:t7:900',
+      content: 'Terminal build@t7 finished.', details: { handle: 'build@t7' }, wake: true,
+      row: { id: 'build@t7#exit:t7:900', description: 'make', outcome: 'exited', body: null },
+    });
+    assert.equal(first.ledger.deliveredSeq(), 3);
+    assert.equal(first.ledger.bodiesDeliveredSeq(), 1);
+
+    const docGet = async (name: string) => {
+      const match = /^piher\.rep\.p([123])$/.exec(name);
+      if (!match) return { value: null, version: 0 };
+      const i = Number(match[1]);
+      return {
+        value: {
+          taskId: `task-${i}`, turn: 1, stopReason: 'stop', session: null,
+          text: `REPORT: report ${i}`, at: i * 1_000,
+        },
+        version: 1,
+      };
+    };
+    const secondPi = fakePi();
+    const second = createNoticeService({
+      pi: secondPi,
+      client: fakeCore({ docGet }),
+      getSessionId: () => 'sess-replay-gap',
+      getCwd: () => repo.path,
+      isBusy: () => false,
+      cardsRendered: true,
+    });
+    await second.replayUnreadTerminal();
+    await tick();
+    assert.equal(sentText(secondPi).length, 1, 'the terminal notice is delivered');
+    assert.equal(second.ledger.deliveredSeq(), 4, 'its row is accepted');
+    assert.equal(second.ledger.bodiesDeliveredSeq(), 1, 'the body cursor cannot jump over unpaid bodies 2-3');
+    assert.equal(second.ledger.isBodyDelivered(2), false);
+    assert.equal(second.ledger.isBodyDelivered(3), false);
+
+    await second.flush('followUp');
+    const sent = sentText(secondPi);
+    assert.equal(sent.length, 2, 'the withheld settlement bodies arrive later');
+    assert.match(sent[1]!, /REPORT: report 2/);
+    assert.match(sent[1]!, /REPORT: report 3/);
+    assert.equal(second.ledger.isBodyDelivered(2), true);
+    assert.equal(second.ledger.isBodyDelivered(3), true);
+  } finally {
+    repo.dispose();
+  }
+});
