@@ -131,19 +131,6 @@ test('send: the core\'s own started/status/turn come back, and a missing word is
   });
 });
 
-test('waitForOutput: output → matched, check-in → timeout, a core refusal → unavailable', async () => {
-  const answers: Answer[] = [
-    { result: { terminal: 't2', ended: true, reason: 'output', turn: 0, children: [] } },
-    { result: { terminal: 't2', ended: false, reason: 'timeout', turn: 0, children: [] } },
-    { error: { kind: 'finished', message: 'over' } },
-  ];
-  await withCore(() => answers.shift()!, async (client) => {
-    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: true });
-    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: false, reason: 'timeout' });
-    assert.deepEqual(await client.waitForOutput('t2', 'READY', 1000), { matched: false, reason: 'unavailable' });
-  });
-});
-
 test('waitTerminal: idle/status, output, children and refusals decode to one shape', async () => {
   const answers: Answer[] = [
     { result: { terminal: 't2', ended: true, reason: 'status', status: 'idle', turn: 2, children: [] } },
@@ -154,6 +141,7 @@ test('waitTerminal: idle/status, output, children and refusals decode to one sha
         children: [{ terminal: 't2', ended: true, reason: 'exit', exit_code: 3, status: null, turn: 1, children: [] }],
       },
     },
+    { result: { terminal: 't2', ended: false, reason: 'message', status: 'working', turn: 2, from: 't0', children: [] } },
     { error: { kind: 'finished', message: 'over' } },
   ];
   await withCore(() => answers.shift()!, async (client, calls) => {
@@ -170,10 +158,14 @@ test('waitTerminal: idle/status, output, children and refusals decode to one sha
     });
     assert.equal(calls[2]!.params.children, 'any');
     assert.equal('terminal' in calls[2]!.params, false);
+    assert.deepEqual(await client.waitTerminal({ terminal: 't2', timeoutMs: 1000 }), {
+      terminal: 't2', ended: false, reason: 'message', status: 'working', exitCode: null, turn: 2, from: 't0', children: [],
+    });
     const unavailable = await client.waitTerminal({ terminal: 't2', timeoutMs: 1000 });
     assert.equal(unavailable.reason, 'unavailable');
     assert.equal(unavailable.unavailable, true);
     assert.equal(unavailable.ended, false);
+    assert.match((unavailable as { error?: string }).error ?? '', /finished: over/);
   });
 });
 

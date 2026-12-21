@@ -8,7 +8,7 @@ import {
   TERMINAL_NOTICE_CUSTOM_TYPE,
   encodeTerminalMeta,
 } from '../src/terminal-core.ts';
-import type { RunOptions, TerminalInfo, WorkerWatch } from '../src/core-client.ts';
+import { CoreError, type RunOptions, type TerminalInfo, type WaitOutcome, type WorkerWatch } from '../src/core-client.ts';
 import { fire, mountTerminal, runTerminal, runTerminalRejects, terminalInfo, withCleanup, type FakePi } from './test-utils.ts';
 
 async function waitFor(cond: () => boolean, ms = 3_000): Promise<void> {
@@ -538,21 +538,23 @@ test('keys presses raw keys and interrupt reports stopped while the terminal sta
   }
 }));
 
-test('wait on an output pattern matches, a timeout stays a check-in, and children wait passes through', withCleanup(async () => {
+test('wait preserves the core outcome, message reason and unavailable detail; children do too', withCleanup(async () => {
   const terminals: TerminalInfo[] = [];
   const watchCtl = controlledWatch(() => terminals);
-  const outputRequests: Array<{ id: string; text: string; timeoutMs: number }> = [];
   const waitRequests: Array<{ terminal?: string; children?: 'any' | 'all'; output?: string; timeoutMs: number }> = [];
-  const outputOutcomes = [
-    { matched: true as const },
-    { matched: false as const, reason: 'timeout' as const },
-  ];
-  const outcomes = [
-    { terminal: 't18', ended: true, reason: 'status', status: 'idle', exitCode: null, turn: 1, from: null, children: [] },
+  const outcomes: Array<WaitOutcome & { error?: string }> = [
+    { terminal: 't18', ended: true, reason: 'output', status: 'working', exitCode: null, turn: 2, from: null, children: [] },
+    { terminal: 't18', ended: true, reason: 'exit', status: null, exitCode: 7, turn: 2, from: null, children: [] },
+    { terminal: 't18', ended: true, reason: 'status', status: 'blocked', exitCode: null, turn: 2, from: null, children: [] },
+    { terminal: 't18', ended: true, reason: 'error', status: 'error', exitCode: null, turn: 2, from: null, children: [] },
+    { terminal: 't18', ended: false, reason: 'timeout', status: 'working', exitCode: null, turn: 2, from: null, children: [] },
+    { terminal: 't18', ended: false, reason: 'message', status: 'working', exitCode: null, turn: 2, from: 't0', children: [] },
     {
       terminal: 't0', ended: true, reason: 'children', status: null, exitCode: null, turn: 0, from: null,
       children: [{ terminal: 't18', ended: true, reason: 'exit', status: null, exitCode: 3, turn: 1, from: null, children: [] }],
     },
+    { terminal: 't18', ended: false, reason: 'unavailable', status: null, exitCode: null, turn: 0, from: null, children: [], unavailable: true, error: 'unavailable: core overloaded' },
+    { terminal: null, ended: false, reason: 'unavailable', status: null, exitCode: null, turn: 0, from: null, children: [], unavailable: true, error: 'needs_target: no children to wait on' },
   ];
   const { pi, root } = await mountTerminal({
     client: {
@@ -565,10 +567,6 @@ test('wait on an output pattern matches, a timeout stays a check-in, and childre
       getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
       listTerminals: async () => [...terminals],
       watchChildren: () => watchCtl.watch,
-      waitForOutput: async (id, text, timeoutMs) => {
-        outputRequests.push({ id, text, timeoutMs });
-        return outputOutcomes.shift()!;
-      },
       waitTerminal: async (req) => {
         waitRequests.push(req);
         return outcomes.shift()!;
@@ -577,31 +575,61 @@ test('wait on an output pattern matches, a timeout stays a check-in, and childre
   });
   try {
     await runTerminal(pi, { action: 'run', command: 'bun dev', name: 'web', cwd: '/repo' });
+
     const matched = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
-    const matchedText = matched.content.map((block) => block.text).join('\n');
-    assert.match(matchedText, /READY|matched/);
+    assert.match(matched.content.map((block) => block.text).join('\n'), /READY|matched/);
     assert.equal(matched.details?.matched, true);
     assert.equal(matched.details?.reason, 'output');
-    assert.deepEqual(outputRequests[0], { id: 't18', text: 'READY', timeoutMs: 5_000 });
+    assert.deepEqual(waitRequests[0], { terminal: 't18', output: 'READY', timeoutMs: 5_000 });
 
-    const timedOut = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
-    const timedOutText = timedOut.content.map((block) => block.text).join('\n');
-    assert.match(timedOutText, /timeout|still running/i);
+    const exited = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
+    const exitedText = exited.content.map((block) => block.text).join('\n');
+    assert.match(exitedText, /exited with code 7/);
+    assert.equal(exited.details?.reason, 'exit');
+    assert.equal(exited.details?.ended, true);
+    assert.equal(exited.details?.exitCode, 7);
+    assert.doesNotMatch(exitedText, /unavailable|timed out|could not wait/i);
+
+    const blocked = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
+    const blockedText = blocked.content.map((block) => block.text).join('\n');
+    assert.equal(blocked.details?.reason, 'status');
+    assert.equal(blocked.details?.status, 'blocked');
+    assert.match(blockedText, /status.*blocked|blocked/);
+    assert.doesNotMatch(blockedText, /unavailable|timed out|could not wait/i);
+
+    const errored = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'output', output: 'READY', timeout_s: 5 });
+    const erroredText = errored.content.map((block) => block.text).join('\n');
+    assert.equal(errored.details?.reason, 'error');
+    assert.equal(errored.details?.status, 'error');
+    assert.doesNotMatch(erroredText, /unavailable|timed out|could not wait/i);
+
+    const timedOut = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'idle', timeout_s: 5 });
+    assert.match(timedOut.content.map((block) => block.text).join('\n'), /timed out|check-in/i);
     assert.equal(timedOut.details?.ended, false);
     assert.equal(timedOut.details?.reason, 'timeout');
-    const status = await runTerminal(pi, { action: 'status', terminal: 'web@t18' });
-    assert.match(status.content.map((block) => block.text).join('\n'), /state: running/);
+    assert.equal(timedOut.details?.timeout, true);
+    assert.equal(waitRequests[4]?.terminal, 't18');
+    assert.equal(waitRequests[4]?.output, undefined);
 
-    const idle = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'idle', timeout_s: 5 });
-    assert.equal(idle.details?.reason, 'status');
-    assert.equal(idle.details?.status, 'idle');
-    assert.equal(waitRequests[0]?.terminal, 't18');
-    assert.equal(waitRequests[0]?.output, undefined);
+    const messaged = await runTerminal(pi, { action: 'wait', terminal: 'web@t18', until: 'idle', timeout_s: 5 });
+    const messagedText = messaged.content.map((block) => block.text).join('\n');
+    assert.match(messagedText, /message/);
+    assert.match(messagedText, /t0/);
+    assert.doesNotMatch(messagedText, /timed out|check-in|could not wait/i);
+    assert.equal(messaged.details?.reason, 'message');
+    assert.equal(messaged.details?.ended, false);
+    assert.equal(messaged.details?.timeout, false);
+    assert.equal(messaged.details?.from, 't0');
 
     const children = await runTerminal(pi, { action: 'wait', children: 'any', timeout_s: 5 });
-    assert.equal(waitRequests[1]?.children, 'any');
-    assert.equal(waitRequests[1]?.terminal, undefined);
+    assert.equal(waitRequests[6]?.children, 'any');
+    assert.equal(waitRequests[6]?.terminal, undefined);
+    assert.equal(waitRequests[6]?.output, undefined);
+    assert.equal(children.details?.reason, 'children');
     assert.match(children.content.map((block) => block.text).join('\n'), /t18|children/i);
+
+    assert.match(await runTerminalRejects(pi, { action: 'wait', terminal: 'web@t18', until: 'idle', timeout_s: 5 }), /core overloaded/);
+    assert.match(await runTerminalRejects(pi, { action: 'wait', children: 'any', timeout_s: 5 }), /no children to wait on/);
 
     assert.match(await runTerminalRejects(pi, { action: 'wait', terminal: 'web@t18', until: 'output' }), /output/i);
     assert.match(await runTerminalRejects(pi, { action: 'wait' }), /terminal|children/i);
@@ -692,6 +720,243 @@ test('a blocked status produces one notice per report and wakes even under block
   }
 }));
 
+test('a blocked program is answered by send with force, and enter false refuses if', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const sends: Array<{ id: string; text: string; opts?: { force?: boolean; if?: 'idle' | 'working' } }> = [];
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't30', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+      send: async (id, text, opts) => {
+        sends.push({ id, text, ...(opts !== undefined ? { opts } : {}) });
+        const current = terminals.find((terminal) => terminal.id === id);
+        if (current?.status === 'blocked' && opts?.force !== true) {
+          throw new CoreError('terminal.send', 'blocked', 'the program is blocked; pass force to answer it', null);
+        }
+        return { started: true, status: 'working', turn: 1 };
+      },
+      keys: async () => { throw new Error('keys should not be reached'); },
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'ask', name: 'prompt', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'Continue?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 1);
+
+    const refused = await runTerminalRejects(pi, { action: 'send', terminal: 'prompt@t30', text: 'yes' });
+    assert.match(refused, /blocked/);
+    assert.equal(sends[0]?.opts?.force, undefined, 'a normal send is not forced');
+
+    const answered = await runTerminal(pi, { action: 'send', terminal: 'prompt@t30', text: 'yes', force: true });
+    assert.equal(answered.details?.delivered, true);
+    assert.equal(sends[1]?.opts?.force, true, 'force reaches core to answer a blocked program');
+
+    const refusedIf = await runTerminalRejects(pi, { action: 'send', terminal: 'prompt@t30', text: 'abc', enter: false, if: 'idle' });
+    assert.match(refusedIf, /enter.*if|if.*enter/i);
+    assert.equal(sends.length, 2, 'the refused combination sends nothing');
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('a distinct blocked report notifies and wakes again while still blocked', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't31', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => terminals.find((terminal) => terminal.id === id) ?? null,
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'ask', name: 'question', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'First?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 1);
+
+    await waitFor(() => watchCtl.waiting() >= 1);
+    watchCtl.bump();
+    await waitFor(() => watchCtl.waiting() >= 1);
+    assert.equal(noticeMessages(pi).length, 1, 'the same blocked report stays quiet');
+
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'Second?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 2, 600);
+    assert.match(noticeMessages(pi)[1]!.content, /Second\?/);
+    assert.equal(
+      pi.sent.filter((entry) => entry.msg.customType === TERMINAL_NOTICE_CUSTOM_TYPE).at(-1)?.opts?.triggerTurn,
+      true,
+      'a new blocked report wakes even while blocked',
+    );
+
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'permission', statusMsg: 'Second?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 3, 600);
+    assert.match(noticeMessages(pi)[2]!.content, /permission: Second\?/);
+
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'working' };
+    watchCtl.bump();
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'permission', statusMsg: 'Second?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 4, 600);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('observation is event-driven: watch wakes do not probe or poll the core', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  let getCalls = 0;
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't32', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => {
+        getCalls += 1;
+        return terminals.find((terminal) => terminal.id === id) ?? null;
+      },
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watchCtl.watch,
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'ask', name: 'snap', cwd: '/repo' });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    const before = getCalls;
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'Ready?' };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length >= 1);
+    assert.equal(getCalls, before, 'the wake reads the watch snapshot, not a fresh probe');
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('a watch park timeout re-observes the snapshot without probing the core', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  let getCalls = 0;
+  let parkCalls = 0;
+  const watch: WorkerWatch = {
+    connected: true,
+    ready: async () => true,
+    get: (id) => terminals.find((terminal) => terminal.id === id),
+    list: () => [...terminals],
+    version: () => 0,
+    changed: async () => {
+      parkCalls += 1;
+      if (parkCalls === 1) return false;
+      await new Promise<void>(() => {});
+      return true;
+    },
+    close: () => {},
+  };
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't33', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => {
+        getCalls += 1;
+        return terminals.find((terminal) => terminal.id === id) ?? null;
+      },
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watch,
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'sleep 30', name: 'parked', cwd: '/repo' });
+    await waitFor(() => parkCalls >= 2);
+    assert.equal(getCalls, 0, 'no core probe on a watch wake or park timeout');
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('an event arriving during a fallback probe is not lost', withCleanup(async () => {
+  const terminals: TerminalInfo[] = [];
+  let connected = false;
+  let version = 0;
+  const waiters = new Set<() => void>();
+  const wake = (): void => {
+    version += 1;
+    for (const resolve of waiters) resolve();
+    waiters.clear();
+  };
+  let firstProbe = true;
+  const watch: WorkerWatch = {
+    get connected() { return connected; },
+    ready: async () => true,
+    get: (id) => (connected ? terminals.find((terminal) => terminal.id === id) : undefined),
+    list: () => (connected ? [...terminals] : []),
+    version: () => version,
+    changed: async (_id, since) => {
+      if (version > since) return true;
+      await new Promise<void>((resolve) => { waiters.add(resolve); });
+      return true;
+    },
+    close: () => {},
+  };
+  const { pi, root } = await mountTerminal({
+    client: {
+      placementLabels: async () => ({}),
+      run: async (opts) => {
+        const info = terminalInfo({ id: 't34', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+        terminals.push(info);
+        return info;
+      },
+      getTerminal: async (id) => {
+        if (firstProbe) {
+          firstProbe = false;
+          const before = terminalInfo({ id: 't34', cwd: '/repo', labels: { ...terminals[0]?.labels }, parent: 't0' });
+          connected = true;
+          terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'Raced?' };
+          wake();
+          return before;
+        }
+        return terminals.find((terminal) => terminal.id === id) ?? null;
+      },
+      listTerminals: async () => [...terminals],
+      watchChildren: () => watch,
+    },
+  });
+  try {
+    await runTerminal(pi, { action: 'run', command: 'ask', name: 'raced', cwd: '/repo' });
+    await waitFor(() => noticeMessages(pi).length >= 1, 600);
+    assert.match(noticeMessages(pi)[0]!.content, /Raced\?/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
 test('read mode screen returns the screen and reports incompleteness for a working full-screen program', withCleanup(async () => {
   const terminals: TerminalInfo[] = [];
   const watchCtl = controlledWatch(() => terminals);
@@ -741,7 +1006,7 @@ test('refusals: bad handles, ambiguous run input, unknown actions, and help carr
     assert.match(await runTerminalRejects(pi, { action: 'wait', until: 'later' }), /until|terminal|children/i);
     const help = await runTerminal(pi, { action: 'help' });
     const manual = help.content.map((block) => block.text).join('\n');
-    for (const word of ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'status', 'list', 'kill', 'help', 'command', 'argv', 'name', 'cwd', 'env', 'labels', 'timeout_s', 'blocking', 'terminal', 'mode', 'lines', 'grep', 'text', 'enter', 'if', 'until', 'output', 'children']) {
+    for (const word of ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'status', 'list', 'kill', 'help', 'command', 'argv', 'name', 'cwd', 'env', 'labels', 'timeout_s', 'blocking', 'terminal', 'mode', 'lines', 'grep', 'text', 'enter', 'if', 'force', 'until', 'output', 'children']) {
       assert.match(manual, new RegExp(`\\b${word}\\b`), `manual names ${word}`);
     }
   } finally {
