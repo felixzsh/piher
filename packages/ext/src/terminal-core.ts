@@ -30,13 +30,15 @@ export const LOG_READ_BYTES = 1024 * 1024;
 export type TerminalStatus = 'running' | 'finished' | 'stopped' | 'failed';
 
 export interface TerminalRecord {
-  /** Core terminal address (`t7`); the pane id. */
+  /** Core terminal address (`t7`, or `machine/t7` on another machine); the pane id. */
   id: string;
   /** Display handle `<name-slug>@<id>`, returned at run and accepted by every action. */
   handle: string;
   name: string;
   command: string;
   cwd: string;
+  /** Target machine (`rohan`), or null when the terminal runs locally. */
+  machine: string | null;
   logPath: string;
   startedAt: number;
   status: TerminalStatus;
@@ -63,6 +65,18 @@ export function terminalSlug(name: string): string {
 /** The handle a caller uses for one terminal: `tests@t42`. */
 export function terminalHandle(name: string, id: string): string {
   return `${terminalSlug(name)}@${id}`;
+}
+
+/** The machine of a remote address (`rohan/t7` → `rohan`), or null for a local terminal. */
+export function machineFromAddress(address: string): string | null {
+  const slash = address.indexOf('/');
+  if (slash <= 0) return null;
+  return address.slice(0, slash);
+}
+
+/** The refusal for an unknown machine target: core owns the list, `hc machine ls` shows it. */
+export function unknownMachineMessage(machine: string): string {
+  return `unknown machine "${machine}" (see \`hc machine ls\`)`;
 }
 
 /** A name when the caller omitted it: the command's first token or the program's basename. */
@@ -102,16 +116,29 @@ export function shellQuote(value: string): string {
 export function planTerminalArgv(
   input: { command?: string; argv?: readonly string[] },
   logPath: string,
+  opts: { ensureLogDir?: boolean } = {},
 ): readonly string[] {
   if (input.argv !== undefined) {
+    const script = opts.ensureLogDir
+      ? 'log=$1; shift; mkdir -p "$(dirname "$log")" && "$@" 2>&1 | tee -a "$log"'
+      : 'log=$1; shift; "$@" 2>&1 | tee -a "$log"';
     return [
       'bash', '-o', 'pipefail', '-c',
-      'log=$1; shift; "$@" 2>&1 | tee -a "$log"',
+      script,
       'piher-terminal', logPath, ...input.argv,
     ];
   }
   const body = (input.command ?? '').replace(/\s+$/, '');
-  return ['bash', '-o', 'pipefail', '-c', `{\n${body}\n} 2>&1 | tee -a ${shellQuote(logPath)}`];
+  const pipeline = `{\n${body}\n} 2>&1 | tee -a ${shellQuote(logPath)}`;
+  const script = opts.ensureLogDir
+    ? `mkdir -p ${shellQuote(logDirOf(logPath))} && ${pipeline}`
+    : pipeline;
+  return ['bash', '-o', 'pipefail', '-c', script];
+}
+
+function logDirOf(path: string): string {
+  const slash = path.lastIndexOf('/');
+  return slash <= 0 ? '/' : path.slice(0, slash);
 }
 
 /** A check-in seconds value: clamped, never zero unless a test policy allows it. */
@@ -245,6 +272,7 @@ export function planAdoption(
       name,
       command: meta !== null && meta.command !== '' ? meta.command : '(started before this reload — command unknown)',
       cwd: terminal.cwd,
+      machine: machineFromAddress(terminal.id),
       logPath: meta?.log ?? '',
       startedAt: started,
       status: 'running',
@@ -400,6 +428,7 @@ export function formatTerminalStatus(record: TerminalRecord, now: number): strin
     `name: ${record.name}`,
     `command: ${record.command}`,
     `cwd: ${record.cwd}`,
+    `machine: ${record.machine ?? 'local'}`,
     `state: ${terminalOutcome(record)} · ${formatDuration(ended - record.startedAt)}`,
     `pane: ${record.id} · log: ${record.logPath}`,
   ];
@@ -445,6 +474,7 @@ export function terminalNoticeDetails(record: TerminalRecord, now: number, check
     durationMs: (record.endedAt ?? now) - record.startedAt,
     command: record.command,
     logPath: record.logPath,
+    ...(record.machine !== null ? { machine: record.machine } : {}),
     checkIn,
   };
 }

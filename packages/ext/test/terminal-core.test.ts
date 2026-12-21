@@ -45,6 +45,7 @@ function terminal(overrides: Partial<TerminalRecord> = {}): TerminalRecord {
     name: 'build release',
     command: 'cargo build --release',
     cwd: '/repo',
+    machine: null,
     logPath: '/tmp/piher-terminals/t7.log',
     startedAt: 1_000,
     status: 'finished',

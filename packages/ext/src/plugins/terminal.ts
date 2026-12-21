@@ -6,12 +6,15 @@
  */
 import { Context } from '@deepseek-ai/cordis';
 import { Type } from 'typebox';
+import { isAbsolute, resolve } from 'node:path';
 import { cordisGet } from '../cordis-services.ts';
 import {
   CORE_REQUIRED,
   coreUnavailableHint,
   type CoreClientLike,
   type CoreEnv,
+  type FileReadResult,
+  type FileResult,
 } from '../core-client.ts';
 import { toolError } from '../tool-error.ts';
 import type { AppSpaces, AppWorkspaces } from '../space-placement.ts';
@@ -51,39 +54,48 @@ export interface TerminalDeps {
 
 type ToolParams = Record<string, unknown> | undefined;
 
-const TERMINAL_ACTIONS = ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'status', 'list', 'kill', 'help'] as const;
+const TERMINAL_ACTIONS = ['run', 'send', 'keys', 'read', 'wait', 'interrupt', 'exec', 'file', 'put', 'status', 'list', 'kill', 'help'] as const;
 type TerminalAction = (typeof TERMINAL_ACTIONS)[number];
 
 /** Sent with every request; the manual behind `help` carries the detail. */
 const TERMINAL_DESCRIPTION = [
-  'Terminal in herdr-core: run a program or shell line in the background, drive an interactive program, and be told when it exits.',
-  'Actions (default run): run | send | keys | read | wait | interrupt | status | list | kill | help.',
-  'run: `command` (shell line under bash -o pipefail) or `argv` (exact program args, no shell), with `name`, `cwd`, `env`, `labels`, `timeout_s`, `blocking`; returns the `<name>@<id>` handle and log path at once.',
-  'send pastes `text` and submits (`enter`, `if`, `force`), proving delivery by the core result; keys presses raw `keys`; read returns a bounded log slice (`mode` head|tail) or `mode` screen; wait blocks until `until` exit|idle|output with `output`, or `children` any|all, and `timeout_s`; interrupt presses the stop key and reports the outcome.',
-  'The exit notice carries the exit code, elapsed time, last lines and log path; a blocked program wakes you. Never poll or sleep.',
-  'status: state, exit code, elapsed, pane and log; list: this session\'s terminals; kill: end the process tree without a notice; help: the manual.',
+  'Terminal in herdr-core: background programs, interactive control, and machine hands.',
+  'Actions (default run): run | send | keys | read | wait | interrupt | exec | file | put | status | list | kill | help.',
+  'run: `command` (bash -o pipefail) or `argv`, with `name`, `cwd`, `machine`, `env`, `labels`, `timeout_s`, `blocking`; returns `<name>@<id>` and log path.',
+  'send pastes `text` (`enter`, `if`, `force`); keys presses raw `keys`; read a bounded log (`mode` head|tail) or screen; wait `until` exit|idle|output (`output`, `children`); interrupt the stop key.',
+  'exec on a `machine` returns stdout and code with no terminal; file reads/writes/edits via `op`; put sends a local `path` to a terminal on a machine. Local exec/file/put are refused.',
+  'The exit notice carries code, elapsed, last lines and log path; a blocked program wakes you. Never poll or sleep.',
+  'status: state, code, pane and log; list: this session\'s terminals; kill: process tree, no notice; help: the manual.',
 ].join(' ');
 
 /** Returned by `action: "help"`: the reference text kept out of the per-request description. */
 const TERMINAL_MANUAL = [
   'terminal manual — `help` returns this: what a call needs beyond the description.',
   '',
-  'run — start a program (`argv`, no shell) or shell line (`command`, under bash -o pipefail) as its own core terminal; `name`, `cwd` (default session cwd), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in, not a timeout), `blocking` (default true: exit notice wakes an idle session). Placement follows cwd; a cwd in no space opens no pane and still runs.',
+  'run — start a program (`argv`, no shell) or shell line (`command`, under bash -o pipefail) as its own core terminal; `name`, `cwd` (default session cwd), `machine` (runs there, address `machine/t7`; see `hc machine ls`, local default), `env`, `labels`, `timeout_s` (default 300, 5-3600 check-in), `blocking` (default true: exit notice wakes an idle session). Placement follows cwd; a cwd in no space opens no pane and still runs.',
   '',
   'send — `terminal` plus `text` (not empty); pastes and presses Enter (`enter`, default true; false types raw keys without submitting and cannot be combined with `if`). Optional `if` idle|working gates typing on the program status. `force: true` types even when the program is blocked, to answer its prompt. Reports whether a turn began (`started`), never claiming a bare paste was delivered.',
   '',
   'keys — `terminal` plus `keys` (non-empty names: enter, esc, up, ctrl+c, ...): raw keys for dialogs and TUIs.',
   '',
-  'read — `terminal` plus `mode` (screen, head or tail; default tail), `lines` (1-400, default 100), optional `grep` regular expression. screen returns the pane screen (plus history above it) and reports incompleteness for a working full-screen program; head/tail read a bounded log slice and say how many lines match.',
+  'read — `terminal` plus `mode` (screen, head or tail; default tail), `lines` (1-400, default 100), optional `grep` regular expression. screen returns the pane screen (plus history above it) and reports incompleteness for a working full-screen program; head/tail read a bounded log slice and count matches.',
   '',
   'wait — one `terminal`, or `children` (any|all) for the caller\'s children. `until` exit (default), idle or output, with `output` pattern for output; `timeout_s` (default 180) is a check-in that leaves the terminal running. Returns on the condition or reports timeout.',
   '',
   'interrupt — `terminal`: presses the stop key and reports stopped, exited or still_working; the terminal stays alive.',
   '',
-  'status — `terminal`: state, exit code, elapsed, pane id, log path and last output. list — this session\'s terminals with state, handle, name, elapsed and log path; optional `cwd` filters below it. kill — `terminal`: ends the process tree, sends no notice, leaves list; log path stays. help — this manual.',
+  'exec — target `machine` plus `argv` (non-empty, no shell), optional `cwd`, `env`, `timeout_s` (1-600, default 60): runs one program with no terminal and returns stdout, stderr and the exit code. A local target is refused naming bash.',
   '',
-  'A program reporting blocked yields a notice that wakes you; answer with send (`force: true`) or keys, or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves. Another session\'s terminal is never adopted, listed or acted on.',
+  'file — target `machine`, `op` (read|write|edit), `path` and optional `cwd`: read with `offset`/`limit`; write `data`; edit `edits` ({old, new}, exact text found once, all or none; an absent old text writes nothing). A local target is refused naming read, write and edit.',
+  '',
+  'put — `terminal` on a machine plus local `path`: sends the local file to that machine and reports where it landed. A local terminal is refused.',
+  '',
+  'status — `terminal`: state, exit code, elapsed, machine, pane, log path and last output. list — this session\'s terminals with state, handle, name, elapsed and log path; `cwd` filters below it. kill — `terminal`: ends the process tree, sends no notice, leaves list; log path stays. help — this manual.',
+  '',
+  'A program reporting blocked yields a notice that wakes you; answer with send (`force: true`) or keys, or leave it to a person with `hc attach <pane>`. Handles are `<name>@<id>`; a bare name or pane id resolves (a remote address is `machine/t7`). Another session\'s terminal is never adopted, listed or acted on.',
 ].join('\n');
+
+const fail = (msg: string): never => toolError(msg);
 
 function stringRecord(value: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -93,6 +105,28 @@ function stringRecord(value: unknown): Record<string, string> {
     }
   }
   return out;
+}
+
+/** `machine` as a trimmed name, or null for local; a non-string argument is refused. */
+function machineTarget(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') return fail('machine must be a string');
+  const trimmed = raw.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+function optionalNumber(raw: unknown, name: string): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number') return fail(`${name} must be a non-negative number`);
+  if (!Number.isFinite(raw) || raw < 0) return fail(`${name} must be a non-negative number`);
+  return Math.floor(raw);
+}
+
+function execTimeoutS(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number') return fail('timeout_s must be a positive number');
+  if (!Number.isFinite(raw) || raw <= 0) return fail('timeout_s must be a positive number');
+  return Math.min(600, Math.max(1, Math.floor(raw)));
 }
 
 export default function terminalPlugin(ctx: Context): void {
@@ -112,7 +146,6 @@ export default function terminalPlugin(ctx: Context): void {
   const appSpaces = d.appSpaces ?? defaultApp;
   const appWorkspaces = d.appWorkspaces ?? defaultApp;
 
-  const fail = (msg: string): never => toolError(msg);
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
   function sendNotice(content: string, details: Record<string, unknown>, wake: boolean): void {
@@ -172,6 +205,7 @@ export default function terminalPlugin(ctx: Context): void {
     const cwd = typeof params?.cwd === 'string' && params.cwd.trim() !== ''
       ? params.cwd.trim()
       : (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
+    const machine = machineTarget(params?.machine);
     const timeoutS = clampTimeoutS(
       params?.timeout_s,
       policy.defaultTimeoutS ?? DEFAULT_TIMEOUT_S,
@@ -185,6 +219,7 @@ export default function terminalPlugin(ctx: Context): void {
         ...(argv !== undefined ? { argv } : {}),
         ...(typeof params?.name === 'string' ? { name: params.name } : {}),
         cwd,
+        ...(machine !== null ? { machine } : {}),
         env: stringRecord(params?.env),
         labels: stringRecord(params?.labels),
         timeoutS,
@@ -194,14 +229,21 @@ export default function terminalPlugin(ctx: Context): void {
       return fail(coreUnavailableHint(err) ?? `failed to start the terminal: ${errText(err)}`);
     }
     const text = [
-      `terminal ${record.handle} started (pane ${record.id}).`,
+      `terminal ${record.handle} started (pane ${record.id}${record.machine !== null ? ` on ${record.machine}` : ''}).`,
       `log: ${record.logPath}`,
       'You will be told once when it exits (exit code, last lines, log path). Keep working or end your turn.',
       `A check-in arrives after ${record.timeoutS}s if it is still running; the terminal keeps running.`,
     ].join('\n');
     return {
       content: [{ type: 'text' as const, text }],
-      details: { handle: record.handle, paneId: record.id, logPath: record.logPath, status: 'running', timeoutSeconds: record.timeoutS },
+      details: {
+        handle: record.handle,
+        paneId: record.id,
+        logPath: record.logPath,
+        status: 'running',
+        timeoutSeconds: record.timeoutS,
+        ...(record.machine !== null ? { machine: record.machine } : {}),
+      },
     };
   }
 
@@ -486,6 +528,168 @@ export default function terminalPlugin(ctx: Context): void {
     };
   }
 
+  async function executeExec(params: ToolParams) {
+    if (!client.available || !env) return fail(`terminal: ${CORE_REQUIRED}`);
+    const argv = params?.argv;
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((entry) => typeof entry !== 'string' || entry === '')) {
+      return fail('exec needs a non-empty argv program (no shell)');
+    }
+    const machine = machineTarget(params?.machine);
+    const cwd = typeof params?.cwd === 'string' && params.cwd.trim() !== '' ? params.cwd.trim() : undefined;
+    const timeoutS = execTimeoutS(params?.timeout_s);
+    let result;
+    try {
+      result = await service.exec({
+        machine,
+        argv: argv as string[],
+        ...(cwd !== undefined ? { cwd } : {}),
+        env: stringRecord(params?.env),
+        ...(timeoutS !== undefined ? { timeoutS } : {}),
+      });
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `exec failed: ${errText(err)}`);
+    }
+    const status = result.code !== null
+      ? `exit code ${result.code}`
+      : result.signal !== null ? `signal ${result.signal}` : 'no exit code';
+    const flags = [
+      result.timedOut ? 'timed out' : null,
+      result.truncated ? 'output truncated' : null,
+    ].filter((part): part is string => part !== null);
+    const lines = [`exec on ${machine ?? 'local'}: ${status} · ${result.ms} ms${flags.length > 0 ? ` · ${flags.join(' · ')}` : ''}`];
+    if (result.stdout !== '') lines.push(`stdout:\n${result.stdout}`);
+    if (result.stderr !== '') lines.push(`stderr:\n${result.stderr}`);
+    return {
+      content: [{ type: 'text' as const, text: lines.join('\n') }],
+      details: {
+        machine,
+        exitCode: result.code,
+        signal: result.signal,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        truncated: result.truncated,
+        timedOut: result.timedOut,
+        ms: result.ms,
+      },
+    };
+  }
+
+  async function executeFile(params: ToolParams) {
+    if (!client.available || !env) return fail(`terminal: ${CORE_REQUIRED}`);
+    const op = params?.op;
+    if (op !== 'read' && op !== 'write' && op !== 'edit') {
+      return fail(`file needs op read, write or edit (got "${String(op)}")`);
+    }
+    const path = typeof params?.path === 'string' ? params.path.trim() : '';
+    if (path === '') return fail('file needs a non-empty path');
+    const machine = machineTarget(params?.machine);
+    const cwd = typeof params?.cwd === 'string' && params.cwd.trim() !== '' ? params.cwd.trim() : undefined;
+    if (op === 'read') {
+      const offset = optionalNumber(params?.offset, 'offset');
+      const limit = optionalNumber(params?.limit, 'limit');
+      let result;
+      try {
+        result = await service.file({
+          op: 'read',
+          machine,
+          path,
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(offset !== undefined ? { offset } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+      } catch (err) {
+        return fail(coreUnavailableHint(err) ?? `file failed: ${errText(err)}`);
+      }
+      const read = result as FileReadResult;
+      return {
+        content: [{ type: 'text' as const, text: read.text }],
+        details: {
+          op: 'read',
+          machine,
+          path,
+          first: read.first,
+          last: read.last,
+          lines: read.lines,
+        },
+      };
+    }
+    if (op === 'write') {
+      const data = params?.data;
+      if (typeof data !== 'string') return fail('file write needs data as a string (empty writes an empty file)');
+      let result;
+      try {
+        result = await service.file({
+          op: 'write',
+          machine,
+          path,
+          ...(cwd !== undefined ? { cwd } : {}),
+          data,
+        });
+      } catch (err) {
+        return fail(coreUnavailableHint(err) ?? `file failed: ${errText(err)}`);
+      }
+      const written = result as FileResult;
+      const landed = written.path !== '' ? written.path : path;
+      return {
+        content: [{ type: 'text' as const, text: `wrote ${written.bytes} bytes to ${landed} on ${machine ?? 'local'}` }],
+        details: { op: 'write', machine, path: landed, bytes: written.bytes },
+      };
+    }
+    const rawEdits = params?.edits;
+    if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
+      return fail('file edit needs a non-empty edits array of {old, new}');
+    }
+    const edits: Array<{ old: string; new: string }> = [];
+    for (const entry of rawEdits) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+        return fail('each edit needs string old and new');
+      }
+      const record = entry as Record<string, unknown>;
+      if (typeof record.old !== 'string' || typeof record.new !== 'string') {
+        return fail('each edit needs string old and new');
+      }
+      edits.push({ old: record.old, new: record.new });
+    }
+    let result;
+    try {
+      result = await service.file({
+        op: 'edit',
+        machine,
+        path,
+        ...(cwd !== undefined ? { cwd } : {}),
+        edits,
+      });
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `file failed: ${errText(err)}`);
+    }
+    const edited = result as FileResult;
+    const landed = edited.path !== '' ? edited.path : path;
+    return {
+      content: [{ type: 'text' as const, text: `edited ${landed} on ${machine ?? 'local'} (${edited.bytes} bytes)` }],
+      details: { op: 'edit', machine, path: landed, bytes: edited.bytes },
+    };
+  }
+
+  async function executePut(params: ToolParams, toolCtx: unknown) {
+    if (!client.available || !env) return fail(`terminal: ${CORE_REQUIRED}`);
+    const record = requireTerminal(params?.terminal);
+    const rawPath = typeof params?.path === 'string' ? params.path.trim() : '';
+    if (rawPath === '') return fail('put needs a non-empty local path');
+    const sessionCwd = (toolCtx as { cwd?: string } | undefined)?.cwd ?? process.cwd();
+    const localPath = isAbsolute(rawPath) ? rawPath : resolve(sessionCwd, rawPath);
+    let result;
+    try {
+      result = await service.put(record, localPath);
+    } catch (err) {
+      return fail(coreUnavailableHint(err) ?? `put failed: ${errText(err)}`);
+    }
+    const where = record.machine ?? 'machine';
+    return {
+      content: [{ type: 'text' as const, text: `sent ${result.bytes} bytes to ${record.handle} on ${where}: landed at ${result.path}` }],
+      details: { handle: record.handle, machine: record.machine, path: result.path, bytes: result.bytes },
+    };
+  }
+
   async function executeStatus(params: ToolParams) {
     const record = requireTerminal(params?.terminal);
     await service.refresh(record);
@@ -555,6 +759,7 @@ export default function terminalPlugin(ctx: Context): void {
       'When a check-in arrives the terminal is still running: look once with read, then keep waiting or kill it — never re-send the command.',
       'Read output with read (mode head/tail, lines 1-400, grep); do not read the whole log file into context.',
       'kill ends the process tree and sends no notice; the log path stays permanent.',
+      'On another machine name `machine`: run addresses it `machine/t7`; exec/file/put are machine-only, while local commands and files stay with bash/read/write/edit.',
     ],
     parameters: Type.Object({
       action: Type.Optional(Type.Union([
@@ -564,20 +769,24 @@ export default function terminalPlugin(ctx: Context): void {
         Type.Literal('read'),
         Type.Literal('wait'),
         Type.Literal('interrupt'),
+        Type.Literal('exec'),
+        Type.Literal('file'),
+        Type.Literal('put'),
         Type.Literal('status'),
         Type.Literal('list'),
         Type.Literal('kill'),
         Type.Literal('help'),
       ], { description: 'Default run' })),
       command: Type.Optional(Type.String({ description: '[run] Shell line to run under bash -o pipefail (mutually exclusive with argv)' })),
-      argv: Type.Optional(Type.Array(Type.String(), { description: '[run] Program and arguments, run without a shell (mutually exclusive with command)' })),
+      argv: Type.Optional(Type.Array(Type.String(), { description: '[run|exec] Program and arguments, run without a shell ([run] mutually exclusive with command)' })),
       name: Type.Optional(Type.String({ description: '[run] Short human-readable name; the handle is <name>@<id>' })),
-      cwd: Type.Optional(Type.String({ description: '[run] Working directory (default: the session cwd); [list] filter to this directory or below' })),
-      env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Environment overrides for the child process' })),
+      cwd: Type.Optional(Type.String({ description: '[run|exec|file] Working directory (default: session cwd for run, core/machine default otherwise); [list] filter to this directory or below' })),
+      machine: Type.Optional(Type.String({ description: '[run|exec|file] Target machine name (see `hc machine ls`); local is the default for run, exec and file require one' })),
+      env: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run|exec] Environment overrides for the child process' })),
       labels: Type.Optional(Type.Record(Type.String(), Type.String(), { description: '[run] Extra metadata labels on the terminal' })),
-      timeout_s: Type.Optional(Type.Number({ description: '[run|wait] Check in if still running after this many seconds (default 300 for run, 180 for wait)' })),
+      timeout_s: Type.Optional(Type.Number({ description: '[run|wait|exec] Check in after this many seconds for run/wait; timeout for exec (default 60, max 600)' })),
       blocking: Type.Optional(Type.Boolean({ description: '[run] Whether the exit notice wakes an idle session (default true)' })),
-      terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill] Handle <name>@<id>, bare name or pane id as printed by run/list' })),
+      terminal: Type.Optional(Type.String({ description: '[send|keys|read|wait|interrupt|status|kill|put] Handle <name>@<id> or remote address machine/t7 as printed by run/list' })),
       text: Type.Optional(Type.String({ description: '[send] Text to paste into the terminal (must not be empty)' })),
       enter: Type.Optional(Type.Boolean({ description: '[send] Press Enter after pasting (default true)' })),
       force: Type.Optional(Type.Boolean({ description: '[send] Type even when the program is blocked (answer a blocked prompt)' })),
@@ -589,6 +798,12 @@ export default function terminalPlugin(ctx: Context): void {
       until: Type.Optional(Type.Union([Type.Literal('exit'), Type.Literal('idle'), Type.Literal('output')], { description: '[wait] Condition to wait for (default exit, or output when output is given)' })),
       output: Type.Optional(Type.String({ description: '[wait] Output pattern to match when until is output' })),
       children: Type.Optional(Type.Union([Type.Literal('any'), Type.Literal('all')], { description: '[wait] Wait on the caller\'s children instead of one terminal' })),
+      op: Type.Optional(Type.Union([Type.Literal('read'), Type.Literal('write'), Type.Literal('edit')], { description: '[file] Operation on a machine file: read, write or edit' })),
+      path: Type.Optional(Type.String({ description: '[file|put] File path: remote file on the machine for file, local file to send for put' })),
+      offset: Type.Optional(Type.Number({ description: '[file] First line to return when reading (1-based)' })),
+      limit: Type.Optional(Type.Number({ description: '[file] Maximum lines to return when reading' })),
+      data: Type.Optional(Type.String({ description: '[file] New content for write (empty writes an empty file)' })),
+      edits: Type.Optional(Type.Array(Type.Object({ old: Type.String(), new: Type.String() }), { description: '[file] Replacements for edit: exact old text found once, all or none' })),
     }),
     async execute(_tc: string, params: ToolParams, _sig: AbortSignal | undefined, _upd: unknown, toolCtx: unknown) {
       const action = (typeof params?.action === 'string' ? params.action : 'run') as TerminalAction;
@@ -599,6 +814,9 @@ export default function terminalPlugin(ctx: Context): void {
         case 'read': return executeRead(params);
         case 'wait': return executeWait(params);
         case 'interrupt': return executeInterrupt(params);
+        case 'exec': return executeExec(params);
+        case 'file': return executeFile(params);
+        case 'put': return executePut(params, toolCtx);
         case 'status': return executeStatus(params);
         case 'list': return executeList(params, toolCtx);
         case 'kill': return executeKill(params);

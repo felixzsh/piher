@@ -3,15 +3,20 @@
  * event watch, check-in timers, label writing and log reads. The tool plugins are thin surfaces over
  * it; no other module launches or drives these background terminals.
  */
-import { mkdir, open } from 'node:fs/promises';
+import { mkdir, open, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   childEnvironment,
+  isCoreErrorKind,
   type CoreClientLike,
   type CoreEnv,
   type CoreStatus,
+  type ExecResult,
+  type FileReadResult,
+  type FileResult,
   type InterruptOutcome,
+  type PutResult,
   type ReadBuffer,
   type SendResult,
   type TerminalInfo,
@@ -23,6 +28,7 @@ import type { AppSpaces, AppWorkspaces } from './space-placement.ts';
 import { swallow } from './swallow.ts';
 import {
   LOG_READ_BYTES,
+  MAX_LOG_LINES,
   NOTICE_TAIL_LINES,
   TERMINAL_LABEL_KEY,
   TERMINAL_META_LABEL,
@@ -30,11 +36,13 @@ import {
   defaultTerminalName,
   encodeTerminalMeta,
   keysForText,
+  machineFromAddress,
   planAdoption,
   planTerminalArgv,
   terminalCoreName,
   terminalHandle,
   terminalSlug,
+  unknownMachineMessage,
   type TerminalRecord,
   type TerminalStatus,
 } from './terminal-core.ts';
@@ -64,11 +72,25 @@ export interface TerminalRunInput {
   argv?: readonly string[];
   name?: string;
   cwd: string;
+  machine?: string | null;
   env?: Record<string, string>;
   labels?: Record<string, string>;
   timeoutS: number;
   blocking: boolean;
 }
+
+export interface TerminalExecInput {
+  machine: string | null;
+  argv: readonly string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  timeoutS?: number;
+}
+
+export type TerminalFileInput =
+  | { op: 'read'; machine: string | null; path: string; cwd?: string; offset?: number; limit?: number }
+  | { op: 'write'; machine: string | null; path: string; cwd?: string; data: string }
+  | { op: 'edit'; machine: string | null; path: string; cwd?: string; edits: ReadonlyArray<{ old: string; new: string }> };
 
 /** Last `mode` fragment of a log: only one end is read, so a multi-GB log never enters memory. */
 async function readLogEnd(path: string, mode: 'head' | 'tail'): Promise<string | null> {
@@ -145,6 +167,9 @@ export interface TerminalService {
   waitChildren(children: 'any' | 'all', timeoutMs: number): Promise<WaitOutcome>;
   interrupt(record: TerminalRecord): Promise<InterruptOutcome>;
   kill(record: TerminalRecord): Promise<void>;
+  exec(input: TerminalExecInput): Promise<ExecResult>;
+  file(input: TerminalFileInput): Promise<FileReadResult | FileResult>;
+  put(record: TerminalRecord, localPath: string): Promise<PutResult>;
   adopt(): Promise<void>;
   dispose(): void;
 }
@@ -161,6 +186,18 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
   const placementCtx = { client, appSpaces: d.appSpaces, appWorkspaces: d.appWorkspaces };
 
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+  function mapMachineError(err: unknown, machine: string | null): unknown {
+    if (machine !== null && isCoreErrorKind(err, 'machine_unknown')) {
+      return new Error(unknownMachineMessage(machine));
+    }
+    return err;
+  }
+
+  function requireMachine(machine: string | null, refusal: string): string {
+    if (machine === null || machine.trim() === '') throw new Error(refusal);
+    return machine.trim();
+  }
 
   function stopWatchers(id: string): void {
     watches.get(id)?.cancel();
@@ -413,6 +450,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     if (runningCount() >= MAX_TERMINALS) {
       throw new Error(`${MAX_TERMINALS} terminals are already running in this session; kill one with terminal {action: "kill", terminal: "..."} first`);
     }
+    const machine = typeof input.machine === 'string' && input.machine.trim() !== '' ? input.machine.trim() : null;
     const display = command ?? argv!.join(' ');
     const name = typeof input.name === 'string' && input.name.trim() !== ''
       ? input.name.trim().slice(0, 80)
@@ -421,13 +459,19 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     const coreName = terminalCoreName(name, seq, instanceTag);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const logPath = join(logDir, `${coreName}-${stamp}.log`);
-    try {
-      await mkdir(logDir, { recursive: true });
-    } catch (err) {
-      throw new Error(`cannot create the log directory ${logDir}: ${errText(err)}`);
+    if (machine === null) {
+      try {
+        await mkdir(logDir, { recursive: true });
+      } catch (err) {
+        throw new Error(`cannot create the log directory ${logDir}: ${errText(err)}`);
+      }
     }
     const startedAt = Date.now();
-    const planned = planTerminalArgv(command !== undefined ? { command } : { argv }, logPath);
+    const planned = planTerminalArgv(
+      command !== undefined ? { command } : { argv: argv! },
+      logPath,
+      { ensureLogDir: machine !== null },
+    );
     const placement = await placementLabelsForCwd(placementCtx, input.cwd);
     const labels: Record<string, string> = {
       ...placement,
@@ -442,21 +486,28 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
         blocking: input.blocking,
       }),
     };
-    const info = await client.run({
-      argv: [...planned],
-      cwd: input.cwd,
-      env: childEnvironment(process.env, { ...(input.env ?? {}) }),
-      labels,
-      name: coreName,
-      // The notice comes through pi's message API, never as a note typed into the master's PTY.
-      noNotify: true,
-    });
+    let info: TerminalInfo;
+    try {
+      info = await client.run({
+        argv: [...planned],
+        cwd: input.cwd,
+        env: childEnvironment(process.env, { ...(input.env ?? {}) }),
+        labels,
+        name: coreName,
+        ...(machine !== null ? { on: machine } : {}),
+        // The notice comes through pi's message API, never as a note typed into the master's PTY.
+        noNotify: true,
+      });
+    } catch (err) {
+      throw mapMachineError(err, machine);
+    }
     const record: TerminalRecord = {
       id: info.id,
       handle: terminalHandle(name, info.id),
       name,
       command: display,
       cwd: input.cwd,
+      machine: machine ?? machineFromAddress(info.id),
       logPath,
       startedAt,
       status: 'running',
@@ -485,6 +536,85 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
     return null;
   }
 
+  async function readLogFor(record: TerminalRecord, mode: 'head' | 'tail'): Promise<string | null> {
+    const local = await readLogEnd(record.logPath, mode).catch(() => null);
+    if (local !== null) return local;
+    if (record.machine !== null) {
+      const screen = await client.read(record.id, { lines: MAX_LOG_LINES }).catch(() => null);
+      if (screen !== null) return screen.text;
+    }
+    return null;
+  }
+
+  async function exec(input: TerminalExecInput): Promise<ExecResult> {
+    const machine = requireMachine(input.machine, 'exec requires a target machine; use bash for local commands');
+    try {
+      return await client.machineExec({
+        on: machine,
+        argv: [...input.argv],
+        ...(input.cwd !== undefined && input.cwd !== '' ? { cwd: input.cwd } : {}),
+        ...(input.env !== undefined && Object.keys(input.env).length > 0 ? { env: input.env } : {}),
+        ...(input.timeoutS !== undefined ? { timeout: input.timeoutS } : {}),
+      });
+    } catch (err) {
+      throw mapMachineError(err, machine);
+    }
+  }
+
+  async function file(input: TerminalFileInput): Promise<FileReadResult | FileResult> {
+    const machine = requireMachine(
+      input.machine,
+      'file requires a target machine; use read, write or edit for local files',
+    );
+    try {
+      if (input.op === 'read') {
+        return await client.fileRead({
+          on: machine,
+          path: input.path,
+          ...(input.cwd !== undefined && input.cwd !== '' ? { cwd: input.cwd } : {}),
+          ...(input.offset !== undefined ? { offset: input.offset } : {}),
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        });
+      }
+      if (input.op === 'write') {
+        return await client.fileWrite({
+          on: machine,
+          path: input.path,
+          ...(input.cwd !== undefined && input.cwd !== '' ? { cwd: input.cwd } : {}),
+          data: input.data,
+        });
+      }
+      return await client.fileEdit({
+        on: machine,
+        path: input.path,
+        ...(input.cwd !== undefined && input.cwd !== '' ? { cwd: input.cwd } : {}),
+        edits: input.edits,
+      });
+    } catch (err) {
+      throw mapMachineError(err, machine);
+    }
+  }
+
+  async function put(record: TerminalRecord, localPath: string): Promise<PutResult> {
+    if (record.machine === null) {
+      throw new Error(
+        `put requires a terminal on a machine; ${record.handle} is a local terminal `
+        + '(use bash/read/write/edit for local files)',
+      );
+    }
+    let data: Buffer;
+    try {
+      data = await readFile(localPath);
+    } catch (err) {
+      throw new Error(`cannot read local file ${localPath}: ${errText(err)}`);
+    }
+    try {
+      return await client.putFile(record.id, basename(localPath), data);
+    } catch (err) {
+      throw mapMachineError(err, record.machine);
+    }
+  }
+
   return {
     run,
     find,
@@ -494,7 +624,7 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       for (const record of [...records.values()]) await refresh(record);
     },
     tail: tailFor,
-    readLog: (record, mode) => readLogEnd(record.logPath, mode).catch(() => null),
+    readLog: readLogFor,
     logBytes: (record) => logSize(record.logPath).catch(() => null),
     async send(record, text, opts = {}) {
       if (opts.enter === false) {
@@ -553,6 +683,9 @@ export function createTerminalService(d: TerminalRuntimeDeps): TerminalService {
       }
     },
     adopt,
+    exec,
+    file,
+    put,
     dispose(): void {
       for (const id of [...records.keys()]) stopWatchers(id);
       lastStatuses.clear();

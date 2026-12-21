@@ -243,6 +243,18 @@ elapsed time, the last lines, and how to read more from the log.
 - The exit code is the pipeline's: `pipefail` is already set for you.
 - Prefer a non-interactive flag whenever it exists (`-y`, `--yes`, `--force`, `-c`, `--with-token`);
   typing into a prompt is the fallback, not the default.
+- On another machine pass `machine` (a name from `hc machine ls`): `run` addresses its terminal
+  `machine/t7`, while `exec`, `file` and `put` are the remote hands. Those three are machine-only: a
+  local target is refused, so short local commands stay with `bash` and local files with
+  `read`/`write`/`edit`.
+- `exec` runs one `argv` program with no terminal on a machine and returns stdout, stderr and the
+  exit code (`cwd`, `env`, `timeout_s`, default 60, max 600): one-shot remote work, no pane.
+- `file` takes `op` (`read`, `write` or `edit`), a `path` on the machine and optional `cwd`: `read`
+  with `offset`/`limit`, `write` with `data`, `edit` with `edits` (`{old, new}` pairs, exact text
+  found once, all or none — an absent old text refuses and writes nothing).
+- `put` sends a local `path` to a terminal on a machine (`terminal` is its handle or `machine/t7`) and
+  reports where the file landed there.
+- An unknown machine is refused naming `hc machine ls`; never guess a machine name.
 
 Use `bash` instead for anything short that finishes in seconds.
 
