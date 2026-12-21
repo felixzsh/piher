@@ -181,6 +181,10 @@ test('setLabels removes with an empty value and never throws; run defaults the p
       assert.equal(calls[1]!.params.parent, 't1'); assert.equal(calls[1]!.params.no_notify, true);
       await client.run({ parent: null });
       assert.equal(calls[2]!.params.no_parent, true); assert.equal('parent' in calls[2]!.params, false);
+      await client.run({ argv: ['pi'], keep: true, rm: true });
+      assert.equal(calls[3]!.params.keep, true);
+      assert.equal(calls[3]!.params.rm, true);
+      assert.equal('outlive_parent' in calls[3]!.params, false);
     });
 });
 
@@ -312,7 +316,9 @@ test('contract: every request piher sends names a real method, known params, and
     await client.placementLabels();
     await client.getTerminal('t2');
     await client.listTerminals({ labels: { a: 'b' }, all: true });
-    await client.run({ argv: ['pi'], cwd: '/w', env: { A: '1' }, labels: { a: 'b' }, name: 'w', noNotify: true });
+    await client.run({
+      argv: ['pi'], cwd: '/w', env: { A: '1' }, labels: { a: 'b' }, name: 'w', noNotify: true, keep: true, rm: true,
+    });
     await client.run({ line: 'echo hi', parent: null });
     await client.run({ argv: ['pi'], on: 'rohan' });
     await client.send('t2', 'hi', { force: true });

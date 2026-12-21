@@ -1,6 +1,7 @@
 /** terminal plugin at the plugin seam: run/read/status/list/kill/help, placement, adoption and check-in. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
@@ -10,7 +11,8 @@ import {
   encodeTerminalMeta,
 } from '../src/terminal-core.ts';
 import { CoreError, type RunOptions, type TerminalInfo, type WaitOutcome, type WorkerWatch } from '../src/core-client.ts';
-import { fakePi, fire, mountTerminal, runTerminal, runTerminalRejects, terminalInfo, withCleanup, type FakePi } from './test-utils.ts';
+import { createNoticeService } from '../src/notice-service.ts';
+import { fakeCore, fakePi, fire, mountTerminal, runTerminal, runTerminalRejects, terminalInfo, withCleanup, type FakePi } from './test-utils.ts';
 
 async function waitFor(cond: () => boolean, ms = 3_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -2243,5 +2245,226 @@ test('an rm whose label clear fails reports it and is never adopted after reload
     assert.doesNotMatch(list.content.map((block) => block.text).join('\n'), /stuck-rm@t84/);
   } finally {
     await second.root.fiber.dispose();
+  }
+}));
+
+test('run keep forwards keep and a kept terminal with surviving labels is adopted after reload', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-keep-flag');
+  const session = 'sess-keep-flag';
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const captured: RunOptions[] = [];
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      captured.push(opts);
+      const info = terminalInfo({ id: 't43', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    setLabels: async (labels: Record<string, string | null>, terminalId?: string) => {
+      const target = terminals.find((terminal) => terminal.id === terminalId);
+      if (!target) return;
+      for (const [key, value] of Object.entries(labels)) {
+        if (value === null) delete target.labels[key];
+        else target.labels[key] = value;
+      }
+    },
+  };
+  const deps = { getSessionId: () => session, getCwd: () => dir.path };
+  const first = await mountTerminal({ client, deps });
+  let logPath = '';
+  try {
+    const started = await runTerminal(first.pi, {
+      action: 'run', command: 'sleep 30', name: 'kept-flag', keep: true, cwd: '/repo',
+    });
+    logPath = String((started.details as { logPath?: string }).logPath ?? '');
+    assert.equal(captured[0]!.keep, true, 'run forwards keep to core');
+    assert.equal(captured[0]!.rm, undefined, 'keep does not turn on rm');
+    assert.equal(terminals[0]!.labels[TERMINAL_LABEL_KEY], '1');
+    assert.ok(terminals[0]!.labels[TERMINAL_META_LABEL], 'the labels survive for adoption');
+    await waitFor(() => watchCtl.waiting() >= 1);
+  } finally {
+    await first.root.fiber.dispose();
+  }
+
+  const secondPi = fakePi();
+  const second = await mountTerminal({ pi: secondPi, client, deps });
+  try {
+    await fire(secondPi, 'session_start', {}, { cwd: dir.path });
+    const list = await runTerminal(secondPi, { action: 'list' });
+    assert.match(list.content.map((block) => block.text).join('\n'), /kept-flag@t43 · running/);
+    await waitFor(() => watchCtl.waiting() >= 2);
+    await writeFile(logPath, 'kept work done\n');
+    terminals[0] = { ...terminals[0]!, state: 'finished', exitCode: 0 };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(secondPi).length === 1);
+    assert.match(noticeMessages(secondPi)[0]!.content, /exited with code 0/);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(noticeMessages(secondPi).length, 1, 'the kept terminal notifies once after reload');
+  } finally {
+    await second.root.fiber.dispose();
+  }
+}));
+
+test('run rm forwards rm and leaves no live terminal while its log path still reads', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-rm-flag');
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  const captured: RunOptions[] = [];
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      captured.push(opts);
+      const info = terminalInfo({ id: 't44', cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0' });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    setLabels: async (labels: Record<string, string | null>, terminalId?: string) => {
+      const target = terminals.find((terminal) => terminal.id === terminalId);
+      if (!target) return;
+      for (const [key, value] of Object.entries(labels)) {
+        if (value === null) delete target.labels[key];
+        else target.labels[key] = value;
+      }
+    },
+  };
+  const pi = fakePi();
+  const { root } = await mountTerminal({ pi, client, deps: { getCwd: () => dir.path } });
+  try {
+    const started = await runTerminal(pi, {
+      action: 'run', command: 'echo rm', name: 'ephemeral', rm: true, cwd: '/repo',
+    });
+    const logPath = String((started.details as { logPath?: string }).logPath ?? '');
+    assert.equal(captured[0]!.rm, true, 'run forwards rm to core');
+    assert.equal(captured[0]!.keep, undefined, 'rm does not turn on keep');
+    await writeFile(logPath, 'ephemeral output\n');
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, state: 'finished', exitCode: 0 };
+    watchCtl.bump();
+    await waitFor(() => noticeMessages(pi).length === 1);
+    // Core removes the pane right after exit (its rm flag); the log path stays permanent.
+    terminals.splice(0, 1);
+    watchCtl.bump();
+    assert.equal(terminals.filter((terminal) => terminal.state === 'live').length, 0, 'no live terminal remains');
+    const read = await runTerminal(pi, { action: 'read', terminal: 'ephemeral@t44', mode: 'tail', lines: 10 });
+    assert.match(read.content.map((block) => block.text).join('\n'), /ephemeral output/);
+  } finally {
+    await root.fiber.dispose();
+  }
+}));
+
+test('notify false writes no ledger fact and sends no notice while blocking false records silently', withCleanup(async (cleanup) => {
+  const dir = cleanup.tempDir('terminal-notify');
+  const session = 'sess-notify';
+  const terminals: TerminalInfo[] = [];
+  const watchCtl = controlledWatch(() => terminals);
+  let nextId = 100;
+  const client = {
+    placementLabels: async () => ({}),
+    run: async (opts: RunOptions) => {
+      const info = terminalInfo({
+        id: `t${nextId++}`, cwd: opts.cwd ?? '/repo', labels: { ...opts.labels }, parent: 't0',
+      });
+      terminals.push(info);
+      return info;
+    },
+    getTerminal: async (id: string) => terminals.find((terminal) => terminal.id === id) ?? null,
+    listTerminals: async () => [...terminals],
+    watchChildren: () => watchCtl.watch,
+    setLabels: async (labels: Record<string, string | null>, terminalId?: string) => {
+      const target = terminals.find((terminal) => terminal.id === terminalId);
+      if (!target) return;
+      for (const [key, value] of Object.entries(labels)) {
+        if (value === null) delete target.labels[key];
+        else target.labels[key] = value;
+      }
+    },
+  };
+  const pi = fakePi();
+  const notice = createNoticeService({
+    pi,
+    client: fakeCore(client),
+    getSessionId: () => session,
+    getCwd: () => dir.path,
+    isBusy: () => false,
+    cardsRendered: true,
+  });
+  const mounted = await mountTerminal({
+    pi,
+    client,
+    deps: {
+      notice,
+      getSessionId: () => session,
+      getCwd: () => dir.path,
+      policy: { minTimeoutS: 0 },
+    },
+  });
+  try {
+    const started = await runTerminal(pi, {
+      action: 'run', command: 'sleep 30', name: 'fire', notify: false, timeout_s: 0, cwd: '/repo',
+    });
+    const logPath = String((started.details as { logPath?: string }).logPath ?? '');
+    await writeFile(logPath, 'fire output\n');
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[0] = { ...terminals[0]!, status: 'blocked', statusKind: 'question', statusMsg: 'Go?' };
+    watchCtl.bump();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(notice.ledger.terminalEvents().length, 0, 'no ledger fact for check-in or blocked');
+    assert.equal(noticeMessages(pi).length, 0, 'no notice or wake for check-in or blocked');
+    assert.equal(pi.sent.length, 0, 'no wake at all');
+
+    const list = await runTerminal(pi, { action: 'list' });
+    assert.match(list.content.map((block) => block.text).join('\n'), /fire@t100 · running/);
+    const status = await runTerminal(pi, { action: 'status', terminal: 'fire@t100' });
+    assert.match(status.content.map((block) => block.text).join('\n'), /state: running/);
+    const read = await runTerminal(pi, { action: 'read', terminal: 'fire@t100', mode: 'tail', lines: 10 });
+    assert.match(read.content.map((block) => block.text).join('\n'), /fire output/);
+
+    terminals[0] = { ...terminals[0]!, status: 'working', state: 'finished', exitCode: 0 };
+    watchCtl.bump();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(notice.ledger.terminalEvents().length, 0, 'no ledger fact for exit');
+    assert.equal(noticeMessages(pi).length, 0, 'no notice or wake for exit');
+    assert.equal(pi.sent.length, 0, 'notify false never wakes');
+
+    await runTerminal(pi, {
+      action: 'run', command: 'echo ok', name: 'silent', blocking: false, cwd: '/repo',
+    });
+    await waitFor(() => watchCtl.waiting() >= 1);
+    terminals[1] = { ...terminals[1]!, state: 'finished', exitCode: 0 };
+    watchCtl.bump();
+    await waitFor(() => notice.ledger.terminalEvents().length === 1);
+    await waitFor(() => noticeMessages(pi).length === 1);
+    assert.equal(notice.ledger.terminalEvents()[0]!.kind, 'exit');
+    const sent = pi.sent.find((entry) => entry.msg.customType === TERMINAL_NOTICE_CUSTOM_TYPE);
+    assert.equal(sent?.opts?.triggerTurn, false, 'blocking false stores silently');
+  } finally {
+    await mounted.root.fiber.dispose();
+  }
+}));
+
+test('terminal help and the shipped skill list keep, rm and notify and never outlive', withCleanup(async () => {
+  const { pi, root } = await mountTerminal();
+  try {
+    const help = await runTerminal(pi, { action: 'help' });
+    const manual = help.content.map((block) => block.text).join('\n');
+    for (const flag of ['keep', 'rm', 'notify']) {
+      assert.match(manual, new RegExp(`\\b${flag}\\b`), `terminal help names ${flag}`);
+    }
+    assert.doesNotMatch(manual, /outlive/i, 'terminal help never exposes outlive');
+    const skill = readFileSync(new URL('../skills/piher-tools/SKILL.md', import.meta.url), 'utf8');
+    for (const flag of ['keep', 'rm', 'notify']) {
+      assert.match(skill, new RegExp(`\\b${flag}\\b`), `the shipped skill names ${flag}`);
+    }
+    assert.doesNotMatch(skill, /outlive/i, 'the shipped skill never exposes outlive');
+  } finally {
+    await root.fiber.dispose();
   }
 }));

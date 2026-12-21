@@ -268,3 +268,17 @@ test('TERMINAL_MANUAL stays inside its inline budget and names every action and 
   ];
   assert.deepEqual(missing, [], `TERMINAL_MANUAL does not name ${missing.join(', ')}`);
 });
+
+test('P6: terminal run exposes keep, rm and notify, documents them, and never exposes outlive', () => {
+  const t = terminalTruth();
+  for (const flag of ['keep', 'rm', 'notify']) {
+    assert.ok(t.parameters.includes(flag), `terminal schema is missing ${flag}`);
+    assert.ok(names(t.manual, flag), `TERMINAL_MANUAL does not name ${flag}`);
+    assert.ok(names(t.skill, flag), `the shipped skill does not name ${flag}`);
+  }
+  assert.equal(t.parameters.includes('outlive'), false);
+  assert.equal(t.parameters.includes('outlive_parent'), false);
+  assert.doesNotMatch(t.manual, /outlive/i);
+  assert.doesNotMatch(t.skill, /outlive/i);
+  assert.doesNotMatch(t.description, /outlive/i);
+});
