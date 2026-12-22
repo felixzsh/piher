@@ -229,7 +229,7 @@ test('piher-tools SKILL.md names every action and every parameter', () => {
 
 test('piher-tools SKILL.md frontmatter names every action of both tools', () => {
   const skill = read(SKILL);
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(skill)?.[1];
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skill)?.[1];
   assert.ok(frontmatter, 'SKILL.md has YAML frontmatter');
   const missing = [
     ...truth().actions.filter((a) => !names(frontmatter, a)).map((a) => `subagent action "${a}"`),

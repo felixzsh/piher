@@ -159,5 +159,5 @@ test('terminal ledger: a cancelled terminal identity survives reopen and suppres
 
 test('terminal ledger path is named by session id and null without one', () => {
   assert.equal(terminalNoticeLedgerPath('/repo', ''), null);
-  assert.match(terminalNoticeLedgerPath('/repo', 'sess-1') ?? '', /\/tasks\/terminal-sess-1\.jsonl$/);
+  assert.match(terminalNoticeLedgerPath('/repo', 'sess-1') ?? '', /[\\/]tasks[\\/]terminal-sess-1\.jsonl$/);
 });
